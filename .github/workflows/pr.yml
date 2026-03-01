@@ -276,3 +276,9 @@ jobs:
               exit 1
             fi
           done
+
+  benchmark:
+    needs: unit-test
+    uses: ./.github/workflows/benchmark.yml
+    with:
+      save: false

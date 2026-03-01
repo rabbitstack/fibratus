@@ -267,3 +267,9 @@ jobs:
           export PATH="/c/Program Files/Fibratus/Bin:$PATH"
           fibratus rules list
           fibratus rules validate
+
+  benchmark:
+    needs: unit-test
+    uses: ./.github/workflows/benchmark.yml
+    with:
+      save: true
