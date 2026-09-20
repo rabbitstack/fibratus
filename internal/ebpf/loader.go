@@ -52,6 +52,61 @@ type loader struct {
 	once     sync.Once
 }
 
+type Sensor struct {
+	objs  *bpf.DispatcherObjects
+	o1    *bpf.OpenObjects
+	links []link.Link
+}
+
+const (
+	slotOpenat = unix.SYS_OPENAT // use the runtime's own syscall table, not a hardcoded constant
+)
+
+func NewSensor() (*Sensor, error) {
+	var objs bpf.DispatcherObjects
+	c, err := bpf.LoadDispatcher()
+	if err != nil {
+		return nil, err
+	}
+	if err := c.LoadAndAssign(&objs, nil); err != nil {
+		return nil, fmt.Errorf("loading BPF objects: %w", err)
+	}
+
+	var o bpf.OpenObjects
+	c1, err := bpf.LoadOpen()
+	if err != nil {
+		return nil, err
+	}
+	if err := c1.LoadAndAssign(&o, nil); err != nil {
+		panic(err)
+	}
+	// populate the tail-call table before the dispatcher can hit any slot
+	table := []struct {
+		nr   uint32
+		prog *ebpf.Program
+	}{
+		{uint32(slotOpenat), o.SysOpen},
+		// {uint32(unix.SYS_EXECVE), objs.ExecveX},
+		// {uint32(unix.SYS_CLONE),  objs.SysClone},
+	}
+	for _, t := range table {
+		if err := objs.ExitTailTable.Update(t.nr, uint32(t.prog.FD()), ebpf.UpdateAny); err != nil {
+			objs.Close()
+			return nil, fmt.Errorf("registering tail call slot %d: %w", t.nr, err)
+		}
+	}
+
+	l, err := link.AttachTracing(link.TracingOptions{
+		Program: objs.SysExitDispatch,
+	})
+	if err != nil {
+		objs.Close()
+		return nil, fmt.Errorf("attaching sys_exit dispatcher: %w", err)
+	}
+
+	return &Sensor{objs: &objs, o1: &o, links: []link.Link{l}}, nil
+}
+
 func loadCollections() (*loader, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("removing memlock: %w", err)

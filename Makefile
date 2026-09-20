@@ -33,8 +33,8 @@ BPF_CFLAGS := \
 	-D__TARGET_ARCH_x86
 
 # Find all eBPF sources.
-BPF_SOURCES := $(wildcard $(BPF_DIR)/c/*.bpf.c)
-BPF_NAMES := $(patsubst $(BPF_DIR)/c/%.bpf.c,%,$(BPF_SOURCES))
+BPF_SOURCES := $(wildcard $(BPF_DIR)/c/test/*.bpf.c)
+BPF_NAMES := $(patsubst $(BPF_DIR)/c/test/%.bpf.c,%,$(BPF_SOURCES))
 BPF_TARGETS := $(foreach name,$(BPF_NAMES), \
 	$(BPF_OUT)/$(name)_bpfel.go \
 	$(BPF_OUT)/$(name)_bpfeb.go)
