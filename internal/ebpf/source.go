@@ -21,10 +21,12 @@
 package ebpf
 
 import (
+	"encoding/binary"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
@@ -64,7 +66,6 @@ type EventSource struct {
 	stop chan struct{}
 	done chan struct{}
 	once sync.Once
-	s    *Sensor
 }
 
 // NewEventSource constructs the Linux eBPF event source.
@@ -73,11 +74,6 @@ func NewEventSource(psnap ps.Snapshotter, cfg *config.Config, _ *config.RulesCom
 	// consuming, so the channel must be able to absorb a full pending queue.
 	evts := make(chan *event.Event, defaultPendingCap)
 
-	s, err := NewSensor()
-	if err != nil {
-		panic(err)
-	}
-	fmt.Println(s)
 	return &EventSource{
 		psnap:      psnap,
 		config:     cfg,
@@ -89,7 +85,6 @@ func NewEventSource(psnap ps.Snapshotter, cfg *config.Config, _ *config.RulesCom
 		pendingCap: defaultPendingCap,
 		stop:       make(chan struct{}),
 		done:       make(chan struct{}),
-		s:          s,
 	}
 }
 
@@ -117,10 +112,10 @@ func (e *EventSource) Open(cfg *config.Config) error {
 	}
 	e.loader = ldr
 
-	if err := ldr.setEnabledTypes(&e.config.EventSource); err != nil {
-		_ = ldr.Close()
-		return err
-	}
+	// if err := ldr.setEnabledTypes(&e.config.EventSource); err != nil {
+	// 	_ = ldr.Close()
+	// 	return err
+	// }
 
 	rd, err := newRingReader(ldr.eventsMap())
 	if err != nil {
@@ -206,11 +201,17 @@ func (e *EventSource) consume() {
 }
 
 func (e *EventSource) handleRecord(raw []byte) {
+	hdr, err := decodeHdr(raw)
+	fmt.Println(hdr)
+	ppid := binary.LittleEndian.Uint32(raw[unsafe.Sizeof(hdr):])
+	fmt.Println("PPID", ppid)
+	return
 	rec, err := decodeRawEvent(raw)
 	if err != nil {
 		parseErrors.Add(1)
 		return
 	}
+
 	if rec.Type == snapshotType {
 		e.handleSnapshot(rec)
 		return

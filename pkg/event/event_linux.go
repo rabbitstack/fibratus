@@ -24,18 +24,73 @@ import (
 	"os"
 
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	"golang.org/x/sys/unix"
 )
 
-const cloneThread = uint64(0x00010000)
+type Header struct {
+	Timestamp uint64
+	PID       PID
+	TID       TID
+	Type      uint32
+	CPU       uint32
+	Flags     uint32
+	Ret       int64
+	Len       uint32
+}
+
+// Task identity + lineage, snapshotted at event time
+type Task struct {
+	PPID          PID
+	UID           uint32
+	GID           uint32
+	EUID          uint32
+	EGID          uint32
+	CgroupID      uint64
+	StartBoottime uint64
+	Name          string
+}
+
+// struct event_hdr
+// {
+//   u64 ts;    /* bpf_ktime_get_boot_ns(): monotonic + boot offset,
+//               * directly comparable against userspace CLOCK_BOOTTIME */
+//   u32 pid;   /* thread-group id (tgid) (what userspace calls "pid") */
+//   u32 tid;   /* the kernel task's own id (thread id) */
+//   u32 type;  /* event type */
+//   u32 cpu;   /* bpf_get_smp_processor_id(), useful for debugging
+//               * out-of-order delivery across per-CPU submission */
+//   u32 flags; /* enum event_flags, OR'd together */
+//   s64 ret;   /* syscall return value */
+//   u32 len;   /* total bytes of hdr+task_ctx+payload. Allows the userspace
+//               * reader to advance without re-deriving the size from type */
+// };
+
+/* Task identity + lineage, snapshotted at event time. Split from the
+ * header because not every consumer needs it, and because it's the
+ * part most likely to grow (namespaces, cgroup path, ...) without
+ * touching the hot header layout every handler depends on. */
+// struct task_ctx
+// {
+//   u32 ppid; /* parent's tgid */
+//   u32 uid;
+//   u32 gid;
+//   u32 euid;
+//   u32 egid;
+//   u64 cgroup_id; /* bpf_get_current_cgroup_id() */
+//   u64 mnt_ns_id;
+//   u64 pid_ns_id;
+//   u64 start_boottime;
+//   char comm[COMM_LEN]; /* bpf_get_current_comm() */
+// };
 
 // IsCreateProcess reports whether clone creates a new process.
 func (e *Event) IsCreateProcess() bool {
-	return e.Type == Clone && e.Params.TryGetUint64(params.CloneFlags)&cloneThread == 0
+	return e.Type == Clone && e.Params.TryGetUint64(params.CloneFlags)&unix.CLONE_THREAD == 0
 }
 
 // IsCreateThread reports whether clone creates a thread in the current process.
 func (e *Event) IsCreateThread() bool {
-	return e.Type == Clone && e.Params.TryGetUint64(params.CloneFlags)&cloneThread != 0
+	return e.Type == Clone && e.Params.TryGetUint64(params.CloneFlags)&unix.CLONE_THREAD != 0
 }
 
 // IsTerminateProcess reports whether the event exits a process.

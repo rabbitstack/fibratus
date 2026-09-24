@@ -1,9 +1,11 @@
 #ifndef MAPS_H
 #define MAPS_H
 
-#include "vmlinux.h"
+// clang-format off
+#include <definitions/vmlinux.h>
+// clang-format on
 #include <bpf/bpf_helpers.h>
-#include "events.h"
+#include <definitions/events.h>
 
 /*
  * maps.h -- eBPF map interfaces.
@@ -14,22 +16,6 @@
  * (base/push_data.h, store/arena.h, the interfaces/ files) stay
  * agnostic of how a given map is keyed.
  */
-
-/* -- output ring buffer ------------------------------------------------ */
-
-#ifndef RINGBUF_SIZE
-#define RINGBUF_SIZE (8 * 1024 * 1024) /* 8 MiB, must be a power of 2 */
-#endif
-
-struct {
-	__uint(type, BPF_MAP_TYPE_RINGBUF);
-	__uint(max_entries, RINGBUF_SIZE);
-} ringbuf SEC(".maps");
-
-static __always_inline void *maps__get_ringbuf_map(void)
-{
-	return &ringbuf;
-}
 
 /* == per-CPU arena scratch map =======================================
  *
@@ -54,29 +40,33 @@ static __always_inline void *maps__get_ringbuf_map(void)
  */
 #define ARENA_SIZE 1536
 
-struct arena {
-	u8  data[ARENA_SIZE];
-	u16 payload_pos;       /* offset of the first empty byte in `data` */
-	u8  in_use;            /* reentrancy guard between arena__get()/put() */
-	u8  _pad;
-	u32 type;             /* stashed here (not just inside `data`) so
-	                        * variable_size_event__submit() can account
-	                        * stats without re-parsing the header it
-	                        * already wrote into `data` */
+struct arena
+{
+  u8 data[ARENA_SIZE];
+  u16 payload_pos; /* offset of the first empty byte in `data` */
+  u8 in_use;       /* reentrancy guard between arena__get()/put() */
+  u8 _pad;
+  u32 type; /* stashed here (not just inside `data`) so
+             * variable_size_event__submit() can account
+             * stats without re-parsing the header it
+             * already wrote into `data` */
 };
 
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, u32);
-	__type(value, struct arena);
+struct
+{
+  __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+  __uint(max_entries, 1);
+  __type(key, u32);
+  __type(value, struct arena);
 } arenas SEC(".maps");
 
 static __always_inline struct arena *maps__get_arena(void)
 {
-	u32 key = 0;
-	return bpf_map_lookup_elem(&arenas, &key);
+  u32 key = 0;
+  return bpf_map_lookup_elem(&arenas, &key);
 }
+
+#define MAX_EVT 460
 
 /* -- per-type attempted/dropped stats --------------------------------
  *
@@ -85,38 +75,41 @@ static __always_inline struct arena *maps__get_arena(void)
  * handler running concurrently on another core never contends with
  * this one -- userspace sums across CPUs when reading the map back out.
  */
-struct stats_map {
-	u64 n_evts[EVT_MAX];         /* attempted, whether or not reserve succeeded */
-	u64 n_drops_buffer[EVT_MAX]; /* ring buffer was full at reserve time */
+struct stats_map
+{
+  u64 n_evts[MAX_EVT]; /* attempted, whether or not reserve succeeded */
+  u64 n_drops_buffer[MAX_EVT]; /* ring buffer was full at reserve time */
 };
 
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, u32);
-	__type(value, struct counter_map);
+struct
+{
+  __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+  __uint(max_entries, 1);
+  __type(key, u32);
+  __type(value, struct stats_map);
 } stats SEC(".maps");
 
 static __always_inline struct counter_map *maps__get_stats_map(void)
 {
-	u32 key = 0;
-	return bpf_map_lookup_elem(&stats, &key);
+  u32 key = 0;
+  return bpf_map_lookup_elem(&stats, &key);
 }
 
 /* -- tail-call dispatch table --------------------------------------------
  *
- * Index == enum event_type. See helpers/interfaces/syscall_dispatcher.h.
+ * Index == event_type.
  */
-struct {
-	__uint(type, BPF_MAP_TYPE_PROG_ARRAY);
-	__uint(max_entries, EVT_MAX);
-	__uint(key_size, sizeof(u32));
-	__uint(value_size, sizeof(u32));
-} syscall_tail_table SEC(".maps");
-
-static __always_inline void *maps__get_syscall_tail_table(void)
+struct
 {
-	return &syscall_tail_table;
+  __uint(type, BPF_MAP_TYPE_PROG_ARRAY);
+  __uint(max_entries, MAX_EVT);
+  __uint(key_size, sizeof(u32));
+  __uint(value_size, sizeof(u32));
+} syscall_exit_tail_table SEC(".maps");
+
+static __always_inline void *maps__get_syscall_exit_tail_table(void)
+{
+  return &syscall_exit_tail_table;
 }
 
 /* -- runtime event-type enable/disable mask -----------------------------
@@ -128,17 +121,18 @@ static __always_inline void *maps__get_syscall_tail_table(void)
  * side. BPF_MAP_TYPE_ARRAY rather than PERCPU: every CPU's dispatcher
  * needs to see the *same* mask, not its own private copy.
  */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, u32);
-	__type(value, u64);
+struct
+{
+  __uint(type, BPF_MAP_TYPE_ARRAY);
+  __uint(max_entries, 1);
+  __type(key, u32);
+  __type(value, u64);
 } enabled_events_mask SEC(".maps");
 
 static __always_inline u64 *maps__get_enabled_events_mask(void)
 {
-	u32 key = 0;
-	return bpf_map_lookup_elem(&enabled_events_mask, &key);
+  u32 key = 0;
+  return bpf_map_lookup_elem(&enabled_events_mask, &key);
 }
 
 #endif /* MAPS_H */

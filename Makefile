@@ -3,54 +3,89 @@
 SHELL := /bin/bash
 .SHELLFLAGS := -euo pipefail -c
 
-BPF2GO_VERSION := v0.20.0
+ARCH=$(shell uname -m)
+
+LIBBPF_VERSION := 1.5.0
+LIBBPF_URL := https://github.com/libbpf/libbpf/archive/refs/tags/v$(LIBBPF_VERSION).tar.gz
 
 # Specifies a list of build flags
 TAGS ?=
 
 BPF_DIR := internal/ebpf
 BPF_OUT := $(BPF_DIR)/bpf
+BPF_SOURCE_DIR := $(BPF_DIR)/c
+BPF_DEPS := $(shell find $(BPF_SOURCE_DIR) -type f)
+
+LIBBPF_INCLUDE := $(BPF_DIR)/c/include/bpf
+LIBBPF_STAMP := $(LIBBPF_INCLUDE)/.libbpf-$(LIBBPF_VERSION)
 
 CLANG ?= clang
+CLANG_FORMAT ?= clang-format
 GO ?= go
 GOFMT ?= gofmt
-BPF2GO ?= go run github.com/cilium/ebpf/cmd/bpf2go@$(BPF2GO_VERSION)
+BPFTOOL ?= bpftool
 
-BPF_FLAGS := \
-	-go-package bpf \
-	-output-dir $(BPF_OUT) \
-	-cc $(CLANG) \
-	-target bpfel,bpfeb \
-	-tags linux
-
-# Production headers first; spike/c is only the vmlinux.h fallback.
 BPF_CFLAGS := \
-	-I./$(BPF_DIR)/c \
-	-I./$(BPF_DIR)/c/common \
-	-I./$(BPF_DIR)/spike/c \
+	-I./$(BPF_SOURCE_DIR) \
+	-I./$(BPF_SOURCE_DIR)/include \
 	-O2 \
 	-g \
 	-D__TARGET_ARCH_x86
 
-# Find all eBPF sources.
-BPF_SOURCES := $(wildcard $(BPF_DIR)/c/test/*.bpf.c)
-BPF_NAMES := $(patsubst $(BPF_DIR)/c/test/%.bpf.c,%,$(BPF_SOURCES))
-BPF_TARGETS := $(foreach name,$(BPF_NAMES), \
-	$(BPF_OUT)/$(name)_bpfel.go \
-	$(BPF_OUT)/$(name)_bpfeb.go)
+CLANG_FORMAT_FILES := $(shell find $(BPF_SOURCE_DIR) \
+	-path '$(BPF_SOURCE_DIR)/include/bpf' -prune -o \
+			-name 'vmlinux.h' -prune -o \
+			-type f \( -name '*.c' -o -name '*.h' \) -print)
 
-titlecase = $(shell printf '%s' '$(1)' | awk '{print toupper(substr($$0,1,1)) substr($$0,2)}')
+.PHONY: libbpf-headers
+libbpf-headers: $(LIBBPF_STAMP)
+$(LIBBPF_STAMP):
+	@mkdir -p $(LIBBPF_INCLUDE)
+	@echo "Fetching libbpf v$(LIBBPF_VERSION) headers..."
+	curl -sL $(LIBBPF_URL) -o /tmp/libbpf-$(LIBBPF_VERSION).tar.gz
+	tar -xzf /tmp/libbpf-$(LIBBPF_VERSION).tar.gz \
+			-C /tmp \
+			libbpf-$(LIBBPF_VERSION)/src/bpf_helpers.h \
+			libbpf-$(LIBBPF_VERSION)/src/bpf_helper_defs.h \
+			libbpf-$(LIBBPF_VERSION)/src/bpf_core_read.h \
+			libbpf-$(LIBBPF_VERSION)/src/bpf_tracing.h \
+			libbpf-$(LIBBPF_VERSION)/src/bpf_endian.h
+	cp /tmp/libbpf-$(LIBBPF_VERSION)/src/bpf_*.h $(LIBBPF_INCLUDE)/
+	rm -rf /tmp/libbpf-$(LIBBPF_VERSION)*
+	touch $(LIBBPF_STAMP)
+
+# Build all eBPF programs
+BPF_SOURCES := $(shell find $(BPF_SOURCE_DIR) -type f -name '*.bpf.c')
+BPF_NAMES := $(patsubst $(BPF_SOURCE_DIR)/%.bpf.c,%,$(BPF_SOURCES))
+BPF_OBJECTS := $(foreach name,$(BPF_NAMES),$(BPF_OUT)/$(name).o)
+
+PROBE_OBJECT := $(BPF_OUT)/probe.o
 
 .PHONY: ebpf
-ebpf: $(BPF_TARGETS)
-$(BPF_OUT)/%_bpfel.go $(BPF_OUT)/%_bpfeb.go &: $(BPF_DIR)/c/%.bpf.c
-	$(BPF2GO) $(BPF_FLAGS) -output-stem $* $(call titlecase,$*) $(BPF_DIR)/c/$*.bpf.c -- $(BPF_CFLAGS)
+ebpf: $(PROBE_OBJECT) libbpf-headers
+
+.INTERMEDIATE: $(BPF_OBJECTS)
+
+$(BPF_OUT)/%.o: $(BPF_SOURCE_DIR)/%.bpf.c $(BPF_DEPS)
+	@mkdir -p $(dir $@)
+	$(CLANG) \
+		-target bpf \
+		$(BPF_CFLAGS) \
+		-c $< \
+		-o $@
+
+$(PROBE_OBJECT): $(BPF_OBJECTS)
+	$(BPFTOOL) gen object $@ $^
 
 ifeq ($(strip $(TAGS)),)
 BUILD_TAGS :=
 else
 BUILD_TAGS := -tags $(TAGS)
 endif
+
+.PHONY: vmlinux
+vmlinux:
+	$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c > $(BPF_DIR)/c/definitions/$(ARCH)/vmlinux.h
 
 .PHONY: build
 build:
@@ -59,6 +94,7 @@ build:
 .PHONY: fmt
 fmt:
 	$(GOFMT) -e -s -l -w pkg cmd internal
+	$(CLANG_FORMAT) -i --style=file $(CLANG_FORMAT_FILES)
 
 .PHONY: test
 test:

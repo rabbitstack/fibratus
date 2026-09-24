@@ -1,16 +1,12 @@
-#ifndef FIXED_SIZE_EVENT_H
-#define FIXED_SIZE_EVENT_H
+#ifndef RINGBUF_H
+#define RINGBUF_H
 
-#include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
-#include "events.h"
-#include "helpers/base/maps.h"
-#include "helpers/base/shared_size.h"
-#include "helpers/base/stats.h"
-#include "helpers/store/context.h"
+#include <definitions/events.h>
+#include <helpers/context.h>
 
 /*
- * fixed_size_event.h -- programs that send a fixed-size event.
+ * ringbuf.h -- programs that send a fixed-size event.
  *
  * For an event whose total size is known at compile time (no
  * runtime-length fields), there's no reason to stage it through the
@@ -29,6 +25,20 @@
  * be perfectly fixed-size.
  */
 
+/* -- output ring buffer ------------------------------------------------ */
+
+#ifndef RINGBUF_SIZE
+#define RINGBUF_SIZE (8 * 1024 * 1024) /* 8 MiB, must be a power of 2 */
+#endif
+
+struct
+{
+  __uint(type, BPF_MAP_TYPE_RINGBUF);
+  __uint(max_entries, RINGBUF_SIZE);
+} ringbuf SEC(".maps");
+
+static __always_inline void *maps__get_ringbuf_map(void) { return &ringbuf; }
+
 /**
  * @brief Reserve room for a fixed-size event, fill in the header and
  * task_ctx, and hand back a pointer to where the caller should write
@@ -39,33 +49,35 @@
  * @param body_len sizeof() of the caller's body struct
  * @return pointer to the body region, or NULL if the ring buffer is full
  */
-static __always_inline void *fixed_size_event__push(enum event_type type, s64 ret, u32 body_len)
+static __always_inline void *ringbuf__reserve_and_store(event_type type,
+                                                        s64 ret, u32 body_len)
 {
-	u32 len = shared_size__prefix() + body_len;
-	void *reserved;
+  u32 len = shared_size__prefix() + body_len;
+  void *reserved;
 
-	stats__account_attempt(type);
+  // stats__account_attempt(type);
 
-	reserved = bpf_ringbuf_reserve(maps__get_ringbuf_map(), len, 0);
-	if (!reserved) {
-		stats__account_drop(type);
-		return NULL;
-	}
+  reserved = bpf_ringbuf_reserve(maps__get_ringbuf_map(), len, 0);
+  if (!reserved)
+  {
+    // stats__account_drop(type);
+    return NULL;
+  }
 
-	event_header__fill(reserved, type, ret, len);
-	task_ctx__fill(reserved + sizeof(struct event_hdr));
+  init__event_header(reserved, type, ret, len);
+  init__task_ctx(reserved + sizeof(struct event_hdr));
 
-	return reserved + shared_size__prefix();
+  return reserved + shared_size__prefix();
 }
 
 /**
- * @brief Submit a reservation obtained from fixed_size_event__push().
- * `body` is the pointer that function returned, not the reservation's
- * start -- this walks back to the header before submitting.
+ * @brief Submit a reservation obtained from ringbuf__reserve_and_store().
+ * `body` is the pointer that function returned, not the reservation's start.
+ * This walks back to the header before submitting.
  */
-static __always_inline void fixed_size_event__submit(void *body)
+static __always_inline void ringbuf__submit(void *body)
 {
-	bpf_ringbuf_submit(body - shared_size__prefix(), 0);
+  bpf_ringbuf_submit(body - shared_size__prefix(), 0);
 }
 
-#endif /* FIXED_SIZE_EVENT_H */
+#endif /* RINGBUF_H */

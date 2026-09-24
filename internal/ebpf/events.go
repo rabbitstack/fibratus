@@ -40,6 +40,17 @@ const (
 	filenameLen = 256
 )
 
+type hdr struct {
+	Timestamp uint64
+	PID       uint32
+	TID       uint32
+	Type      uint32
+	CPU       uint32
+	Flags     uint32
+	Ret       int64
+	Len       uint32
+}
+
 // rawEvent mirrors struct syscall_event in c/common/events.h.
 type rawEvent struct {
 	Type          uint32
@@ -71,6 +82,14 @@ func decodeRawEvent(raw []byte) (rawEvent, error) {
 		return ev, fmt.Errorf("decoding eBPF event: %w", err)
 	}
 	return ev, nil
+}
+
+func decodeHdr(raw []byte) (hdr, error) {
+	var hdr hdr
+	if err := binary.Read(bytes.NewReader(raw), binary.LittleEndian, &hdr); err != nil {
+		return hdr, fmt.Errorf("decoding eBPF event: %w", err)
+	}
+	return hdr, nil
 }
 
 func (r rawEvent) comm() string     { return cString(r.Comm[:]) }
