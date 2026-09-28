@@ -4,6 +4,7 @@
 #include <bpf/bpf_helpers.h>
 #include <definitions/events.h>
 #include <helpers/context.h>
+#include <helpers/task.h>
 
 /*
  * ringbuf.h -- programs that send a fixed-size event.

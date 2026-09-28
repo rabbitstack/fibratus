@@ -1,8 +1,8 @@
 #include <helpers/common.h>
-#include <helpers/kernel_extract.h>
+#include <helpers/syscall.h>
 #include <maps/maps.h>
 
-TRACEPOINT_BTF(sys_exit_dispatch, struct pt_regs *regs, long ret)
+BTF_TRACEPOINT_PROG(sys_exit_dispatch, struct pt_regs *regs, long ret)
 {
   u32 syscall_id = extract__syscall_id(regs);
 

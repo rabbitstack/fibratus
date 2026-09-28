@@ -3,7 +3,7 @@
 
 #include <bpf/bpf_helpers.h>
 #include <definitions/events.h>
-#include <helpers/kernel_extract.h>
+#include <helpers/task.h>
 
 /*
  * context.h -- copy the header and task_ctx into wherever the caller's

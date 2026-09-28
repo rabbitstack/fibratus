@@ -2,7 +2,7 @@
 #define MMAP_BPF
 
 /*
- * mmap.bpf.c -- mmap(2) syscall tracepoint
+ * mmap.bpf.c -- mmap syscall tracepoint
  *
  * addr/length/prot/flags/fd/pgoff read straight off `regs` so
  * this is a fixed-sized event that goes through the ring buffer
@@ -10,10 +10,10 @@
  */
 
 #include <helpers/common.h>
-#include <helpers/kernel_extract.h>
 #include <helpers/ringbuf.h>
+#include <helpers/syscall.h>
 
-TRACEPOINT_BTF(sys_mmap, struct pt_regs *regs, long ret)
+BTF_TRACEPOINT_PROG(sys_mmap, struct pt_regs *regs, long ret)
 {
   struct mmap_event *evt;
   u32 syscall_id = extract__syscall_id(regs);

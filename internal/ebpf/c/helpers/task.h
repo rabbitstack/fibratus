@@ -1,11 +1,11 @@
-#ifndef KERNEL_EXTRACT_H
-#define KERNEL_EXTRACT_H
+#ifndef TASK_H
+#define TASK_H
 
 #include <definitions/events.h>
 #include <helpers/common.h>
 
 /*
- * kernel_extract.h -- extract kernel information.
+ * task.h -- extract kernel process descriptor information.
  *
  * Nothing in this file knows about events, the ring buffer, or the
  * arena; it only knows how to pull a value out of `task_struct` /
@@ -14,40 +14,6 @@
  * (e.g. splitting a u64 into uid/gid halves), that massaging belongs in
  * store, not here.
  */
-
-/**
- * @brief Read the `idx`-th syscall argument register (0-based) out of
- * the entry trap frame. Centralizing this instead of scattering
- * `PT_REGS_PARMx_CORE()` calls through every handler means adding a
- * 6th-argument syscall later is a one-line change here, not a hunt
- * through every syscall program that might need it.
- */
-static __always_inline unsigned long
-extract__syscall_argument(struct pt_regs *regs, int idx)
-{
-  switch (idx)
-  {
-  case 0:
-    return PT_REGS_PARM1_CORE(regs);
-  case 1:
-    return PT_REGS_PARM2_CORE(regs);
-  case 2:
-    return PT_REGS_PARM3_CORE(regs);
-  case 3:
-    return PT_REGS_PARM4_CORE(regs);
-  case 4:
-    return PT_REGS_PARM5_CORE(regs);
-  case 5:
-    return PT_REGS_PARM6_CORE(regs);
-  default:
-    return 0;
-  }
-}
-
-static __always_inline long extract__syscall_id(struct pt_regs *regs)
-{
-  return BPF_CORE_READ(regs, orig_ax);
-}
 
 static __always_inline u32 extract__uid(void)
 {
@@ -103,4 +69,4 @@ static __always_inline u64 extract__mm_arg_end(struct task_struct *task)
   return BPF_CORE_READ(task, mm, arg_end);
 }
 
-#endif /* KERNEL_EXTRACT_H */
+#endif /* TASK_H */

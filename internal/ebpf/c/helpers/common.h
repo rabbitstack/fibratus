@@ -33,6 +33,6 @@
 
 /*=============================== BPF MACROS ===========================*/
 
-#define TRACEPOINT_BTF SEC("tp_btf/sys_exit") int BPF_PROG
+#define BTF_TRACEPOINT_PROG SEC("tp_btf/sys_exit") int BPF_PROG
 
 #endif /* COMMON_H */
