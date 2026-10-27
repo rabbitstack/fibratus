@@ -19,7 +19,7 @@ alertsenders:
   # Systray sender sends alerts as notifications to the taskbar status area.
   systray:
     # Enables/disables systray alert sender
-    enabled: false
+    enabled: true
 
     # Indicates if the associated sound is played when the balloon notification is shown
     sound: true
