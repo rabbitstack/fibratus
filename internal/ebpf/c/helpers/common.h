@@ -31,8 +31,9 @@
 #define bpf_printk(fmt, ...)
 #endif
 
-/*=============================== BPF MACROS ===========================*/
+/* =============================== BPF MACROS =========================== */
 
-#define BTF_TRACEPOINT_PROG SEC("tp_btf/sys_exit") int BPF_PROG
+#define BTF_TRACEPOINT_SYS_ENTER SEC("tp_btf/sys_enter") int BPF_PROG
+#define BTF_TRACEPOINT_SYS_EXIT SEC("tp_btf/sys_exit") int BPF_PROG
 
 #endif /* COMMON_H */

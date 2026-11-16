@@ -5,6 +5,7 @@
 #include <definitions/events.h>
 #include <helpers/context.h>
 #include <helpers/task.h>
+#include <maps/maps.h>
 
 /*
  * ringbuf.h -- programs that send a fixed-size event.
@@ -16,29 +17,7 @@
  * `open_x` and `execve_x` contain user strings and go through
  * helpers/interfaces/variable_size_event.h instead.
  *
- * Call-stack enrichment (helpers/store/callstack.h) isn't available
- * here, and can't be added later without changing which interface a
- * handler uses: stack depth is never known until it's captured, so it
- * can't be folded into a size that has to be known before the
- * reservation is made. A `ptrace_x`/`mmap_x`-shaped event that wants a
- * call stack has to be rebuilt on variable_size_event.h instead, the
- * same way execve_x is -- even though its own fields would otherwise
- * be perfectly fixed-size.
  */
-
-/* -- output ring buffer ------------------------------------------------ */
-
-#ifndef RINGBUF_SIZE
-#define RINGBUF_SIZE (8 * 1024 * 1024) /* 8 MiB, must be a power of 2 */
-#endif
-
-struct
-{
-  __uint(type, BPF_MAP_TYPE_RINGBUF);
-  __uint(max_entries, RINGBUF_SIZE);
-} ringbuf SEC(".maps");
-
-static __always_inline void *maps__get_ringbuf_map(void) { return &ringbuf; }
 
 /**
  * @brief Reserve room for a fixed-size event, fill in the header and
@@ -51,9 +30,9 @@ static __always_inline void *maps__get_ringbuf_map(void) { return &ringbuf; }
  * @return pointer to the body region, or NULL if the ring buffer is full
  */
 static __always_inline void *ringbuf__reserve_and_store(event_type type,
-                                                        s64 ret, u32 body_len)
+                                                        s64 ret, u32 evt_len)
 {
-  u32 len = shared_size__prefix() + body_len;
+  u32 len = shared_size__prefix() + evt_len;
   void *reserved;
 
   // stats__account_attempt(type);
@@ -73,12 +52,12 @@ static __always_inline void *ringbuf__reserve_and_store(event_type type,
 
 /**
  * @brief Submit a reservation obtained from ringbuf__reserve_and_store().
- * `body` is the pointer that function returned, not the reservation's start.
+ * `evt` is the pointer that function returned, not the reservation's start.
  * This walks back to the header before submitting.
  */
-static __always_inline void ringbuf__submit(void *body)
+static __always_inline void ringbuf__submit_event(void *evt)
 {
-  bpf_ringbuf_submit(body - shared_size__prefix(), 0);
+  bpf_ringbuf_submit(evt - shared_size__prefix(), 0);
 }
 
 #endif /* RINGBUF_H */

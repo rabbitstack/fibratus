@@ -3,6 +3,8 @@
 
 #include <helpers/common.h>
 
+#define SYSCALL_ID extract__syscall_id(regs)
+
 /**
  * @brief Read the `idx`-th syscall argument register (0-based) out of
  * the entry trap frame. Centralizing this instead of scattering
@@ -38,4 +40,3 @@ static __always_inline long extract__syscall_id(struct pt_regs *regs)
 }
 
 #endif /* SYSCALL_H */
-#include <helpers/common.h>

@@ -21,12 +21,10 @@
 package ebpf
 
 import (
-	"encoding/binary"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unsafe"
 
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
@@ -34,6 +32,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/source"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -201,40 +200,75 @@ func (e *EventSource) consume() {
 }
 
 func (e *EventSource) handleRecord(raw []byte) {
-	hdr, err := decodeHdr(raw)
-	fmt.Println(hdr)
-	ppid := binary.LittleEndian.Uint32(raw[unsafe.Sizeof(hdr):])
-	fmt.Println("PPID", ppid)
-	return
-	rec, err := decodeRawEvent(raw)
+	var evt RawEvent
+	err := evt.Parse(raw)
 	if err != nil {
-		parseErrors.Add(1)
-		return
+		fmt.Println("ERR")
+	}
+	if evt.Header.Type == unix.SYS_EXECVE {
+		capInheritable, _ := evt.ReadUint64()
+		if capInheritable&unix.CAP_SETFCAP != 0 {
+			fmt.Println("CAP_SETCAP")
+		}
+		argc, _ := evt.ReadUint8()
+		args := make([]string, 0, argc)
+		for range argc {
+			arg, err := evt.ReadString()
+			if err != nil {
+				continue
+			}
+			args = append(args, arg)
+		}
+
+		envc, _ := evt.ReadUint8()
+		envs := make([]string, 0, envc)
+		for range envc {
+			env, err := evt.ReadString()
+			if err != nil {
+				continue
+			}
+			envs = append(envs, env)
+		}
+
+		fmt.Println(args, envs)
+	}
+	if evt.Header.Type == unix.SYS_OPENAT {
+		fd, _ := evt.ReadInt64()
+		dirfd, _ := evt.ReadInt64()
+		path, _ := evt.ReadString()
+		fmt.Println(evt.Comm(), fd, dirfd, path)
 	}
 
-	if rec.Type == snapshotType {
-		e.handleSnapshot(rec)
-		return
-	}
-	typ := rec.eventType()
-	if typ == event.UnknownType {
-		eventsUnknown.Add(1)
-		return
-	}
-	if e.config != nil && !e.config.EventSource.EventExists(typ.ID()) {
-		eventsUnknown.Add(1)
-		return
-	}
+	return
+	// rec, err := decodeRawEvent(raw)
+	// if err != nil {
+	// 	parseErrors.Add(1)
+	// 	return
+	// }
 
-	evt := rec.toEvent()
-	if typ == event.Execve || typ == event.Clone {
-		enrichEvent(evt)
-	}
+	// if rec.Type == snapshotType {
+	// 	e.handleSnapshot(rec)
+	// 	return
+	// }
+	// typ := rec.eventType()
+	// if typ == event.UnknownType {
+	// 	eventsUnknown.Add(1)
+	// 	return
+	// }
+	// if e.config != nil && !e.config.EventSource.EventExists(typ.ID()) {
+	// 	eventsUnknown.Add(1)
+	// 	return
+	// }
 
-	if !e.live.Load() && e.enqueuePending(evt) {
-		return
-	}
-	e.dispatch(evt)
+	// evt := rec.toEvent()
+	// if typ == event.Execve || typ == event.Clone {
+	// 	enrichEvent(evt)
+	// }
+
+	// if !e.live.Load() && e.enqueuePending(evt) {
+	// 	return
+	// }
+	// e.dispatch(evt)
 }
 
 func (e *EventSource) handleSnapshot(rec rawEvent) {

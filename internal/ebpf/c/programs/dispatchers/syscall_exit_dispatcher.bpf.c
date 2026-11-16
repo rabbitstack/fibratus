@@ -2,7 +2,7 @@
 #include <helpers/syscall.h>
 #include <maps/maps.h>
 
-BTF_TRACEPOINT_PROG(sys_exit_dispatch, struct pt_regs *regs, long ret)
+BTF_TRACEPOINT_SYS_EXIT(sys_exit_dispatch, struct pt_regs *regs, long ret)
 {
   u32 syscall_id = extract__syscall_id(regs);
 

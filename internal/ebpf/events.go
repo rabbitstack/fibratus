@@ -42,13 +42,25 @@ const (
 
 type hdr struct {
 	Timestamp uint64
+	Ret       int64
 	PID       uint32
 	TID       uint32
 	Type      uint32
 	CPU       uint32
 	Flags     uint32
-	Ret       int64
 	Len       uint32
+}
+
+type taskCtx struct {
+	CgroupID      uint64
+	StartBoottime uint64
+	PPID          uint32
+	UID           uint32
+	GID           uint32
+	EUID          uint32
+	EGID          uint32
+	Comm          [16]byte
+	_             uint32 // padding
 }
 
 // rawEvent mirrors struct syscall_event in c/common/events.h.

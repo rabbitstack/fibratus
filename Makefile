@@ -24,6 +24,8 @@ CLANG_FORMAT ?= clang-format
 GO ?= go
 GOFMT ?= gofmt
 BPFTOOL ?= bpftool
+LLVM_READELF ?= llvm-readelf
+LLVM_OBJCOPY ?= llvm-objcopy
 
 BPF_CFLAGS := \
 	-I./$(BPF_SOURCE_DIR) \
@@ -70,12 +72,26 @@ $(BPF_OUT)/%.o: $(BPF_SOURCE_DIR)/%.bpf.c $(BPF_DEPS)
 	@mkdir -p $(dir $@)
 	$(CLANG) \
 		-target bpf \
+		-Wno-missing-declarations \
 		$(BPF_CFLAGS) \
 		-c $< \
 		-o $@
 
-$(PROBE_OBJECT): $(BPF_OBJECTS)
-	$(BPFTOOL) gen object $@ $^
+$(PROBE_OBJECT): $(BPF_OBJECTS) Makefile
+	$(BPFTOOL) gen object $@ $(filter %.o,$^)
+# Because cilium/ebpf loader doesn't understand STB_WEAK bindings
+# we need to globalize all map symbols after object generation
+		@maps_idx=$$($(LLVM_READELF) -S --wide $@ | \
+			sed -n 's/^ *\[ *\([0-9][0-9]*\)\] \.maps .*/\1/p'); \
+		syms=$$($(LLVM_READELF) -s --wide $@ | \
+			awk -v idx="$$maps_idx" '$$5=="WEAK" && $$7==idx {print $$8}'); \
+		echo "globalizing: $$syms"; \
+		flags=""; \
+		for s in $$syms; do flags="$$flags --globalize-symbol=$$s"; done; \
+		if [ -n "$$flags" ]; then $(LLVM_OBJCOPY) $$flags $@; fi; \
+		if $(LLVM_READELF) -s --wide $@ | awk '$$5=="WEAK" {f=1} END {exit !f}'; then \
+			echo "error: weak symbols remain in $@" >&2; exit 1; \
+		fi
 
 ifeq ($(strip $(TAGS)),)
 BUILD_TAGS :=

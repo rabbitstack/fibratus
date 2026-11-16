@@ -31,7 +31,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/rlimit"
-	"github.com/rabbitstack/fibratus/internal/ebpf/bpf"
+	"github.com/rabbitstack/fibratus/internal/ebpf/bytecode"
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"golang.org/x/sys/unix"
@@ -66,9 +66,9 @@ func loadCollections() (*loader, error) {
 		return nil, fmt.Errorf("removing memlock: %w", err)
 	}
 
-	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(bpf.Probe))
+	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(bytecode.Probe))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("SPEC Loader %v", err)
 	}
 	collection, err := ebpf.NewCollection(spec)
 	if err != nil {
@@ -81,6 +81,9 @@ func loadCollections() (*loader, error) {
 		return nil, fmt.Errorf("program nil")
 	}
 	sysmap := collection.Programs["sys_mmap"]
+	sysexecve := collection.Programs["sys_execve"]
+	sysopenat := collection.Programs["sys_openat"]
+
 	syscallTailTable := collection.Maps["syscall_exit_tail_table"]
 
 	// populate the tail-call table before the dispatcher can hit any slot
@@ -89,6 +92,8 @@ func loadCollections() (*loader, error) {
 		prog *ebpf.Program
 	}{
 		{uint32(slotOpenat), sysmap},
+		{uint32(unix.SYS_EXECVE), sysexecve},
+		{uint32(unix.SYS_OPENAT), sysopenat},
 		// {uint32(unix.SYS_EXECVE), objs.ExecveX},
 		// {uint32(unix.SYS_CLONE),  objs.SysClone},
 	}

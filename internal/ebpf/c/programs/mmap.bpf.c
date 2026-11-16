@@ -1,6 +1,3 @@
-#ifndef MMAP_BPF
-#define MMAP_BPF
-
 /*
  * mmap.bpf.c -- mmap syscall tracepoint
  *
@@ -13,12 +10,11 @@
 #include <helpers/ringbuf.h>
 #include <helpers/syscall.h>
 
-BTF_TRACEPOINT_PROG(sys_mmap, struct pt_regs *regs, long ret)
+BTF_TRACEPOINT_SYS_EXIT(sys_mmap, struct pt_regs *regs, long ret)
 {
   struct mmap_event *evt;
-  u32 syscall_id = extract__syscall_id(regs);
 
-  evt = ringbuf__reserve_and_store(syscall_id, ret, sizeof(*evt));
+  evt = ringbuf__reserve_and_store(SYSCALL_ID, ret, sizeof(*evt));
   if (!evt)
     return 0;
 
@@ -29,7 +25,7 @@ BTF_TRACEPOINT_PROG(sys_mmap, struct pt_regs *regs, long ret)
   evt->prot   = (s32)extract__syscall_argument(regs, 2);
   evt->flags  = (s32)extract__syscall_argument(regs, 3);
   evt->fd     = (s32)extract__syscall_argument(regs, 4);
-  evt->pgoff  = extract__syscall_argument(regs, 5);
+  evt->offset = extract__syscall_argument(regs, 5);
 
   /* A successful mmap() returns the mapped address. The
    * caller's `addr` was only ever a hint so we prefer
@@ -37,9 +33,6 @@ BTF_TRACEPOINT_PROG(sys_mmap, struct pt_regs *regs, long ret)
   if (ret > 0)
     evt->addr = (u64)ret;
 
-  ringbuf__submit(evt);
-
+  ringbuf__submit_event(evt);
   return 0;
 }
-
-#endif /* MMAP_BPF */

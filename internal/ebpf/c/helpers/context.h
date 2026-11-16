@@ -60,6 +60,7 @@ static __always_inline void init__task_ctx(struct task_ctx *ctx)
   ctx->ppid           = extract__ppid(task);
   ctx->cgroup_id      = extract__cgroup_id();
   ctx->start_boottime = extract__start_boottime(task);
+  ctx->loginuid       = extract__loginuid(task);
 
   bpf_get_current_comm(&ctx->comm, sizeof(ctx->comm));
 }
