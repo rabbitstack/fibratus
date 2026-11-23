@@ -19,9 +19,11 @@
 package etw
 
 import (
+	"context"
 	"errors"
 	"expvar"
 	"fmt"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -279,7 +281,132 @@ func (e *EventSource) Open(config *config.Config) error {
 		}(t)
 	}
 
+	ch := MonitorSession(context.Background(), etw.KernelLoggerSession, 5*time.Second)
+	ch1 := MonitorSession(context.Background(), etw.SecurityTelemetrySession, 5*time.Second)
+
+	go func() {
+		for dr := range ch {
+			if dr.Err != nil {
+				log.Info(dr.Err)
+			}
+			log.Infof("Free buffers: %d", dr.FreeBuffers)
+			if dr.EventsLost > 0 || dr.RealTimeBuffersLost > 0 {
+				log.Infof("drops: %d events (%.1f/s), %d rt buffers lost, free=%d/%d",
+					dr.EventsLost, dr.EventsLostPerSec, dr.RealTimeBuffersLost,
+					dr.FreeBuffers, dr.NumberOfBuffers)
+			}
+		}
+	}()
+
+	go func() {
+		for dr := range ch1 {
+			if dr.Err != nil {
+				log.Info(dr.Err)
+			}
+			log.Infof("Free buffers sec: %d", dr.FreeBuffers)
+			if dr.EventsLost > 0 || dr.RealTimeBuffersLost > 0 {
+				log.Infof("drops sec: %d events (%.1f/s), %d rt buffers lost, free=%d/%d",
+					dr.EventsLost, dr.EventsLostPerSec, dr.RealTimeBuffersLost,
+					dr.FreeBuffers, dr.NumberOfBuffers)
+			}
+		}
+	}()
+
 	return nil
+}
+
+type DropRate struct {
+	Interval            time.Duration
+	EventsLost          uint32 // delta over the interval
+	RealTimeBuffersLost uint32
+	LogBuffersLost      uint32
+	EventsLostPerSec    float64
+	FreeBuffers         uint32 // instantaneous, not a delta
+	NumberOfBuffers     uint32 // instantaneous, not a delta
+	Err                 error  // set on the final message if polling stopped due to an error
+	Restarted           bool
+}
+
+// MonitorSession polls the session every interval and emits per-interval deltas.
+func MonitorSession(ctx context.Context, name string, interval time.Duration) <-chan DropRate {
+	out := make(chan DropRate, 1)
+
+	// Blocking send: a slow reader delays reporting but never loses deltas.
+	send := func(dr DropRate) bool {
+		select {
+		case out <- dr:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+
+	go func() {
+		defer close(out)
+
+		var prev *etw.EventTraceProperties
+		var prevTime time.Time
+
+		sample := func() bool {
+			cur, err := etw.QueryTrace(name)
+			now := time.Now() // timestamp taken right after the read
+
+			if err != nil {
+				if errors.Is(err, syscall.Errno(4201)) { // session gone
+					prev = nil
+				}
+				// other errors: keep the baseline so the next successful
+				// sample still covers the whole gap
+				return send(DropRate{Err: err})
+			}
+
+			restarted := prev != nil && (cur.LoggerThreadID != prev.LoggerThreadID ||
+				cur.EventsLost < prev.EventsLost ||
+				cur.RealTimeBuffersLost < prev.RealTimeBuffersLost)
+
+			if prev == nil || restarted {
+				prev, prevTime = cur, now
+				if restarted {
+					return send(DropRate{Restarted: true})
+				}
+				return true
+			}
+
+			elapsed := now.Sub(prevTime)
+			lost := cur.EventsLost - prev.EventsLost
+
+			dr := DropRate{
+				Interval:            elapsed,
+				EventsLost:          lost,
+				RealTimeBuffersLost: cur.RealTimeBuffersLost - prev.RealTimeBuffersLost,
+				LogBuffersLost:      cur.LogBuffersLost - prev.LogBuffersLost,
+				EventsLostPerSec:    float64(lost) / elapsed.Seconds(),
+				FreeBuffers:         cur.FreeBuffers,
+				NumberOfBuffers:     cur.NumberOfBuffers,
+			}
+			prev, prevTime = cur, now
+			return send(dr)
+		}
+
+		if !sample() { // baseline immediately instead of waiting a full interval
+			return
+		}
+
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if !sample() {
+					return
+				}
+			}
+		}
+	}()
+
+	return out
 }
 
 // Close shutdowns all tracing sessions orderly. Firstly,

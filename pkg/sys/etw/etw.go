@@ -22,10 +22,11 @@
 package etw
 
 import (
-	"github.com/rabbitstack/fibratus/pkg/errors"
-	"golang.org/x/sys/windows"
 	"os"
 	"unsafe"
+
+	"github.com/rabbitstack/fibratus/pkg/errors"
+	"golang.org/x/sys/windows"
 )
 
 //go:generate go run golang.org/x/sys/windows/mkwinsyscall -output zsyscall_windows.go etw.go
@@ -126,6 +127,26 @@ func ControlTrace(handle TraceHandle, name string, guid windows.GUID, operation 
 		return os.NewSyscallError("ControlTrace", err)
 	}
 	return nil
+}
+
+type queryBuf struct {
+	EventTraceProperties
+	loggerName  [1024]uint16
+	logFileName [1024]uint16
+}
+
+func QueryTrace(name string) (*EventTraceProperties, error) {
+	buf := &queryBuf{}
+	buf.Wnode.BufferSize = uint32(unsafe.Sizeof(*buf))
+	buf.LoggerNameOffset = uint32(unsafe.Offsetof(buf.loggerName))
+	buf.LogFileNameOffset = uint32(unsafe.Offsetof(buf.logFileName))
+
+	if err := controlTrace(0, name, &buf.EventTraceProperties, Query); err != nil {
+		return nil, os.NewSyscallError("ControlTrace", err)
+	}
+
+	props := buf.EventTraceProperties // copy out the fixed part
+	return &props, nil
 }
 
 // StopTrace stops the provided trace.
