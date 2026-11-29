@@ -25,22 +25,25 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/policy"
 )
 
-type RuleEvaluator interface {
+// ConditionEvaluator evaluates the condition of a rule against the events.
+type ConditionEvaluator interface {
 	Evaluate(evt *event.Event, valuer *eval.EvalCtx) ([]*event.Event, bool)
 }
 
 type NullEvaluator struct{}
 
-type DirectEvaluator struct {
-	evaluator *eval.Program
+// PredicateEvaluator evaluates the condition that a single event satisfies.
+type PredicateEvaluator struct {
+	predicate *eval.Predicate
 }
 
-func MakeDirectEvaluator(evaluator *eval.Program) RuleEvaluator {
-	return &DirectEvaluator{evaluator: evaluator}
+// MakePredicateEvaluator creates the evaluator of the predicate of the program.
+func MakePredicateEvaluator(evaluator *eval.Program) ConditionEvaluator {
+	return &PredicateEvaluator{predicate: evaluator.GetPredicate()}
 }
 
-func (e *DirectEvaluator) Evaluate(evt *event.Event, valuer *eval.EvalCtx) ([]*event.Event, bool) {
-	if e.evaluator.Eval(evt, valuer) {
+func (e *PredicateEvaluator) Evaluate(evt *event.Event, valuer *eval.EvalCtx) ([]*event.Event, bool) {
+	if e.predicate.Eval(evt, valuer) {
 		return []*event.Event{evt}, true
 	}
 	return nil, false
@@ -57,15 +60,15 @@ type Rule struct {
 	// the evaluation order deterministic.
 	order int
 
-	evaluator     *eval.Program
-	ruleEvaluator RuleEvaluator
+	evaluator *eval.Program
+	condition ConditionEvaluator
 }
 
 // Evaluate evaluates the event against the rule. If the rule matches, the events
 // that participated in the match are returned. Simple rules always match
 // with the evaluated event, while sequences return the ordered events of all steps.
 func (r *Rule) Evaluate(event *event.Event, valuer *eval.EvalCtx) ([]*event.Event, bool) {
-	return r.ruleEvaluator.Evaluate(event, valuer)
+	return r.condition.Evaluate(event, valuer)
 }
 
 // IsSequence determines if the rule condition is a sequence.
@@ -78,26 +81,27 @@ func (r *Rule) GetEventTypes() []event.Type { return r.evaluator.GetEventTypes()
 func (r *Rule) Program() *eval.Program { return r.evaluator }
 
 // NewRule compiles the rule definition. The condition is parsed and its macros
-// are expanded with the given macro store, which may be nil.
-func NewRule(ruleDef *policy.RuleDef, macros *macro.Store) (*Rule, error) {
-	evaluator, err := eval.NewProgram(string(ruleDef.ID), ruleDef.Condition, eval.WithMacros(macros))
+// are expanded with the given macro store, which may be nil. The model creates the
+// evaluators of the fields the condition references.
+func NewRule(ruleDef *policy.RuleDef, macros *macro.Store, model eval.Model) (*Rule, error) {
+	evaluator, err := eval.NewProgram(string(ruleDef.ID), ruleDef.Condition, eval.WithMacros(macros), eval.WithModel(model))
 	if err != nil {
 		return nil, err
 	}
 
-	var ruleEvaluator RuleEvaluator
+	var condition ConditionEvaluator
 	if evaluator.IsSequenceExpr() {
-		ruleEvaluator, err = MakeSequenceEvaluator(evaluator)
+		condition, err = MakeSequenceEvaluator(evaluator)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		ruleEvaluator = MakeDirectEvaluator(evaluator)
+		condition = MakePredicateEvaluator(evaluator)
 	}
 
 	return &Rule{
-		RuleDef:       ruleDef,
-		evaluator:     evaluator,
-		ruleEvaluator: ruleEvaluator,
+		RuleDef:   ruleDef,
+		evaluator: evaluator,
+		condition: condition,
 	}, nil
 }

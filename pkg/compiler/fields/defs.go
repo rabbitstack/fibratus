@@ -388,51 +388,6 @@ const (
 	// performing an indirect syscall.
 	EvtIsIndirectSyscall Field = "evt.is_indirect_syscall"
 
-	// KevtSeq is the event sequence number
-	KevtSeq Field = "kevt.seq"
-	// KevtPID is the process identifier that generated the event
-	KevtPID Field = "kevt.pid"
-	// KevtTID is the thread identifier that generated the event
-	KevtTID Field = "kevt.tid"
-	// KevtCPU is the CPU core where the event was generated
-	KevtCPU Field = "kevt.cpu"
-	// KevtDesc represents the event description
-	KevtDesc Field = "kevt.desc"
-	// KevtHost represents the host where the event was produced
-	KevtHost Field = "kevt.host"
-	// KevtTime is the event time
-	KevtTime Field = "kevt.time"
-	// KevtTimeHour is the hour part of the event time
-	KevtTimeHour Field = "kevt.time.h"
-	// KevtTimeMin is the minute part of the event time
-	KevtTimeMin Field = "kevt.time.m"
-	// KevtTimeSec is the second part of the event time
-	KevtTimeSec Field = "kevt.time.s"
-	// KevtTimeNs is the nanosecond part of the event time
-	KevtTimeNs Field = "kevt.time.ns"
-	// KevtDate is the event date
-	KevtDate Field = "kevt.date"
-	// KevtDateDay is the day of event date
-	KevtDateDay Field = "kevt.date.d"
-	// KevtDateMonth is the month of event date
-	KevtDateMonth Field = "kevt.date.m"
-	// KevtDateYear is the year of event date
-	KevtDateYear Field = "kevt.date.y"
-	// KevtDateTz is the time zone of event timestamp
-	KevtDateTz Field = "kevt.date.tz"
-	// KevtDateWeek is the event week number
-	KevtDateWeek Field = "kevt.date.week"
-	// KevtDateWeekday is the event week day
-	KevtDateWeekday Field = "kevt.date.weekday"
-	// KevtName is the event name
-	KevtName Field = "kevt.name"
-	// KevtCategory is the event category
-	KevtCategory Field = "kevt.category"
-	// KevtNparams is the number of event parameters
-	KevtNparams Field = "kevt.nparams"
-	// KevtArg represents the field sequence for generic argument access
-	KevtArg Field = "kevt.arg"
-
 	// NetDIP represents network destination IP address
 	NetDIP Field = "net.dip"
 	// NetSIP represents the source IP address
@@ -694,7 +649,6 @@ func (f Field) String() string { return string(f) }
 func (f Field) Type() params.Type { return fields[f].Type }
 
 func (f Field) IsPsField() bool       { return strings.HasPrefix(string(f), "ps.") }
-func (f Field) IsKevtField() bool     { return strings.HasPrefix(string(f), "kevt.") }
 func (f Field) IsEvtField() bool      { return strings.HasPrefix(string(f), "evt.") }
 func (f Field) IsThreadField() bool   { return strings.HasPrefix(string(f), "thread.") }
 func (f Field) IsImageField() bool    { return strings.HasPrefix(string(f), "image.") }

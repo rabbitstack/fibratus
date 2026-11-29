@@ -127,7 +127,7 @@ func (b *BoundField) Accessor(f *filter) Accessor {
 		return b.accessor
 	}
 	switch {
-	case b.Field.Name.IsKevtField(), b.Field.Name.IsEvtField():
+	case b.Field.Name.IsEvtField():
 		b.accessor = newEventAccessor()
 	case b.Field.Name.IsPsField():
 		for _, accessor := range f.accessors {

@@ -243,7 +243,6 @@ func (typ ArgType) String() string {
 	return "unknown"
 }
 
-
 // Parse returns the function of the name, which is case-insensitive.
 func Parse(name string) (Fn, bool) {
 	for fn := CIDRContainsFn; fn <= CountFn; fn++ {
@@ -253,4 +252,3 @@ func Parse(name string) (Fn, bool) {
 	}
 	return 0, false
 }
-

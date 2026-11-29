@@ -51,13 +51,13 @@ func (r *Resolver[K, V]) Of(ctx *EvalCtx, key K) V {
 		var zero V
 		return zero
 	}
-	return memoized(ctx, r, key, func() V { return r.Resolve(key) })
+	return Memoize(ctx, r, key, func() V { return r.Resolve(key) })
 }
 
-// memoized returns the result stored in the context under the slot and the
+// Memoize returns the result stored in the context under the slot and the
 // key, or computes it and stores it. The context is not safe for concurrent
 // use, since the evaluation of an event is single threaded.
-func memoized[V any](ctx *EvalCtx, slot, key any, compute func() V) V {
+func Memoize[V any](ctx *EvalCtx, slot, key any, compute func() V) V {
 	k := memoKey{slot: slot, key: key}
 	if v, ok := ctx.memo[k]; ok {
 		return v.(V)

@@ -99,9 +99,6 @@ func TestFilterCompile(t *testing.T) {
 
 func TestWindowsOnlyFieldsUnavailable(t *testing.T) {
 	exprs := []string{
-		`kevt.pid = 1`,
-		`kevt.name = 'execve'`,
-		`kevt.arg[exe] = '/bin/bash'`,
 		`ps.sid = 'S-1-5-18'`,
 		`registry.path = 'HKLM'`,
 		`pe.address.entrypoint = '20110'`,

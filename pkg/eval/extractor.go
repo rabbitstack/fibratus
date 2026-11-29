@@ -36,31 +36,23 @@ type extractor struct {
 	// fields are the fields whose values come from the evaluated event, each
 	// bound to its evaluator. Bound fields are skipped, since their values
 	// originate from the events matched in the preceding sequence steps.
-	fields []boundField
+	fields []Field
+
 	// index maps the string form of the field, which is the key of its value
 	// in the evaluation context, to the field.
-	index map[string]*boundField
-	// resolvers are handed to the evaluators through the context
-	resolvers *Resolvers
-	// peOpts are the PE directories the expression needs
-	peOpts uint32
+	index map[string]*Field
+
+	// model creates the evaluators of the fields
+	model Model
+
+	// env is the environment the model prepared for the expression, which is
+	// handed to the evaluators through the context
+	env any
+
 	// evaluators are the evaluators of the fields extracted on demand, e.g. the
 	// ones of the bound variables, by the field as written in the expression.
 	// An evaluator holds no state, so it is shared by all the goroutines.
 	evaluators sync.Map
-}
-
-// boundField is the field together with its typed evaluator, if it has one.
-type boundField struct {
-	Field
-	// key is the string form of the field, under which the value is
-	// stored in the context
-	key  string
-	eval Evaluator
-}
-
-func newBoundField(f Field, ev Evaluator) boundField {
-	return boundField{Field: f, key: f.String(), eval: ev}
 }
 
 // newExtractor creates the extractor for an expression that references
@@ -69,32 +61,21 @@ func newBoundField(f Field, ev Evaluator) boundField {
 // parse. They are never extracted eagerly from the evaluated event, because
 // their values come from the events of the previous sequence steps through
 // ExtractField.
-func newExtractor(flds, bound []Field, segs []Segment) *extractor {
-	configured := make(Fields, 0, len(flds)+len(bound))
+func newExtractor(model Model, flds []Field, segs []Segment) *extractor {
+	extr := &extractor{model: model, env: model.Prepare(flds, segs)}
 	for _, f := range flds {
-		configured.Add(f.Name, f.Value, f.Arg)
+		f.InitEvaluator(model)
 	}
-	for _, f := range bound {
-		configured.Add(f.Name, f.Value, f.Arg)
-	}
-	x := &extractor{resolvers: DefaultResolvers()}
-	x.fields = make([]boundField, 0, len(flds))
-	for _, f := range flds {
-		// a field without an evaluator reads as the default value
-		ev, _ := GetEvaluator(f)
-		x.fields = append(x.fields, newBoundField(f, ev))
-	}
-	x.peOpts = peOptions(configured, segs)
-	x.index = make(map[string]*boundField, len(x.fields))
-	for i := range x.fields {
-		x.index[x.fields[i].key] = &x.fields[i]
-	}
-	return x
+	// x.index = make(map[string]*boundField, len(x.fields))
+	// for i := range x.fields {
+	// 	x.index[x.fields[i].key] = &x.fields[i]
+	// }
+	return extr
 }
 
 // byKey returns the field whose value is stored under the key in the context,
 // or nil if the extractor doesn't extract it, e.g. the bound variables.
-func (x *extractor) byKey(key string) *boundField {
+func (x *extractor) byKey(key string) *Field {
 	return x.index[key]
 }
 
@@ -128,7 +109,7 @@ func (x *extractor) evaluator(f Field) Evaluator {
 		}
 		return ev.(Evaluator)
 	}
-	ev, _ := GetEvaluator(f)
+	ev, _ := x.model.GetEvaluator(f)
 	if ev == nil {
 		x.evaluators.Store(key, noEval)
 		return nil
@@ -140,14 +121,13 @@ func (x *extractor) evaluator(f Field) Evaluator {
 // noEval marks a field that has no evaluator in the cache of the extractor.
 var noEval Evaluator = &noEvaluator{}
 
-type noEvaluator struct{ EvaluatorBase }
+type noEvaluator struct{}
 
 func (*noEvaluator) Eval(*EvalCtx) any { return nil }
 
 func (x *extractor) extract(f Field, ev Evaluator, ctx *EvalCtx) any {
-	ctx.Resolvers = x.resolvers
-	ctx.peOpts = x.peOpts
-	if ev != nil && servesEvent(f.Name.Source(), ctx.Evt) {
+	ctx.Env = x.env
+	if ev != nil {
 		if v := ev.Eval(ctx); v != nil {
 			return v
 		}
@@ -156,14 +136,62 @@ func (x *extractor) extract(f Field, ev Evaluator, ctx *EvalCtx) any {
 }
 
 // lookup returns the value of the field in the event, or nil if the field has
-// none. In contrast to Extract, it doesn't substitute the default value, and it
-// doesn't ask the gate if the source can serve the event. The caller is only
-// interested in what the evaluator really has.
+// none. In contrast to Extract, it doesn't substitute the default value. The
+// caller is only interested in what the evaluator really has.
 func (x *extractor) lookup(f Field, evt *event.Event) any {
 	ev := x.evaluator(f)
 	if ev == nil {
 		return nil
 	}
-	ctx := EvalCtx{Evt: evt, Resolvers: x.resolvers, peOpts: x.peOpts}
+	ctx := EvalCtx{Evt: evt, Env: x.env}
 	return ev.Eval(&ctx)
 }
+
+// Extractor reads the values of the fields from the events the way the programs
+// do: the value of the field comes from its evaluator, and the field that has no
+// value gets the default value of its type. A program creates one for the fields
+// of its expression. This one is for the code that reads the fields without a
+// program, e.g. the tests of a model.
+type Extractor struct {
+	x *extractor
+}
+
+// NewExtractor returns the extractor for the fields. The evaluators of the
+// fields are created by the model.
+func NewExtractor(model Model, flds []Field) *Extractor {
+	return &Extractor{newExtractor(model, flds, nil)}
+}
+
+// NewExtractorWith returns the extractor that reads the field with the given
+// evaluator, no matter what the model says.
+func NewExtractorWith(model Model, f Field, ev Evaluator) *Extractor {
+	x := newExtractor(model, nil, nil)
+	f.InitEvaluator(model)
+	x.fields = []Field{f}
+	//x.index = map[string]*boundField{x.fields[0].key: &x.fields[0]}
+	x.evaluators.Store(f.String(), ev)
+	return &Extractor{x}
+}
+
+// Extract returns the value of the field, or its default value.
+func (e *Extractor) Extract(f Field, evt *event.Event) any { return e.x.Extract(f, evt) }
+
+// ExtractAll puts the values of all the fields into the context.
+func (e *Extractor) ExtractAll(evt *event.Event, ctx *EvalCtx) { e.x.extractAll(evt, ctx) }
+
+// Lookup returns the value of the field, or nil if the field has none.
+func (e *Extractor) Lookup(f Field, evt *event.Event) any { return e.x.lookup(f, evt) }
+
+// Evaluator returns the evaluator of the field, or nil if there is none.
+func (e *Extractor) Evaluator(f Field) Evaluator { return e.x.evaluator(f) }
+
+// Fields returns the fields of the extractor.
+func (e *Extractor) Fields() []Field {
+	return e.Fields()
+}
+
+// Env returns the environment the model prepared for the fields.
+func (e *Extractor) Env() any { return e.x.env }
+
+// DefaultValue is the value of the field the event has no value for.
+func DefaultValue(f Field) any { return defaultValue(f) }

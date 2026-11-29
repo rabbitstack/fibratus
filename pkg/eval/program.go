@@ -19,6 +19,9 @@
 package eval
 
 import (
+	"errors"
+	"slices"
+
 	"github.com/rabbitstack/fibratus/pkg/compiler/ast"
 	"github.com/rabbitstack/fibratus/pkg/compiler/macro"
 	"github.com/rabbitstack/fibratus/pkg/compiler/parser"
@@ -36,12 +39,8 @@ type Program struct {
 
 	expr ast.Expr
 
-	fields Fields
-	// boundFields are the fields referenced through the bound variables
-	// of a sequence, e.g. $e1.ps.name. Their values are extracted from the
-	// events of the previous steps, never from the evaluated event.
-	boundFields Fields
-	segments    Segments
+	fields   Fields
+	segments Segments
 
 	evalOpts options
 
@@ -52,16 +51,19 @@ type Program struct {
 	// evaluators of the fields of the expression.
 	extractor *extractor
 
-	// trees are the compiled expressions: the one of the expression itself,
-	// or one for each step of a sequence, keyed by the step expression.
-	trees map[ast.Expr]Predicate
+	// cond is the compiled expression. The condition can be a Predicate or
+	// a Sequence if the expression is one.
+	cond Condition
 }
+
+// ErrNoModel is returned when the program is created without a model.
+var ErrNoModel = errors.New("the program requires a model")
 
 // Option configures the evaluator.
 type Option func(*options)
 
 type options struct {
-	resolvers *Resolvers
+	model     Model
 	macros    *macro.Store
 	scopeEval bool
 }
@@ -72,11 +74,10 @@ func WithMacros(macros *macro.Store) Option {
 	return func(o *options) { o.macros = macros }
 }
 
-// WithResolvers replaces the resolvers of the expensive values, the signature
-// store, the file metadata store and the reverse DNS among them, so a test can
-// count the calls or avoid the real stores.
-func WithResolvers(r *Resolvers) Option {
-	return func(o *options) { o.resolvers = r }
+// WithModel sets the model that creates the evaluators of the fields. The
+// model is required, since the program can't read a field without it.
+func WithModel(model Model) Option {
+	return func(o *options) { o.model = model }
 }
 
 // WithEventScopeEval short-circuits the evaluation to false for events whose
@@ -91,6 +92,10 @@ func NewProgram(id string, expression string, opts ...Option) (*Program, error) 
 	var o options
 	for _, opt := range opts {
 		opt(&o)
+	}
+
+	if o.model == nil {
+		return nil, ErrNoModel
 	}
 
 	var err error
@@ -108,119 +113,85 @@ func NewProgram(id string, expression string, opts ...Option) (*Program, error) 
 		return nil, err
 	}
 
-	e := &Program{
+	p := &Program{
 		ID:       id,
 		evalOpts: o,
 		expr:     expr,
 		scope:    NewScope(expr),
 	}
 
-	ast.WalkFunc(expr, e.visit)
+	ast.WalkFunc(expr, p.visit)
 
-	e.extractor = newExtractor(e.fields, e.boundFields, e.segments)
-	if o.resolvers != nil {
-		e.extractor.resolvers = o.resolvers
+	p.extractor = newExtractor(o.model, p.fields, p.segments)
+	p.cond, err = CompileCondition(expr, p.extractor, o.scopeEval)
+	if err != nil {
+		return nil, err
 	}
-	e.trees = e.compileTrees()
 
-	return e, nil
+	return p, nil
 }
 
-// Eval reports whether the event satisfies the expression.
-func (e *Program) Eval(evt *event.Event, valuer *EvalCtx) bool {
-	return e.eval(e.expr, evt, valuer)
+// GetPredicate returns the compiled expression that a single event satisfies,
+// or nil if the expression is a sequence.
+func (p *Program) GetPredicate() *Predicate {
+	pred, _ := p.cond.(*Predicate)
+	return pred
 }
 
-// EvalExpr evaluates an arbitrary expression, e.g. a single sequence step,
-// using the fields and the scope collected by this evaluator.
-func (e *Program) EvalExpr(expr ast.Expr, evt *event.Event, valuer *EvalCtx) bool {
-	return e.eval(expr, evt, valuer)
+// GetSequence returns the compiled sequence, or nil if the expression isn't one.
+func (p *Program) GetSequence() *Sequence {
+	seq, _ := p.cond.(*Sequence)
+	return seq
 }
 
 // Extract extracts the values of all the fields referenced by the expression
-// from the event into the valuer, so they can be used before the evaluation.
-func (e *Program) Extract(evt *event.Event, valuer *EvalCtx) {
-	e.extractor.extractAll(evt, valuer)
+// from the event into the eval context, so they can be used before the evaluation.
+func (p *Program) Extract(evt *event.Event, ctx *EvalCtx) {
+	p.extractor.extractAll(evt, ctx)
 }
 
-// ExtractLink extracts the fields of the sequence link from the event into
-// the valuer. The tree extracts a field only when it reaches it, but the
-// link is read by the sequence evaluator no matter what the step expression
-// evaluates to, so the sequence evaluator asks for the link explicitly.
-func (e *Program) ExtractLink(link *ast.SequenceLink, evt *event.Event, valuer *EvalCtx) {
-	if link == nil {
-		return
-	}
-	valuer.Evt = evt
-	for _, lf := range link.Fields {
-		if f := e.extractor.byKey(lf.String()); f != nil {
-			valuer.put(f, e.extractor)
-		}
-	}
+// GetExpr returns the raw AST expression.
+func (p *Program) GetExpr() ast.Expr {
+	return p.expr
 }
 
-// Extract extracts the value of the specified field referenced by the expression
-// from the event and returns its value without caching inside the valuer.
-func (e *Program) ExtractField(f Field, evt *event.Event) any {
-	return e.extractor.Extract(f, evt)
-}
-
-func (e *Program) eval(expr ast.Expr, evt *event.Event, valuer *EvalCtx) bool {
-	if e.evalOpts.scopeEval && !e.scope.Contains(evt.Type) {
-		return false
-	}
-	t := e.trees[expr]
-	if t == nil {
-		// not an expression the program was compiled from
-		t = compile(expr, e.extractor)
-	}
-	valuer.Evt = evt
-	return t.Eval(valuer)
-}
-
-func (e *Program) IsSequenceExpr() (isSequence bool) {
-	_, isSequence = e.expr.(*ast.SequenceExpr)
-	return
-}
-
-func (e *Program) GetExpr() ast.Expr {
-	return e.expr
-}
-
-func (e *Program) GetScope() Scope {
-	return e.scope
+// GetScope returns all event types that an event can match.
+func (p *Program) GetScope() Scope {
+	return p.scope
 }
 
 // GetEventTypes returns all event types reachable in the expression.
 // Alias for event scopes.
-func (e *Program) GetEventTypes() []event.Type {
-	return e.scope
+func (p *Program) GetEventTypes() []event.Type {
+	return p.scope
 }
 
 // GetFields returns the unique fields referenced by the expression.
-func (e *Program) GetFields() []Field {
-	return e.fields
+func (p *Program) GetFields() []Field {
+	return p.fields
 }
 
 // GetBoundFields returns the unique fields the expression references
 // through the bound variables of the sequence steps.
-func (e *Program) GetBoundFields() []Field {
-	return e.boundFields
+func (p *Program) GetBoundFields() []Field {
+	return slices.DeleteFunc(slices.Clone(p.fields), func(f Field) bool {
+		return !f.IsBound()
+	})
 }
 
 // visit records the fields and segments the expression refers to, so they
 // can be extracted from the event before the evaluation. It is meant to be
 // called for every node of the expression through ast.WalkFunc.
-func (e *Program) visit(n ast.Node) {
+func (p *Program) visit(n ast.Node) {
 	switch n := n.(type) {
 	case *ast.FieldLiteral:
-		e.fields.Add(n.Field, n.Value, n.Arg)
+		p.fields.Add(n.Field, n.Value, n.Arg)
 	case *ast.BoundFieldLiteral:
 		// Walk doesn't descend into the bound literal, so the inner field
 		// has to be recorded here. Otherwise, a bound field such as
 		// $e1.ps.pe.imphash would never tell which PE directories to parse
 		if n.Field != nil {
-			e.boundFields.Add(n.Field.Field, n.Field.Value, n.Field.Arg)
+			p.fields.AddBound(n.Field.Field, n.Field.Value, n.Field.Arg, n.BoundVar.Value)
 		}
 	case *ast.BoundSegmentLiteral:
 		//e.segments.Add(Segment{BoundVar: n.BoundVar.Value, Name: n.Segment})
@@ -228,7 +199,7 @@ func (e *Program) visit(n ast.Node) {
 		// the `by` fields aren't nodes of the tree, so Walk never reaches them
 		if n.By != nil {
 			for _, f := range n.By.Fields {
-				e.fields.Add(f.Field, f.Value, f.Arg)
+				p.fields.Add(f.Field, f.Value, f.Arg)
 			}
 		}
 		for _, step := range n.Steps {
@@ -236,22 +207,8 @@ func (e *Program) visit(n ast.Node) {
 				continue
 			}
 			for _, f := range step.By.Fields {
-				e.fields.Add(f.Field, f.Value, f.Arg)
+				p.fields.Add(f.Field, f.Value, f.Arg)
 			}
 		}
 	}
-}
-
-// compileTrees compiles the expression of the program, or each step of
-// the sequence the expression is made of.
-func (e *Program) compileTrees() map[ast.Expr]Predicate {
-	trees := make(map[ast.Expr]Predicate)
-	if seq, ok := e.expr.(*ast.SequenceExpr); ok {
-		for _, step := range seq.Steps {
-			trees[step.Expr] = compile(step.Expr, e.extractor)
-		}
-		return trees
-	}
-	trees[e.expr] = compile(e.expr, e.extractor)
-	return trees
 }

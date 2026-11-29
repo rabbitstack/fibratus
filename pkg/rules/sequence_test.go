@@ -21,6 +21,7 @@
 package rules
 
 import (
+	"github.com/rabbitstack/fibratus/pkg/rulemodel"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ import (
 
 func seqRule(t *testing.T, condition string) *Rule {
 	t.Helper()
-	rule, err := NewRule(&policy.RuleDef{ID: "seq", Name: "seq", Condition: condition}, nil)
+	rule, err := NewRule(&policy.RuleDef{ID: "seq", Name: "seq", Condition: condition}, nil, rulemodel.New())
 	require.NoError(t, err)
 	require.IsType(t, &ast.SequenceExpr{}, rule.evaluator.GetExpr())
 	return rule
@@ -49,7 +50,7 @@ func evalSeq(rule *Rule, evt *event.Event) ([]*event.Event, bool) {
 }
 
 func pendingSeq(rule *Rule) int {
-	return rule.ruleEvaluator.(*SequenceEvaluator).Len()
+	return rule.condition.(*SequenceEvaluator).Len()
 }
 
 func makeEvent(typ event.Type, pid uint32, opts ...testutil.EventOption) *event.Event {
@@ -387,7 +388,7 @@ func TestSequenceInvalidBoundReferences(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := NewRule(&policy.RuleDef{ID: "x", Name: "x", Condition: tt.cond}, nil)
+			_, err := NewRule(&policy.RuleDef{ID: "x", Name: "x", Condition: tt.cond}, nil, rulemodel.New())
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.err)
 		})
@@ -426,7 +427,7 @@ func TestSequenceCompletedChainCancelsTimer(t *testing.T) {
 	_, ok := evalSeq(rule, makeEvent(event.CreateFile, 1))
 	require.True(t, ok)
 
-	seq := rule.ruleEvaluator.(*SequenceEvaluator)
+	seq := rule.condition.(*SequenceEvaluator)
 	// a new chain with the same key isn't affected by the timer of the completed one
 	_, _ = evalSeq(rule, makeEvent(event.CreateProcess, 1))
 	time.Sleep(10 * time.Millisecond)

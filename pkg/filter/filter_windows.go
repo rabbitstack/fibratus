@@ -21,6 +21,7 @@ package filter
 import (
 	"errors"
 	"fmt"
+	"github.com/rabbitstack/fibratus/pkg/rulemodel"
 	"strings"
 
 	"github.com/rabbitstack/fibratus/pkg/eval"
@@ -30,13 +31,16 @@ import (
 // ErrSequence signals that the filter expression is a sequence.
 var ErrSequence = errors.New("sequences are not allowed in filter expressions")
 
+// model creates the evaluators of the fields of the filter expressions.
+var model = rulemodel.New()
+
 type filter struct {
-	evaluator *eval.Program
+	predicate *eval.Predicate
 }
 
 // New parses the filter expression and returns the filter ready for evaluation.
 func New(expr string) (Filter, error) {
-	evaluator, err := eval.NewProgram("filter", expr)
+	evaluator, err := eval.NewProgram("filter", expr, eval.WithModel(model))
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +50,7 @@ func New(expr string) (Filter, error) {
 	if len(evaluator.GetFields()) == 0 {
 		return nil, errors.New("expected at least one field or operator but zero found")
 	}
-	return &filter{evaluator: evaluator}, nil
+	return &filter{predicate: evaluator.GetPredicate()}, nil
 }
 
 // NewFromCLI builds the filter by joining all the command line arguments
@@ -66,5 +70,5 @@ func NewFromCLI(args []string) (Filter, error) {
 func (f *filter) Eval(evt *event.Event) bool {
 	valuer := eval.AcquireEvalCtx()
 	defer valuer.Release()
-	return f.evaluator.Eval(evt, valuer)
+	return f.predicate.Eval(evt, valuer)
 }

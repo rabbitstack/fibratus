@@ -29,12 +29,12 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-func newSysFunction(fn functions.Fn, args []Evaluator) Evaluator {
+func newSysFunction(fn functions.Fn, args []OperandEvaluator) OperandEvaluator {
 	switch fn {
 	case functions.GetRegValueFn:
-		return &GetRegValueEvaluator{EvaluatorBase: EvaluatorBase{Expensive: true}, Path: args[0]}
+		return &GetRegValueEvaluator{Path: args[0]}
 	case functions.IsMinidumpFn:
-		return &IsMinidumpEvaluator{EvaluatorBase: EvaluatorBase{Expensive: true}, Path: args[0]}
+		return &IsMinidumpEvaluator{Path: args[0]}
 	}
 	return nil
 }
@@ -43,8 +43,7 @@ func newSysFunction(fn functions.Fn, args []Evaluator) Evaluator {
 // content of the registry value. The path starts with the root key, e.g.
 // HKLM\SOFTWARE\Vendor\Value. There is no value if the value can't be read.
 type GetRegValueEvaluator struct {
-	EvaluatorBase
-	Path Evaluator
+	Path OperandEvaluator
 }
 
 func (e *GetRegValueEvaluator) Eval(ctx *EvalCtx) any {
@@ -110,8 +109,7 @@ const minidumpSignature = 1347241037
 // IsMinidumpEvaluator evaluates the is_minidump function, which tells whether the file
 // starts with the minidump signature. There is no value if the file can't be read.
 type IsMinidumpEvaluator struct {
-	EvaluatorBase
-	Path Evaluator
+	Path OperandEvaluator
 }
 
 func (e *IsMinidumpEvaluator) Eval(ctx *EvalCtx) any {

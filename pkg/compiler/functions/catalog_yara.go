@@ -1,3 +1,5 @@
+//go:build yara
+
 /*
  * Copyright 2020-2021 by Nedim Sabic Sabic
  * https://www.fibratus.io
@@ -15,8 +17,6 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-
-//go:build yara
 
 package functions
 

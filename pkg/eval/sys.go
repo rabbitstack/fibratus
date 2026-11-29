@@ -1,3 +1,5 @@
+//go:build !windows
+
 /*
  * Copyright 2026 by Nedim Sabic Sabic
  * https://www.fibratus.io
@@ -16,12 +18,10 @@
  * limitations under the License.
  */
 
-//go:build !windows
-
 package eval
 
 import "github.com/rabbitstack/fibratus/pkg/compiler/functions"
 
 // newSysFunction returns the evaluator of the function that queries the system.
 // There are none on this platform.
-func newSysFunction(functions.Fn, []Evaluator) Evaluator { return nil }
+func newSysFunction(functions.Fn, []Operand) Operand { return nil }

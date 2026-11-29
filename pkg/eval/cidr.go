@@ -28,15 +28,14 @@ import (
 // another function, are parsed for every event. The network that can't be parsed
 // is skipped.
 type CIDREvaluator struct {
-	EvaluatorBase
-	IP Evaluator
+	IP OperandEvaluator
 	// Networks are the networks parsed when the function was compiled.
 	Networks []*net.IPNet
 	// Dynamic are the arguments that have to be evaluated to know the network.
-	Dynamic []Evaluator
+	Dynamic []OperandEvaluator
 }
 
-func newCIDREvaluator(args []Evaluator) *CIDREvaluator {
+func newCIDREvaluator(args []OperandEvaluator) *CIDREvaluator {
 	e := &CIDREvaluator{IP: args[0]}
 	for _, arg := range args[1:] {
 		cidr, ok := constString(arg)

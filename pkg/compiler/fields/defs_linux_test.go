@@ -57,7 +57,6 @@ func TestFields(t *testing.T) {
 
 func TestExcludesWindowsOnlyFields(t *testing.T) {
 	unavailable := []Field{
-		KevtPID, KevtTID, KevtSeq, KevtName, KevtArg, KevtCPU, KevtHost,
 		PsComm, PsSID, PsDomain, PsIsWOW64Field, PsPeNumSections,
 		RegistryPath, PeEntrypoint, ImagePath, ModulePath, DllPath,
 		DNSName, FileObject, FileOperation, FileIsDLL,
@@ -67,10 +66,4 @@ func TestExcludesWindowsOnlyFields(t *testing.T) {
 	for _, field := range unavailable {
 		require.False(t, IsField(string(field)), "%s should be unavailable on Linux", field)
 	}
-}
-
-func TestKevtDeprecationAbsentOnLinux(t *testing.T) {
-	deprecated, d := IsDeprecated(KevtArg)
-	require.False(t, deprecated)
-	require.Nil(t, d)
 }

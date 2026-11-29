@@ -21,11 +21,9 @@ package rules
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/rabbitstack/fibratus/pkg/compiler/ast"
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	log "github.com/sirupsen/logrus"
@@ -37,12 +35,11 @@ import (
 type SequenceStepFunc func(*event.Event, *eval.EvalCtx) bool
 
 // SequenceStep is the compiled sequence step. Besides the callback, it
-// keeps the expression and the join/bound information of the step.
+// keeps the step the evaluator compiled, which knows the expression, the join
+// link and the bound fields of the step.
 type SequenceStep struct {
-	fn    SequenceStepFunc
-	expr  ast.Expr
-	by    *ast.SequenceLink
-	bound []boundRef
+	fn   SequenceStepFunc
+	step *eval.Step
 }
 
 // SequenceChain carries the accumulated events for one in-progress
@@ -73,16 +70,6 @@ func (c *SequenceChain) Advance(e *event.Event) *SequenceChain {
 	copy(next, c.events)
 	next[len(c.events)] = e
 	return &SequenceChain{events: next, id: c.id, link: c.link, stage: c.stage, timer: c.timer}
-}
-
-// boundRef is the reference to the field of the event that was matched
-// by a previous sequence step, e.g. $e1.ps.sid.
-type boundRef struct {
-	// value is the key the bound literal is looked up with in the valuer
-	value string
-	field eval.Field
-	// stage is the index of the step that declares the alias
-	stage int
 }
 
 // SequenceEvaluator evaluates the sequence rules. It is produced at compile
@@ -124,53 +111,31 @@ type SequenceEvaluator struct {
 }
 
 // MakeSequenceEvaluator creates the evaluator for the sequence rule.
-func MakeSequenceEvaluator(evaluator *eval.Program) (RuleEvaluator, error) {
-	expr := evaluator.GetExpr().(*ast.SequenceExpr)
-	depth := expr.Depth()
+func MakeSequenceEvaluator(evaluator *eval.Program) (ConditionEvaluator, error) {
+	compiled := evaluator.GetSequence()
+	if compiled == nil {
+		return nil, fmt.Errorf("the expression of %s is not a sequence", evaluator.ID)
+	}
+	depth := compiled.Len()
 
 	seq := &SequenceEvaluator{
 		evaluator: evaluator,
 		steps:     make([]SequenceStep, depth),
-		maxSpan:   expr.MaxSpan,
+		maxSpan:   compiled.MaxSpan(),
 		lookups:   make([]map[any]*SequenceChain, depth),
 		live:      make(map[uint64]*SequenceChain),
+		unique:    compiled.Unique(),
 	}
 	for i := range seq.lookups {
 		seq.lookups[i] = make(map[any]*SequenceChain)
 	}
 
-	aliases := make(map[string]int)
-	compiled := make([]SequenceStep, depth)
-	for pos := range expr.Steps {
-		step := &expr.Steps[pos]
-		by := expr.By
-		if by == nil {
-			by = step.By
-		}
-		bound, err := boundRefs(step.Expr, aliases)
-		if err != nil {
-			return nil, fmt.Errorf("step %d: %w", pos+1, err)
-		}
-		compiled[pos] = SequenceStep{expr: step.Expr, by: by, bound: bound}
-		if pos > 0 && by == nil && len(bound) > 0 {
-			seq.unique = true
-		}
-
-		if step.BareVariable != "" {
-			alias := normalizeAlias(step.BareVariable)
-			if _, ok := aliases[alias]; ok {
-				return nil, fmt.Errorf("step %d: duplicate alias $%s", pos+1, alias)
-			}
-			aliases[alias] = pos
-		}
-	}
-
 	// compile in reverse so one event can't advance multiple stages in one pass
 	for pos := depth - 1; pos >= 0; pos-- {
 		pos := pos // capture
-		step := compiled[pos]
-		step.fn = func(e *event.Event, valuer *eval.EvalCtx) bool {
-			evts := seq.advance(pos, e, valuer)
+		step := SequenceStep{step: compiled.Step(pos)}
+		step.fn = func(e *event.Event, evalCtx *eval.EvalCtx) bool {
+			evts := seq.advance(pos, e, evalCtx)
 			if evts == nil {
 				return false
 			}
@@ -183,55 +148,17 @@ func MakeSequenceEvaluator(evaluator *eval.Program) (RuleEvaluator, error) {
 	return seq, nil
 }
 
-// normalizeAlias strips the leading $ from the bound variable.
-func normalizeAlias(alias string) string { return strings.TrimPrefix(alias, "$") }
-
-// boundRefs collects the bound fields the step expression references. The
-// aliases are the ones declared by the preceding steps.
-func boundRefs(expr ast.Expr, aliases map[string]int) ([]boundRef, error) {
-	var (
-		refs []boundRef
-		seen = make(map[string]struct{})
-		err  error
-	)
-	ast.WalkFunc(expr, func(n ast.Node) {
-		f, ok := n.(*ast.BoundFieldLiteral)
-		if !ok || err != nil {
-			return
-		}
-		if _, ok := seen[f.Value]; ok {
-			return
-		}
-		seen[f.Value] = struct{}{}
-		alias := normalizeAlias(f.BoundVar.Value)
-		stage, ok := aliases[alias]
-		if !ok {
-			err = fmt.Errorf("bound field %s references an unknown or a later sequence alias $%s", f.Value, alias)
-			return
-		}
-		refs = append(refs, boundRef{
-			value: f.Value,
-			field: eval.NewField(f.Field.Field, f.Field.Value, f.Field.Arg),
-			stage: stage,
-		})
-	})
-	return refs, err
-}
-
 // Evaluate feeds the event to the sequence. It returns the events of all
 // steps if the event completes the sequence.
-func (s *SequenceEvaluator) Evaluate(e *event.Event, valuer *eval.EvalCtx) ([]*event.Event, bool) {
+func (s *SequenceEvaluator) Evaluate(e *event.Event, evalCtx *eval.EvalCtx) ([]*event.Event, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.expire(e)
 
-	// the fields are extracted by the steps that read them, and by the
-	// explicit extraction of the link fields
-
 	// the steps are stored from the last to the first one
 	for _, step := range s.steps {
-		step.fn(e, valuer)
+		step.fn(e, evalCtx)
 	}
 
 	if s.events != nil {
@@ -245,18 +172,17 @@ func (s *SequenceEvaluator) Evaluate(e *event.Event, valuer *eval.EvalCtx) ([]*e
 
 // advance tries to advance the ladder with the event on the given step.
 // It returns the events of the matched sequence if the last step completes it.
-func (s *SequenceEvaluator) advance(pos int, e *event.Event, valuer *eval.EvalCtx) []*event.Event {
-	step := &s.steps[len(s.steps)-1-pos]
+func (s *SequenceEvaluator) advance(pos int, e *event.Event, evalCtx *eval.EvalCtx) []*event.Event {
+	step := s.steps[len(s.steps)-1-pos].step
 
 	if pos == 0 {
-		if !s.evaluator.EvalExpr(step.expr, e, valuer) {
+		if !step.Eval(e, evalCtx) {
 			return nil
 		}
 		c := &SequenceChain{id: s.newID(), stage: 1, events: []*event.Event{e}}
 		switch {
-		case step.by != nil:
-			s.evaluator.ExtractLink(step.by, e, valuer)
-			c.link = eval.MakeSequenceLinkID(valuer, step.by)
+		case step.HasLink():
+			c.link = step.LinkID(e, evalCtx)
 		case s.unique:
 			c.link = c.id
 		default:
@@ -277,7 +203,7 @@ func (s *SequenceEvaluator) advance(pos int, e *event.Event, valuer *eval.EvalCt
 		return nil
 	}
 
-	c := s.match(step, stage, e, valuer)
+	c := s.match(step, stage, e, evalCtx)
 	if c == nil {
 		return nil
 	}
@@ -298,16 +224,15 @@ func (s *SequenceEvaluator) advance(pos int, e *event.Event, valuer *eval.EvalCt
 }
 
 // match finds the chain waiting in the stage that the event advances.
-func (s *SequenceEvaluator) match(step *SequenceStep, stage map[any]*SequenceChain, e *event.Event, valuer *eval.EvalCtx) *SequenceChain {
+func (s *SequenceEvaluator) match(step *eval.Step, stage map[any]*SequenceChain, e *event.Event, evalCtx *eval.EvalCtx) *SequenceChain {
 	// a step without bound fields only needs to be evaluated once
-	if len(step.bound) == 0 && !s.evaluator.EvalExpr(step.expr, e, valuer) {
+	if !step.HasBound() && !step.Eval(e, evalCtx) {
 		return nil
 	}
 
 	var candidates []*SequenceChain
-	if step.by != nil {
-		s.evaluator.ExtractLink(step.by, e, valuer)
-		if c, ok := stage[eval.MakeSequenceLinkID(valuer, step.by)]; ok {
+	if step.HasLink() {
+		if c, ok := stage[step.LinkID(e, evalCtx)]; ok {
 			candidates = append(candidates, c)
 		}
 	} else {
@@ -331,28 +256,11 @@ func (s *SequenceEvaluator) match(step *SequenceStep, stage map[any]*SequenceCha
 			s.drop(c)
 			continue
 		}
-		if len(step.bound) == 0 || s.evalBound(step, c, e, valuer) {
+		if !step.HasBound() || step.EvalBound(e, c.events, evalCtx) {
 			return c
 		}
 	}
 	return nil
-}
-
-// evalBound evaluates the step expression with the bound fields
-// resolved from the events the chain has accumulated.
-func (s *SequenceEvaluator) evalBound(step *SequenceStep, c *SequenceChain, e *event.Event, valuer *eval.EvalCtx) bool {
-	for _, ref := range step.bound {
-		if ref.stage >= len(c.events) {
-			continue
-		}
-		valuer.Values[ref.value] = s.evaluator.ExtractField(ref.field, c.events[ref.stage])
-	}
-	defer func() {
-		for _, ref := range step.bound {
-			delete(valuer.Values, ref.value)
-		}
-	}()
-	return s.evaluator.EvalExpr(step.expr, e, valuer)
 }
 
 func (s *SequenceEvaluator) newID() uint64 {

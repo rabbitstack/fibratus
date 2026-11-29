@@ -30,13 +30,12 @@ import (
 // that doesn't compile is reported when the function is compiled, and
 // never matches.
 type RegexEvaluator struct {
-	EvaluatorBase
-	Str Evaluator
+	Str OperandEvaluator
 	// Regexps are the compiled expressions.
 	Regexps []*regexp.Regexp
 }
 
-func newRegexEvaluator(args []Evaluator) *RegexEvaluator {
+func newRegexEvaluator(args []OperandEvaluator) *RegexEvaluator {
 	e := &RegexEvaluator{Str: args[0]}
 	for _, arg := range args[1:] {
 		expr, ok := constString(arg)

@@ -29,7 +29,7 @@ const (
 	// SourceNone is the source of the fields nobody serves. Such
 	// a field always evaluates to the default value of its type.
 	SourceNone Source = iota
-	// SourceEvent serves the generic event fields (evt.*, kevt.*).
+	// SourceEvent serves the generic event fields (evt.*).
 	SourceEvent
 	// SourceProcess serves the process state fields (ps.*) except
 	// the ones backed by the PE metadata.
@@ -91,7 +91,6 @@ var sourcePrefixes = [...]struct {
 	{"ps.", SourceProcess},
 	{"pe.", SourcePE},
 	{"evt.", SourceEvent},
-	{"kevt.", SourceEvent},
 	{"thread.", SourceThread},
 	{"file.", SourceFile},
 	{"module.", SourceModule},

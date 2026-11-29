@@ -31,7 +31,6 @@ func TestFieldSource(t *testing.T) {
 		source Source
 	}{
 		{"evt.pid", SourceEvent},
-		{"kevt.name", SourceEvent},
 		{"evt.arg", SourceEvent},
 		{"ps.name", SourceProcess},
 		{"ps.parent.name", SourceProcess},

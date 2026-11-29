@@ -45,7 +45,7 @@ func TestIsField(t *testing.T) {
 }
 
 func TestIsDeprecated(t *testing.T) {
-	deprecated, d := IsDeprecated(KevtArg)
+	deprecated, d := IsDeprecated(PsComm)
 	assert.True(t, deprecated)
 	assert.NotNil(t, d)
 }

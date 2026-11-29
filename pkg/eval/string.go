@@ -31,8 +31,7 @@ import (
 // LowerStringEvaluator evaluates the lower function, which converts the
 // string to lower case.
 type LowerStringEvaluator struct {
-	EvaluatorBase
-	Arg Evaluator
+	Arg OperandEvaluator
 }
 
 func (e *LowerStringEvaluator) Eval(ctx *EvalCtx) any {
@@ -42,8 +41,7 @@ func (e *LowerStringEvaluator) Eval(ctx *EvalCtx) any {
 // UpperStringEvaluator evaluates the upper function, which converts the
 // string to upper case.
 type UpperStringEvaluator struct {
-	EvaluatorBase
-	Arg Evaluator
+	Arg OperandEvaluator
 }
 
 func (e *UpperStringEvaluator) Eval(ctx *EvalCtx) any {
@@ -52,8 +50,7 @@ func (e *UpperStringEvaluator) Eval(ctx *EvalCtx) any {
 
 // LtrimEvaluator evaluates the ltrim function, which removes the prefix from the string.
 type LtrimEvaluator struct {
-	EvaluatorBase
-	Str, Prefix Evaluator
+	Str, Prefix OperandEvaluator
 }
 
 func (e *LtrimEvaluator) Eval(ctx *EvalCtx) any {
@@ -62,8 +59,7 @@ func (e *LtrimEvaluator) Eval(ctx *EvalCtx) any {
 
 // RtrimEvaluator evaluates the rtrim function, which removes the suffix from the string.
 type RtrimEvaluator struct {
-	EvaluatorBase
-	Str, Suffix Evaluator
+	Str, Suffix OperandEvaluator
 }
 
 func (e *RtrimEvaluator) Eval(ctx *EvalCtx) any {
@@ -75,9 +71,8 @@ func (e *RtrimEvaluator) Eval(ctx *EvalCtx) any {
 // more than one pair, they stop at the first one that isn't made of strings,
 // and a trailing old string without the new one is ignored.
 type ReplaceEvaluator struct {
-	EvaluatorBase
-	Str          Evaluator
-	Replacements []Evaluator
+	Str          OperandEvaluator
+	Replacements []OperandEvaluator
 }
 
 func (e *ReplaceEvaluator) Eval(ctx *EvalCtx) any {
@@ -102,8 +97,7 @@ func (e *ReplaceEvaluator) Eval(ctx *EvalCtx) any {
 // SplitEvaluator evaluates the split function, which splits the string
 // by the separator.
 type SplitEvaluator struct {
-	EvaluatorBase
-	Str, Sep Evaluator
+	Str, Sep OperandEvaluator
 }
 
 func (e *SplitEvaluator) Eval(ctx *EvalCtx) any {
@@ -113,11 +107,10 @@ func (e *SplitEvaluator) Eval(ctx *EvalCtx) any {
 // SubstrEvaluator evaluates the substr function. The string is returned
 // as it is if the bounds are out of its range.
 type SubstrEvaluator struct {
-	EvaluatorBase
-	Str Evaluator
+	Str OperandEvaluator
 	// Start is the position of the first byte, and End the position that
 	// the substring ends before. The End is nil for the rest of the string.
-	Start, End Evaluator
+	Start, End OperandEvaluator
 }
 
 func (e *SubstrEvaluator) Eval(ctx *EvalCtx) any {
@@ -155,10 +148,9 @@ func integer(v any) (int, bool) {
 // IndexOfEvaluator evaluates the indexof function, which returns the position of the
 // substring. The order tells which position it is: first, any, last or lastany.
 type IndexOfEvaluator struct {
-	EvaluatorBase
-	Str, Substr Evaluator
+	Str, Substr OperandEvaluator
 	// Order is nil for the first position
-	Order Evaluator
+	Order OperandEvaluator
 }
 
 func (e *IndexOfEvaluator) Eval(ctx *EvalCtx) any {
@@ -182,8 +174,7 @@ func (e *IndexOfEvaluator) Eval(ctx *EvalCtx) any {
 // LengthEvaluator evaluates the length function, which returns the number of
 // the characters of the string, or the number of the elements of the slice.
 type LengthEvaluator struct {
-	EvaluatorBase
-	Arg Evaluator
+	Arg OperandEvaluator
 }
 
 func (e *LengthEvaluator) Eval(ctx *EvalCtx) any {
@@ -199,8 +190,7 @@ func (e *LengthEvaluator) Eval(ctx *EvalCtx) any {
 // ConcatEvaluator evaluates the concat function, which joins the strings and
 // the integers. The values of any other type are skipped.
 type ConcatEvaluator struct {
-	EvaluatorBase
-	Args []Evaluator
+	Args []OperandEvaluator
 }
 
 func (e *ConcatEvaluator) Eval(ctx *EvalCtx) any {
@@ -237,8 +227,7 @@ func (e *ConcatEvaluator) Eval(ctx *EvalCtx) any {
 // MD5Evaluator evaluates the md5 function, which returns the hex-encoded hash
 // of a string or of the bytes.
 type MD5Evaluator struct {
-	EvaluatorBase
-	Arg Evaluator
+	Arg OperandEvaluator
 }
 
 func (e *MD5Evaluator) Eval(ctx *EvalCtx) any {
@@ -259,10 +248,9 @@ func (e *MD5Evaluator) Eval(ctx *EvalCtx) any {
 // EntropyEvaluator evaluates the entropy function, which returns the entropy of
 // the string. Shannon is the only algorithm.
 type EntropyEvaluator struct {
-	EvaluatorBase
-	Str Evaluator
+	Str OperandEvaluator
 	// Algo is nil for the default algorithm
-	Algo Evaluator
+	Algo OperandEvaluator
 }
 
 func (e *EntropyEvaluator) Eval(ctx *EvalCtx) any {
@@ -280,10 +268,9 @@ func (e *EntropyEvaluator) Eval(ctx *EvalCtx) any {
 // CountEvaluator evaluates the count function, which counts the words
 // of the string, or the elements of the slice, that match the wildcard pattern.
 type CountEvaluator struct {
-	EvaluatorBase
-	Str, Pattern Evaluator
+	Str, Pattern OperandEvaluator
 	// CaseInsensitive is nil if the match is case-insensitive
-	CaseInsensitive Evaluator
+	CaseInsensitive OperandEvaluator
 }
 
 func (e *CountEvaluator) Eval(ctx *EvalCtx) any {

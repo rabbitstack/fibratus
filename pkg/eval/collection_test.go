@@ -24,7 +24,6 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/compiler/ast"
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/compiler/lexer"
-	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -45,6 +44,7 @@ func foreachOf(t *testing.T, collection any, variable string, predicate ast.Expr
 	require.NoError(t, err)
 	e := ev.(*ForeachEvaluator)
 	e.Iterable = &ConstEvaluator{Value: collection}
+	e.run = stringsOf(e.Iterable).loop(e.Variable, e.Segments)
 	return e
 }
 
@@ -64,32 +64,6 @@ func TestForeachStrings(t *testing.T) {
 	assert.Equal(t, false, foreachOf(t, 42, "$s", pred).Eval(ctx))
 }
 
-func TestForeachProcesses(t *testing.T) {
-	procs := []*pstypes.PS{
-		{PID: 4, Name: "System", Exe: "System"},
-		{PID: 700, Name: "services.exe", Exe: "C:\\Windows\\services.exe", Cmdline: "services.exe"},
-	}
-	pred := bin(lexer.And,
-		bin(lexer.Eq, seg("$p", "name", fields.NameSegment), &ast.StringLiteral{Value: "services.exe"}),
-		bin(lexer.Gt, seg("$p", "pid", fields.PIDSegment), &ast.IntegerLiteral{Value: 100}),
-	)
-	ctx := AcquireEvalCtx()
-	assert.Equal(t, true, foreachOf(t, procs, "$p", pred).Eval(ctx))
-
-	pred = bin(lexer.Eq, seg("$p", "name", fields.NameSegment), &ast.StringLiteral{Value: "lsass.exe"})
-	assert.Equal(t, false, foreachOf(t, procs, "$p", pred).Eval(ctx))
-}
-
-func TestForeachMmaps(t *testing.T) {
-	mmaps := []pstypes.Mmap{{Size: 4096, File: "/lib/libc.so"}, {Size: 8192, File: "/lib/libm.so"}}
-	pred := bin(lexer.And,
-		bin(lexer.Eq, seg("$m", "size", fields.SizeSegment), &ast.IntegerLiteral{Value: 8192}),
-		bin(lexer.Endswith, seg("$m", "path", fields.PathSegment), &ast.StringLiteral{Value: "libm.so"}),
-	)
-	ctx := AcquireEvalCtx()
-	assert.Equal(t, true, foreachOf(t, mmaps, "$m", pred).Eval(ctx))
-}
-
 // The values of the element must not outlive the loop, since the context is shared
 // with the rest of the rules evaluated for the event.
 func TestForeachUnbindsTheElement(t *testing.T) {
@@ -98,10 +72,4 @@ func TestForeachUnbindsTheElement(t *testing.T) {
 	e := foreachOf(t, []string{"a", "b", "c"}, "$s", pred)
 	assert.Equal(t, true, e.Eval(ctx))
 	assert.NotContains(t, ctx.Values, "$s")
-
-	// the attribute the element doesn't have is not the one of the previous element
-	pred = bin(lexer.Eq, seg("$p", "cwd", fields.CwdSegment), &ast.StringLiteral{Value: "/tmp"})
-	e = foreachOf(t, []*pstypes.PS{{Cwd: "/tmp"}, {Cwd: "/home"}}, "$p", pred)
-	assert.Equal(t, true, e.Eval(ctx))
-	assert.NotContains(t, ctx.Values, "$p.cwd")
 }

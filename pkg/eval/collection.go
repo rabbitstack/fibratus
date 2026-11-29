@@ -20,12 +20,8 @@ package eval
 
 import (
 	"fmt"
-	"iter"
-	"slices"
 
 	"github.com/rabbitstack/fibratus/pkg/compiler/ast"
-	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
-	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 )
 
 // ForeachEvaluator evaluates the foreach function, which adds the iteration to the
@@ -57,18 +53,21 @@ import (
 //   - For each process ancestor, checks if the ancestor is services.exe and the current process is protected
 //     foreach(ps._ancestors, $proc, $proc.name = 'services.exe' and ps.is_protected, ps.is_protected)
 type ForeachEvaluator struct {
-	EvaluatorBase
 	// Iterable evaluates to the collection.
-	Iterable Evaluator
+	Iterable OperandEvaluator
 	// Variable is the bound variable as written in the expression, e.g. $mod.
 	Variable string
 	// Predicate is evaluated for every element.
 	Predicate Evaluator
 	// Segments are the attributes of the element the predicate reads.
 	Segments []*ast.BoundSegmentLiteral
+
+	// run walks over the elements. The getters of the segments the predicate
+	// reads are picked when the function is compiled.
+	run func(*EvalCtx, Evaluator) bool
 }
 
-func newForeach(expr *ast.Function, x *extractor) (Evaluator, error) {
+func newForeach(expr *ast.Function, x *extractor) (OperandEvaluator, error) {
 	if len(expr.Args) < 3 {
 		return nil, fmt.Errorf("foreach function requires 3 argument(s) but %d argument(s) given", len(expr.Args))
 	}
@@ -86,47 +85,19 @@ func newForeach(expr *ast.Function, x *extractor) (Evaluator, error) {
 			e.Segments = append(e.Segments, seg)
 		}
 	})
+	it, ok := iterableOf(e.Iterable)
+	if !ok {
+		it = stringsOf(e.Iterable)
+	}
+	e.run = it.loop(e.Variable, e.Segments)
 	return e, nil
 }
 
 func (e *ForeachEvaluator) Eval(ctx *EvalCtx) any {
-	collection := e.Iterable.Eval(ctx)
-	if collection == nil {
-		return false
-	}
 	// the values of the element must not outlive the loop, since the
 	// context is shared with the rest of the rules
 	defer e.unbind(ctx)
-
-	switch items := collection.(type) {
-	case []string:
-		return loop(e, ctx, slices.Values(items), bindString)
-	case []*pstypes.PS:
-		return loop(e, ctx, slices.Values(items), bindProcess)
-	case []pstypes.Mmap:
-		return loop(e, ctx, slices.Values(items), bindMmap)
-	}
-	return e.eachPlatform(ctx, collection)
-}
-
-// binding is what a bind function writes the attributes of the element into.
-type binding struct {
-	values   map[string]any
-	variable string
-	segments []*ast.BoundSegmentLiteral
-}
-
-// loop evaluates the predicate for the elements of the collection until it holds.
-func loop[T any](e *ForeachEvaluator, ctx *EvalCtx, items iter.Seq[T], bind func(*binding, T)) bool {
-	b := &binding{values: ctx.Values, variable: e.Variable, segments: e.Segments}
-	for item := range items {
-		e.unbind(ctx)
-		bind(b, item)
-		if matched, _ := e.Predicate.Eval(ctx).(bool); matched {
-			return true
-		}
-	}
-	return false
+	return e.run(ctx, e.Predicate)
 }
 
 // unbind removes the values of the bound element from the context.
@@ -137,50 +108,27 @@ func (e *ForeachEvaluator) unbind(ctx *EvalCtx) {
 	}
 }
 
-// bindString exposes the string as the bound variable itself.
-func bindString(b *binding, s string) {
-	b.values[b.variable] = s
-}
-
-// bindProcess exposes the process attributes.
-func bindProcess(b *binding, proc *pstypes.PS) {
-	for _, seg := range b.segments {
-		key := seg.Value
-		switch seg.Segment {
-		case fields.PIDSegment:
-			b.values[key] = proc.PID
-		case fields.NameSegment:
-			b.values[key] = proc.Name
-		case fields.ExeSegment:
-			b.values[key] = proc.Exe
-		case fields.CmdlineSegment:
-			b.values[key] = proc.Cmdline
-		case fields.ArgsSegment:
-			b.values[key] = proc.Args
-		case fields.CwdSegment:
-			b.values[key] = proc.Cwd
-		case fields.UsernameSegment:
-			b.values[key] = proc.Username
-		}
+// iterableOf returns the collection the OperandEvaluator stands for, if the model
+// created it as an iterator. The OperandEvaluator reads the field, so the evaluator
+// of the field is the one that knows how to walk over the collection.
+func iterableOf(op OperandEvaluator) (iterable, bool) {
+	if f, ok := op.(*fieldOperand); ok {
+		it, ok := f.field.eval.(iterable)
+		return it, ok
 	}
-	bindPlatformProcess(b, proc)
+	it, ok := op.(iterable)
+	return it, ok
 }
 
-// bindMmap exposes the memory mapping details.
-func bindMmap(b *binding, mmap pstypes.Mmap) {
-	for _, seg := range b.segments {
-		key := seg.Value
-		switch seg.Segment {
-		case fields.AddressSegment:
-			b.values[key] = mmap.BaseAddress.String()
-		case fields.SizeSegment:
-			b.values[key] = mmap.Size
-		case fields.ProtectionSegment:
-			b.values[key] = mmap.ProtectMask()
-		case fields.TypeSegment:
-			b.values[key] = mmap.Type
-		case fields.PathSegment:
-			b.values[key] = mmap.File
-		}
+// stringsOf is the collection of the OperandEvaluator that evaluates to a plain list
+// of strings, e.g. a field such as ps.modules. The variable stands for the
+// string itself.
+func stringsOf(op OperandEvaluator) iterable {
+	return &IteratorEvaluator[string]{
+		Iter: Iterated(func(ctx *EvalCtx) []string {
+			items, _ := op.Eval(ctx).([]string)
+			return items
+		}),
+		Self: func(_ *EvalCtx, s string) any { return s },
 	}
 }

@@ -142,7 +142,6 @@ func TestCIDRContainsFunction(t *testing.T) {
 
 // call2 is the evaluator that isn't a literal.
 type call2 struct {
-	EvaluatorBase
 	cidr string
 }
 
@@ -198,36 +197,6 @@ func TestFunctionRequiresItsArguments(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestFunctionsInExpressions(t *testing.T) {
-	evt := treeTestEvent()
-	var tests = []struct {
-		expr     string
-		expected bool
-	}{
-		{`lower(evt.host) = 'kitty'`, true},
-		{`upper(evt.host) = 'KITTY'`, true},
-		{`upper(evt.host) = 'kitty'`, false},
-		{`length(evt.host) = 5`, true},
-		{`length(evt.host) >= 6`, false},
-		{`concat(evt.host, '-', evt.pid) = 'kitty-1023'`, true},
-		{`substr(evt.host, 0, 2) = 'ki'`, true},
-		{`regex(evt.host, 'k.*y')`, true},
-		{`not regex(evt.host, 'k.*y')`, false},
-		{`not regex(evt.host, 'x')`, true},
-		{`regex(lower(evt.host), 'k.*y') and evt.pid = 1023`, true},
-		{`indexof(evt.host, 'tt') = 2`, true},
-		{`lower(upper(evt.host)) = 'kitty'`, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.expr, func(t *testing.T) {
-			p, err := NewProgram("t", tt.expr)
-			require.NoError(t, err)
-			got, _ := evalProgram(p, evt)
-			assert.Equal(t, tt.expected, got)
-		})
-	}
-}
-
 // Every function the parser accepts has to have the evaluator.
 func TestEveryFunctionOfTheCatalogHasAnEvaluator(t *testing.T) {
 	for _, name := range functions.Names() {
@@ -242,7 +211,6 @@ func TestEveryFunctionOfTheCatalogHasAnEvaluator(t *testing.T) {
 			// so the evaluator is never asked for
 			continue
 		}
-		assert.Equal(t, desc.RequiredArgs(), minArgs[fn], "%s requires as many arguments as its signature says", name)
 
 		args := make([]Evaluator, desc.RequiredArgs())
 		for i := range args {

@@ -25,7 +25,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/event"
@@ -37,11 +36,20 @@ type Field struct {
 	Value string
 	Arg   string
 
+	// BoundVar determines the bound variable name for the bound field.
+	BoundVar string
+
+	// Key is the string form of the field, under which the value is
+	// stored in the context.
+	Key string
+
 	// n is the argument parsed as an integer. It is set by NewField if the
 	// argument is a number, so the evaluators that index into a collection,
 	// e.g. ps.ancestor[1], don't parse it again for every event.
 	n    int
 	hasN bool
+
+	eval Evaluator
 }
 
 // NewField creates the field. A numeric argument is parsed here, once, instead
@@ -67,6 +75,14 @@ func (f Field) IntArg() (int, error) {
 	return strconv.Atoi(f.Arg)
 }
 
+func (f Field) IsBound() bool { return f.BoundVar != "" }
+
+// InitEvaluator initalizes the field evaluator.
+// Field without an evaluator reads as the default value
+func (f *Field) InitEvaluator(model Model) {
+	f.eval, _ = model.GetEvaluator(*f)
+}
+
 func (f *Field) String() string {
 	if f.Arg != "" {
 		var b strings.Builder
@@ -83,10 +99,26 @@ func (f *Field) String() string {
 // Fields is the set of unique fields referenced by an expression.
 type Fields []Field
 
-// Add add adds the field to the set. Fields that are already in
-// the set, as determined by the field name and argument are ignored.
+// Add adds a regular field. The field can carry an optional argument.
 func (fields *Fields) Add(name fields.Field, val, arg string) {
-	*fields = append(*fields, NewField(name, val, arg))
+	fields.add(name, val, arg, "")
+}
+
+// AddBound adds a bound field. Bound fields are the fields referenced
+// through the bound variables of a sequence, e.g. $e1.ps.name. Their
+// values are extracted from the events of the previous steps, never
+// from the evaluated event.
+func (fields *Fields) AddBound(name fields.Field, val, arg, variable string) {
+	fields.add(name, val, arg, variable)
+}
+
+// add adds the field to the set. Fields that are already in
+// the set, as determined by the field name and argument are
+// ignored.
+func (fields *Fields) add(name fields.Field, val, arg, variable string) {
+	f := NewField(name, val, arg)
+	f.BoundVar = variable
+	*fields = append(*fields, f)
 
 	slices.SortFunc(*fields, func(a, b Field) int {
 		return cmp.Compare(a.String(), b.String())
@@ -105,28 +137,14 @@ type Segments []Segment
 // fieldsReplRegexp matches the field modifiers in the string to interpolate.
 var fieldsReplRegexp = regexp.MustCompile(`%([1-9]?)\.?([a-z0-9A-Z\[\]._]+)`)
 
-// defaultExtractor is the extractor that isn't tuned to any expression. It resolves the field modifiers when the caller doesn't
-// own an evaluator.
-var defaultExtractor = sync.OnceValue(func() *extractor { return newExtractor(nil, nil, nil) })
-
 // InterpolateFields replaces all occurrences of field modifiers in the given string
-// with values extracted from the event. Field modifiers may contain a leading ordinal
+// with values extracted from the events. Field modifiers may contain a leading ordinal
 // which refers to the event in particular sequence stage. Otherwise, the modifier is
-// a well-known field name prepended with the `%` symbol.
-//
-// The values are resolved through the evaluators with the default resolvers.
-// Prefer Program.InterpolateFields when the rule's evaluator is at hand.
-func InterpolateFields(s string, evts []*event.Event) string {
-	return interpolateFields(s, evts, defaultExtractor())
-}
-
-// InterpolateFields replaces the field modifiers in the string with the
-// values extracted from the events. See the package level InterpolateFields.
-// The values are resolved through the extractor of the evaluator, so the
-// resolvers are the ones the program was created with.
+// a well-known field name prepended with the `%` symbol. The values are resolved
+// through the extractor of the program, so the resolvers are the ones of its model.
 func (e *Program) InterpolateFields(s string, evts []*event.Event) string {
 	if e == nil || e.extractor == nil {
-		return InterpolateFields(s, evts)
+		return s
 	}
 	return interpolateFields(s, evts, e.extractor)
 }

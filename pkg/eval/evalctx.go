@@ -40,13 +40,11 @@ type EvalCtx struct {
 	// variable as written in the expression, e.g. $e1.ps.name or $mod.path.
 	Values map[string]any
 
-	// Resolvers are the resolvers of the program that evaluates the event.
-	Resolvers *Resolvers
-
-	// peOpts selects the PE directories the program needs. They are derived
-	// from the fields and the segments of the expression, and tell the PE
-	// resolver what to parse.
-	peOpts uint32
+	// Env is the environment of the program that evaluates the event. The model
+	// prepares it from the fields and the segments of the expression, and it is
+	// opaque to the engine. The evaluators of the model find what they need
+	// besides the event there, e.g. the resolvers.
+	Env any
 
 	// memo holds the results of the resolvers and the iterators for the
 	// event, so they are computed at most once.
@@ -67,8 +65,7 @@ func AcquireEvalCtx() *EvalCtx {
 
 func (c *EvalCtx) Release() {
 	c.Evt = nil
-	c.Resolvers = nil
-	c.peOpts = 0
+	c.Env = nil
 	clear(c.memo)
 	clear(c.Values)
 	evalCtxPool.Put(c)

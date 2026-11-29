@@ -22,22 +22,8 @@ import (
 	"net"
 	"time"
 
-	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 )
-
-const timeFmt = "15:04:05"
-const dateFmt = "2006-01-02"
-
-// param returns the value of the named event parameter extracted by the getter,
-// or the zero value if the event doesn't have the parameter.
-func param[T any](e *event.Event, name string, get func(event.Params, string) T) T {
-	if !e.Params.Contains(name) {
-		var zero T
-		return zero
-	}
-	return get(e.Params, name)
-}
 
 var (
 	zeroTime  time.Time

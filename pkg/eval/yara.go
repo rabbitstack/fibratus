@@ -1,3 +1,5 @@
+//go:build yara
+
 /*
  * Copyright 2026 by Nedim Sabic Sabic
  * https://www.fibratus.io
@@ -15,8 +17,6 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-
-//go:build yara
 
 package eval
 
@@ -38,18 +38,16 @@ var scanTimeout = time.Second * 10
 // the scan is performed on the process (a pid), the file (a file name) or the
 // memory block (the bytes).
 type YaraEvaluator struct {
-	EvaluatorBase
-	Target, Rules Evaluator
+	Target, Rules Operand
 	// Vars are the variables the rules are compiled with. It is nil if there are none.
-	Vars Evaluator
+	Vars Operand
 }
 
-func newYaraEvaluator(args []Evaluator) (Evaluator, error) {
+func newYaraEvaluator(args []Operand) (Operand, error) {
 	return &YaraEvaluator{
-		EvaluatorBase: EvaluatorBase{Expensive: true},
-		Target:        args[0],
-		Rules:         args[1],
-		Vars:          optionalArg(args, 2),
+		Target: args[0],
+		Rules:  args[1],
+		Vars:   optionalArg(args, 2),
 	}, nil
 }
 

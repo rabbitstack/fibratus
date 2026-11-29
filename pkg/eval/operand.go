@@ -25,7 +25,6 @@ import (
 // ConstEvaluator is the evaluator of a literal. It has the same value for
 // every event.
 type ConstEvaluator struct {
-	EvaluatorBase
 	Value any
 }
 
@@ -36,7 +35,6 @@ func (c *ConstEvaluator) Eval(*EvalCtx) any { return c.Value }
 // the variable bound by the foreach function. The value is found in the
 // context under the variable as it is written in the expression.
 type valueEvaluator struct {
-	EvaluatorBase
 	key string
 }
 
@@ -48,7 +46,6 @@ func (v *valueEvaluator) Eval(ctx *EvalCtx) any {
 // the first time it is asked for, and every other reference to it in any of the
 // expressions evaluated against the event reads the value from the context.
 type fieldOperand struct {
-	EvaluatorBase
 	field *boundField
 	x     *extractor
 }
@@ -60,7 +57,7 @@ func (f *fieldOperand) Eval(ctx *EvalCtx) any {
 
 // compileOperand compiles the expression that is not a logical or a comparison
 // operator: a literal, a field or a function call.
-func compileOperand(expr ast.Expr, x *extractor) Evaluator {
+func compileOperand(expr ast.Expr, x *extractor) OperandEvaluator {
 	switch expr := expr.(type) {
 	case *ast.ParenExpr:
 		return compileNode(expr.Expr, x)

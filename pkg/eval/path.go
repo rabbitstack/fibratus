@@ -27,10 +27,9 @@ import (
 // of the path, or of every path of the slice. The extension is removed if the
 // optional argument is false.
 type BaseEvaluator struct {
-	EvaluatorBase
-	Path Evaluator
+	Path OperandEvaluator
 	// Ext tells whether to keep the extension. It is nil to keep it.
-	Ext Evaluator
+	Ext OperandEvaluator
 }
 
 func (e *BaseEvaluator) Eval(ctx *EvalCtx) any {
@@ -62,8 +61,7 @@ func (e *BaseEvaluator) trimExt(ctx *EvalCtx, base string) string {
 // DirEvaluator evaluates the dir function, which returns all but the last
 // element of the path, or of every path of the slice.
 type DirEvaluator struct {
-	EvaluatorBase
-	Path Evaluator
+	Path OperandEvaluator
 }
 
 func (e *DirEvaluator) Eval(ctx *EvalCtx) any {
@@ -83,10 +81,9 @@ func (e *DirEvaluator) Eval(ctx *EvalCtx) any {
 // ExtEvaluator evaluates the ext function, which returns the file extension.
 // The leading dot is removed if the optional argument is false.
 type ExtEvaluator struct {
-	EvaluatorBase
-	Path Evaluator
+	Path OperandEvaluator
 	// Dot tells whether to keep the dot. It is nil to keep it.
-	Dot Evaluator
+	Dot OperandEvaluator
 }
 
 func (e *ExtEvaluator) Eval(ctx *EvalCtx) any {
@@ -100,8 +97,7 @@ func (e *ExtEvaluator) Eval(ctx *EvalCtx) any {
 // GlobEvaluator evaluates the glob function, which returns the names of the
 // files that match the pattern.
 type GlobEvaluator struct {
-	EvaluatorBase
-	Pattern Evaluator
+	Pattern OperandEvaluator
 }
 
 func (e *GlobEvaluator) Eval(ctx *EvalCtx) any {
@@ -114,8 +110,7 @@ func (e *GlobEvaluator) Eval(ctx *EvalCtx) any {
 
 // IsAbsEvaluator evaluates the is_abs function, which tells if the path is absolute.
 type IsAbsEvaluator struct {
-	EvaluatorBase
-	Path Evaluator
+	Path OperandEvaluator
 }
 
 func (e *IsAbsEvaluator) Eval(ctx *EvalCtx) any {
@@ -125,8 +120,7 @@ func (e *IsAbsEvaluator) Eval(ctx *EvalCtx) any {
 // VolumeEvaluator evaluates the volume function, which returns the leading
 // volume name of the path.
 type VolumeEvaluator struct {
-	EvaluatorBase
-	Path Evaluator
+	Path OperandEvaluator
 }
 
 func (e *VolumeEvaluator) Eval(ctx *EvalCtx) any {
@@ -136,8 +130,7 @@ func (e *VolumeEvaluator) Eval(ctx *EvalCtx) any {
 // SymlinkEvaluator evaluates the symlink function, which returns the path
 // the symbolic link points to. The path itself is returned if it isn't a link.
 type SymlinkEvaluator struct {
-	EvaluatorBase
-	Path Evaluator
+	Path OperandEvaluator
 }
 
 func (e *SymlinkEvaluator) Eval(ctx *EvalCtx) any {

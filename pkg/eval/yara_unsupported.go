@@ -1,3 +1,5 @@
+//go:build !yara
+
 /*
  * Copyright 2026 by Nedim Sabic Sabic
  * https://www.fibratus.io
@@ -16,8 +18,6 @@
  * limitations under the License.
  */
 
-//go:build !yara
-
 package eval
 
 import (
@@ -26,6 +26,6 @@ import (
 	errs "github.com/rabbitstack/fibratus/pkg/errors"
 )
 
-func newYaraEvaluator([]Evaluator) (Evaluator, error) {
+func newYaraEvaluator([]OperandEvaluator) (OperandEvaluator, error) {
 	return nil, fmt.Errorf("yara function is not supported. %w", errs.ErrFeatureUnsupported("yara"))
 }

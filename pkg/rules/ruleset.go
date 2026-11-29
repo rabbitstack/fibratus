@@ -20,6 +20,7 @@ package rules
 import (
 	"expvar"
 	"fmt"
+	"github.com/rabbitstack/fibratus/pkg/rulemodel"
 	"slices"
 	"sync"
 
@@ -86,6 +87,12 @@ func WithMatchAll(matchAll bool) Option {
 	return func(rs *RuleSet) { rs.matchAll = matchAll }
 }
 
+// WithModel sets the model that creates the evaluators of the fields the rules
+// reference. By default, it is the model of the rules, see rulemodel.New.
+func WithModel(model eval.Model) Option {
+	return func(rs *RuleSet) { rs.model = model }
+}
+
 // WithApproverCaps sets the event attributes the event source can resolve
 // before it materializes the events. The approvers are derived from them.
 func WithApproverCaps(caps ApproverCaps) Option {
@@ -109,6 +116,7 @@ type RuleSet struct {
 	policies  []*policy.Policy
 	macroDefs []*policy.MacroDef
 	macros    *macro.Store
+	model     eval.Model
 
 	// rules contains all the rules in the order they were loaded
 	rules []*Rule
@@ -263,7 +271,10 @@ func (rs *RuleSet) AddRule(ruleDef *policy.RuleDef, source string) error {
 		return err
 	}
 
-	rule, err := NewRule(ruleDef, rs.macros)
+	if rs.model == nil {
+		rs.model = rulemodel.New()
+	}
+	rule, err := NewRule(ruleDef, rs.macros, rs.model)
 	if err != nil {
 		return ErrInvalidRule(ruleDef.Name, err)
 	}
@@ -286,7 +297,7 @@ func (rs *RuleSet) AddRule(ruleDef *policy.RuleDef, source string) error {
 
 	// the operands are evaluated in written order, so an expensive field that
 	// precedes a cheap one is read for the events the cheap one would reject
-	for _, w := range rule.evaluator.ExpensiveBeforeCheap() {
+	for _, w := range rulemodel.ExpensiveBeforeCheap(rule.evaluator) {
 		log.Warnf("%q rule reads the expensive %s field before the cheap %s field. "+
 			"Consider moving the condition on %s first, so the events can be rejected "+
 			"before the expensive field is evaluated.",
@@ -295,7 +306,7 @@ func (rs *RuleSet) AddRule(ruleDef *policy.RuleDef, source string) error {
 
 	// the fields that can't have a value for the rule: the event types the
 	// rule is scoped to never carry them, or their event source is disabled
-	for _, w := range rule.evaluator.FieldWarnings(rs.sourceEnabled) {
+	for _, w := range rulemodel.FieldWarnings(rule.evaluator, rs.sourceEnabled) {
 		log.Warnf("%q rule uses the [%s] field which %s", ruleDef.Name, w.Field, w.Reason)
 	}
 

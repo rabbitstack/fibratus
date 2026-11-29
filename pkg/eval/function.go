@@ -47,55 +47,23 @@ import (
 // call: false for a call that is missing the arguments it needs, and nil if
 // there is nothing to return.
 
-// minArgs is the number of the arguments the function can't be called without.
-// The parser has validated the call, so it is only a safeguard of the
-// constructors.
-var minArgs = map[functions.Fn]int{
-	functions.CIDRContainsFn: 2,
-	functions.MD5Fn:          1,
-	functions.ConcatFn:       2,
-	functions.LtrimFn:        2,
-	functions.RtrimFn:        2,
-	functions.LowerFn:        1,
-	functions.UpperFn:        1,
-	functions.ReplaceFn:      3,
-	functions.SplitFn:        2,
-	functions.LengthFn:       1,
-	functions.IndexOfFn:      2,
-	functions.SubstrFn:       2,
-	functions.EntropyFn:      1,
-	functions.RegexFn:        2,
-	functions.BaseFn:         1,
-	functions.DirFn:          1,
-	functions.SymlinkFn:      1,
-	functions.ExtFn:          1,
-	functions.GlobFn:         1,
-	functions.IsAbsFn:        1,
-	functions.VolumeFn:       1,
-	functions.YaraFn:         2,
-	functions.CountFn:        2,
-	functions.GetRegValueFn:  1,
-	functions.IsMinidumpFn:   1,
-}
-
 // compileFunction compiles the function call into the evaluator of the
 // function. The arguments of the call are compiled first, and the foreach
 // function takes its arguments apart on its own, since two of them are the
 // predicate and the variable that it binds, not the values.
-func compileFunction(expr *ast.Function, x *extractor) Evaluator {
+func compileFunction(expr *ast.Function, x *extractor) FunctionEvaluator {
 	fn, ok := functions.Parse(expr.Name)
 	if !ok {
-		log.Warnf("undefined function %s", expr.Name)
 		return &ConstEvaluator{}
 	}
 	var (
-		ev  Evaluator
+		ev  OperandEvaluator
 		err error
 	)
 	if fn == functions.ForeachFn {
 		ev, err = newForeach(expr, x)
 	} else {
-		args := make([]Evaluator, len(expr.Args))
+		args := make([]OperandEvaluator, len(expr.Args))
 		for i, arg := range expr.Args {
 			args[i] = compileNode(arg, x)
 		}
@@ -111,42 +79,38 @@ func compileFunction(expr *ast.Function, x *extractor) Evaluator {
 // newFunction returns the evaluator of the function that is called with the
 // arguments. It is the counterpart of GetEvaluator for the functions, and
 // there is no registry behind it either.
-func newFunction(fn functions.Fn, args []Evaluator) (Evaluator, error) {
-	if n := minArgs[fn]; len(args) < n {
-		return nil, fmt.Errorf("%s function requires %d argument(s) but %d argument(s) given", fn, n, len(args))
-	}
-	base := EvaluatorBase{}
+func newFunction(fn functions.Fn, args []OperandEvaluator) (OperandEvaluator, error) {
 	switch fn {
 	// string functions
 	case functions.LowerFn:
-		return &LowerStringEvaluator{EvaluatorBase: base, Arg: args[0]}, nil
+		return &LowerStringEvaluator{Arg: args[0]}, nil
 	case functions.UpperFn:
-		return &UpperStringEvaluator{EvaluatorBase: base, Arg: args[0]}, nil
+		return &UpperStringEvaluator{Arg: args[0]}, nil
 	case functions.LtrimFn:
-		return &LtrimEvaluator{EvaluatorBase: base, Str: args[0], Prefix: args[1]}, nil
+		return &LtrimEvaluator{Str: args[0], Prefix: args[1]}, nil
 	case functions.RtrimFn:
-		return &RtrimEvaluator{EvaluatorBase: base, Str: args[0], Suffix: args[1]}, nil
+		return &RtrimEvaluator{Str: args[0], Suffix: args[1]}, nil
 	case functions.ReplaceFn:
-		return &ReplaceEvaluator{EvaluatorBase: base, Str: args[0], Replacements: args[1:]}, nil
+		return &ReplaceEvaluator{Str: args[0], Replacements: args[1:]}, nil
 	case functions.SplitFn:
-		return &SplitEvaluator{EvaluatorBase: base, Str: args[0], Sep: args[1]}, nil
+		return &SplitEvaluator{Str: args[0], Sep: args[1]}, nil
 	case functions.SubstrFn:
-		return &SubstrEvaluator{EvaluatorBase: base, Str: args[0], Start: args[1], End: optionalArg(args, 2)}, nil
+		return &SubstrEvaluator{Str: args[0], Start: args[1], End: optionalArg(args, 2)}, nil
 	case functions.IndexOfFn:
-		return &IndexOfEvaluator{EvaluatorBase: base, Str: args[0], Substr: args[1], Order: optionalArg(args, 2)}, nil
+		return &IndexOfEvaluator{Str: args[0], Substr: args[1], Order: optionalArg(args, 2)}, nil
 	case functions.LengthFn:
-		return &LengthEvaluator{EvaluatorBase: base, Arg: args[0]}, nil
+		return &LengthEvaluator{Arg: args[0]}, nil
 	case functions.ConcatFn:
-		return &ConcatEvaluator{EvaluatorBase: base, Args: args}, nil
+		return &ConcatEvaluator{Args: args}, nil
 	case functions.MD5Fn:
 		if len(args) != 1 {
 			return &ConstEvaluator{Value: false}, nil
 		}
-		return &MD5Evaluator{EvaluatorBase: base, Arg: args[0]}, nil
+		return &MD5Evaluator{Arg: args[0]}, nil
 	case functions.EntropyFn:
-		return &EntropyEvaluator{EvaluatorBase: base, Str: args[0], Algo: optionalArg(args, 1)}, nil
+		return &EntropyEvaluator{Str: args[0], Algo: optionalArg(args, 1)}, nil
 	case functions.CountFn:
-		return &CountEvaluator{EvaluatorBase: base, Str: args[0], Pattern: args[1], CaseInsensitive: optionalArg(args, 2)}, nil
+		return &CountEvaluator{Str: args[0], Pattern: args[1], CaseInsensitive: optionalArg(args, 2)}, nil
 	// regular expressions
 	case functions.RegexFn:
 		return newRegexEvaluator(args), nil
@@ -155,19 +119,19 @@ func newFunction(fn functions.Fn, args []Evaluator) (Evaluator, error) {
 		return newCIDREvaluator(args), nil
 	// file paths
 	case functions.BaseFn:
-		return &BaseEvaluator{EvaluatorBase: base, Path: args[0], Ext: optionalArg(args, 1)}, nil
+		return &BaseEvaluator{Path: args[0], Ext: optionalArg(args, 1)}, nil
 	case functions.DirFn:
-		return &DirEvaluator{EvaluatorBase: base, Path: args[0]}, nil
+		return &DirEvaluator{Path: args[0]}, nil
 	case functions.ExtFn:
-		return &ExtEvaluator{EvaluatorBase: base, Path: args[0], Dot: optionalArg(args, 1)}, nil
+		return &ExtEvaluator{Path: args[0], Dot: optionalArg(args, 1)}, nil
 	case functions.GlobFn:
-		return &GlobEvaluator{EvaluatorBase: EvaluatorBase{Expensive: true}, Pattern: args[0]}, nil
+		return &GlobEvaluator{Pattern: args[0]}, nil
 	case functions.IsAbsFn:
-		return &IsAbsEvaluator{EvaluatorBase: base, Path: args[0]}, nil
+		return &IsAbsEvaluator{Path: args[0]}, nil
 	case functions.VolumeFn:
-		return &VolumeEvaluator{EvaluatorBase: base, Path: args[0]}, nil
+		return &VolumeEvaluator{Path: args[0]}, nil
 	case functions.SymlinkFn:
-		return &SymlinkEvaluator{EvaluatorBase: EvaluatorBase{Expensive: true}, Path: args[0]}, nil
+		return &SymlinkEvaluator{Path: args[0]}, nil
 	case functions.YaraFn:
 		return newYaraEvaluator(args)
 	}
@@ -178,7 +142,7 @@ func newFunction(fn functions.Fn, args []Evaluator) (Evaluator, error) {
 }
 
 // optionalArg returns the argument at the position, or nil if the call doesn't have it.
-func optionalArg(args []Evaluator, i int) Evaluator {
+func optionalArg(args []OperandEvaluator, i int) OperandEvaluator {
 	if i < len(args) {
 		return args[i]
 	}
@@ -187,7 +151,7 @@ func optionalArg(args []Evaluator, i int) Evaluator {
 
 // strArg returns the value of the argument if it is a string. Any other
 // value, or the missing argument, is the empty string.
-func strArg(ctx *EvalCtx, arg Evaluator) string {
+func strArg(ctx *EvalCtx, arg OperandEvaluator) string {
 	if arg == nil {
 		return ""
 	}
@@ -196,7 +160,7 @@ func strArg(ctx *EvalCtx, arg Evaluator) string {
 }
 
 // boolean returns the value of the argument if it is a bool, and tells if it was.
-func boolean(ctx *EvalCtx, arg Evaluator) (value bool, ok bool) {
+func boolean(ctx *EvalCtx, arg OperandEvaluator) (value bool, ok bool) {
 	if arg == nil {
 		return false, false
 	}
@@ -206,7 +170,7 @@ func boolean(ctx *EvalCtx, arg Evaluator) (value bool, ok bool) {
 
 // constString returns the string the argument always evaluates to, if
 // the argument is a string literal.
-func constString(arg Evaluator) (string, bool) {
+func constString(arg OperandEvaluator) (string, bool) {
 	c, ok := arg.(*ConstEvaluator)
 	if !ok {
 		return "", false

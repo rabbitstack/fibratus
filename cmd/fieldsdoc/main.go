@@ -24,11 +24,11 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/rabbitstack/fibratus/pkg/eval"
+	"github.com/rabbitstack/fibratus/pkg/rulemodel"
 )
 
 func main() {
-	if err := eval.WriteFieldDocs(os.Stdout); err != nil {
+	if err := rulemodel.WriteFieldDocs(os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
