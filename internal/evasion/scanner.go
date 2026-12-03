@@ -24,6 +24,7 @@ import (
 	"expvar"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -57,28 +58,23 @@ func NewScanner(config Config) *Scanner {
 	return s
 }
 
-func (s *Scanner) ProcessEvent(e *event.Event) (bool, error) {
-	var enq bool
-
-	// run registered evasion detectors
+func (s *Scanner) HandleEvent(e *event.Event) error {
 	for _, evasion := range s.evasions {
 		matches, err := evasion.Eval(e)
 		if err != nil {
-			return false, err
+			return err
 		}
 		if matches {
-			enq = true
 			evasion.SetMask(e)
 			evasionsCount.Add(evasion.Type().String(), 1)
 			e.AddOrAppendMetaSlice(event.EvasionsKey, evasion.Type().String())
 			log.Debugf("detected evasion %q on event [%s] and callstack [%s]", evasion.Type(), e, e.Callstack)
 		}
 	}
-
-	return enq, nil
+	return nil
 }
 
-func (s *Scanner) CanEnqueue() bool { return false }
+func (*Scanner) ID() probehandlers.ID { return probehandlers.Evasion }
 
 func (s *Scanner) addEvasion(evasion Evasion) {
 	if s.config.Enabled {

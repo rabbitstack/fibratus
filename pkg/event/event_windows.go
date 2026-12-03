@@ -48,31 +48,49 @@ var (
 	mu       sync.Mutex
 )
 
-// New constructs a fresh event instance with basic fields and parameters
-// from the raw ETW event record.
-func New(seq uint64, r *etw.EventRecord, typ Type) *Event {
+// Init populates the event from the event record and prebuilt parameters.
+func (e *Event) Init(rec *etw.EventRecord, t Type, params Params) {
 	var (
-		pid = r.Header.ProcessID
-		tid = r.Header.ThreadID
-		cpu = *(*uint8)(unsafe.Pointer(&r.BufferContext.ProcessorIndex[0]))
-		ts  = filetime.ToEpoch(r.Header.Timestamp)
+		pid = rec.Header.ProcessID
+		tid = rec.Header.ThreadID
+		cpu = *(*uint8)(unsafe.Pointer(&rec.BufferContext.ProcessorIndex[0]))
+		ts  = filetime.ToEpoch(rec.Header.Timestamp)
 	)
 
-	e := &Event{
-		Seq:       seq,
-		PID:       pid,
-		Tid:       tid,
-		CPU:       cpu,
-		Type:      typ,
-		Params:    NewParams(typ),
-		Timestamp: ts,
-		Host:      hostname.Get(),
-	}
+	e.PID = pid
+	e.Tid = tid
+	e.CPU = cpu
+	e.Type = t
+	e.Timestamp = ts
+	e.Params = params
+	e.Host = hostname.Get()
 
-	_ = DecodeParams(r, e)
+	e.adjustPID()
+}
+
+// Parse constructs the event from a freshed or reused pool's instance.
+func (e *Event) Parse(rec *etw.EventRecord, dec *ParamDecoder) error {
+	var (
+		pid = rec.Header.ProcessID
+		tid = rec.Header.ThreadID
+		cpu = *(*uint8)(unsafe.Pointer(&rec.BufferContext.ProcessorIndex[0]))
+		ts  = filetime.ToEpoch(rec.Header.Timestamp)
+	)
+
+	e.PID = pid
+	e.Tid = tid
+	e.CPU = cpu
+	e.Type = TypeFromEventRecord(rec)
+	e.Params = e.Params.Init(e.Type)
+	e.Timestamp = ts
+	e.Host = hostname.Get()
+
+	if err := dec.Decode(rec, e); err != nil {
+		return err
+	}
 	e.adjustPID()
 
-	return e
+	return nil
 }
 
 // RawTimestamp returns the raw event record system timestamp.
@@ -144,12 +162,24 @@ func (e *Event) IsDropped(capture bool) bool {
 	if e.IsRundown() && e.IsRundownProcessed() {
 		return true
 	}
-	return IsCurrentProcDropped(e.PID)
+	return DropCurrentProc && e.PID == currentPid
 }
 
-// IsCurrentProcDropped determines if the event originated from the
-// current process is dropped.
-func IsCurrentProcDropped(pid uint32) bool { return DropCurrentProc && pid == currentPid }
+// IsCurrentProcDropped determines if the event originated from the current process is dropped.
+func IsCurrentProcDropped(rec *etw.EventRecord) bool {
+	var pid uint32
+	if rec.Header.EventDescriptor.Opcode == StackWalkID && rec.Header.ProviderID == StackWalkEventGUID {
+		pid = rec.ReadUint32(8)
+	} else {
+		pid = rec.Header.ProcessID
+	}
+	return DropCurrentProc && pid == currentPid && rec.Header.ProviderID != etw.WindowsKernelProcessGUID
+}
+
+// IsCurrentPIDDropped similar to IsCurrentProcDropped but receives the pid value instead of event record.
+func IsCurrentPIDDropped(pid uint32) bool {
+	return DropCurrentProc && currentPid == pid
+}
 
 // IsNetworkTCP determines whether the event pertains to network TCP events.
 func (e *Event) IsNetworkTCP() bool {
@@ -222,6 +252,11 @@ func (e *Event) IsUnmapViewOfSection() bool     { return e.Type == UnmapViewOfSe
 func (e *Event) IsStackWalk() bool              { return e.Type == StackWalk }
 func (e *Event) IsOpenThread() bool             { return e.Type == OpenThread }
 func (e *Event) IsOpenProcess() bool            { return e.Type == OpenProcess }
+
+// IsViewOfSection determines if the event targets section view mapping/unmapping/rundown.
+func (e *Event) IsViewOfSection() bool {
+	return e.Type == MapViewOfSection || e.Type == UnmapViewOfSection || e.Type == MapViewSectionRundown
+}
 
 // InvalidPid indicates if the process generating the event is invalid.
 func (e *Event) InvalidPid() bool { return e.PID == sys.InvalidProcessID }

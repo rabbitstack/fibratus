@@ -65,6 +65,9 @@ var (
 	registryScans = expvar.NewInt("yara.registry.value.set.scans")
 )
 
+// consumerChannelSize is the channel size of the scanner event consumer
+const consumerChannelSize = 250
+
 type scanner struct {
 	c      *yara.Compiler
 	rules  *yara.Rules
@@ -146,6 +149,24 @@ func NewScanner(psnap ps.Snapshotter, config config.Config) (Scanner, error) {
 	}, nil
 }
 
+func (scanner) ID() probehandlers.ID { return probehandlers.Yara }
+
+func (scanner) ChanSize() int { return consumerChannelSize }
+
+func (s *scanner) HandleEvent(evt *event.Event) error {
+	if evt.IsTerminateProcess() {
+		// cleanup
+		pid := evt.Params.GetPid()
+		delete(s.rwxs, pid)
+		delete(s.mmaps, pid)
+	}
+	return s.Scan(evt)
+}
+
+func (BufferedAggregator) EventTypes() []event.Type {
+	return []event.Type{event.CreateProcess, event.LoadModule, event.CreateFile, event.MapViewOfSection, event.VirtualAlloc, event.RegSetValue}
+}
+
 // newInternalScanner creates a new instance of the go-yara scanner.
 func (s scanner) newInternalScanner() (*yara.Scanner, error) {
 	sn, err := yara.NewScanner(s.rules)
@@ -170,21 +191,8 @@ func parseCompilerErrors(errors []yara.CompilerMessage) error {
 	return multierror.Wrap(errs...)
 }
 
-func (s scanner) CanEnqueue() bool { return false }
-
-func (s *scanner) ProcessEvent(evt *event.Event) (bool, error) {
-	if evt.IsTerminateProcess() {
-		// cleanup
-		pid := evt.Params.GetPid()
-		delete(s.rwxs, pid)
-		delete(s.mmaps, pid)
-	}
-	return s.Scan(evt)
-}
-
-func (s scanner) Scan(e *event.Event) (bool, error) {
+func (s scanner) Scan(e *event.Event) error {
 	var matches yara.MatchRules
-	var isScanned bool
 	var err error
 
 	switch e.Type {
@@ -194,7 +202,6 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 		log.Debugf("scanning child process. pid: %d, exe: %s", pid, e.GetParamAsString(params.Exe))
 		matches, err = s.scan(pid)
 		procScans.Add(1)
-		isScanned = true
 	case event.LoadModule:
 		// scan the process loading unsigned/untrusted module
 		// or loading the module from unbacked memory region
@@ -209,7 +216,6 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 			log.Debugf("scanning suspicious module loading. pid: %d, module: %s", pid, filename)
 			matches, err = s.scan(pid)
 			moduleScans.Add(1)
-			isScanned = true
 		}
 	case event.CreateFile:
 		if s.config.SkipFiles {
@@ -233,7 +239,6 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 			log.Debugf("scanning PE file %s. pid: %d", filename, e.PID)
 			matches, err = s.scan(filename)
 			fileScans.Add(1)
-			isScanned = true
 			break
 		}
 
@@ -252,7 +257,6 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 			log.Debugf("scanning ADS %s. pid: %d", filename, e.PID)
 			matches, err = s.scan(data)
 			streamScans.Add(1)
-			isScanned = true
 		}
 	case event.VirtualAlloc:
 		if s.config.SkipAllocs {
@@ -266,7 +270,6 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 				e.GetParamAsString(params.MemBaseAddress))
 			matches, err = s.scan(pid)
 			allocScans.Add(1)
-			isScanned = true
 			if len(matches) > 0 {
 				s.rwxs[pid] = addr
 			}
@@ -300,7 +303,6 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 				s.mmaps[pid] = va.Address(addr)
 			}
 			mmapScans.Add(1)
-			isScanned = true
 		}
 	case event.RegSetValue:
 		if s.config.SkipRegistry {
@@ -322,15 +324,14 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 			log.Debugf("scanning registry binary value %s. pid: %d", e.GetParamAsString(params.RegPath), e.PID)
 			matches, err = s.scan(b)
 			registryScans.Add(1)
-			isScanned = true
 		}
 	}
 
 	if err != nil {
-		return false, err
+		return err
 	}
-	if len(matches) == 0 || !isScanned {
-		return false, nil
+	if len(matches) == 0 {
+		return nil
 	}
 
 	totalScans.Add(1)

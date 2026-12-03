@@ -291,6 +291,7 @@ func (ps *PS) Merge(proc *PS) {
 	ps.TokenIntegrityLevel = proc.TokenIntegrityLevel
 	ps.TokenElevationType = proc.TokenElevationType
 	ps.IsTokenElevated = proc.IsTokenElevated
+	ps.StartTime = proc.StartTime
 	if strings.EqualFold(ps.Name, filepath.Base(proc.Exe)) {
 		ps.Exe = proc.Exe
 	}
@@ -832,12 +833,16 @@ func (ps *PS) Open() (windows.Handle, error) {
 	access := uint32(windows.PROCESS_QUERY_INFORMATION | windows.PROCESS_VM_READ)
 	process, err := windows.OpenProcess(access, false, pid)
 	if err != nil {
-		// the access to protected / system process can't be achieved
+		// The access to protected / system process can't be achieved
 		// through `PROCESS_VM_READ` or `PROCESS_QUERY_INFORMATION` flags.
 		// Try to acquire the process handle again but with restricted access
 		// rights to be able to obtain other attributes such as the full process's
 		// module executable path or process times
-		return windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION, false, pid)
+		process, err = windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION, false, pid)
+		// Last resort is acquiring the process token with limited query information
+		if err != nil {
+			return windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+		}
 	}
 	return process, nil
 }
