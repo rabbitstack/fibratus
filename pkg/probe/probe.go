@@ -24,6 +24,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 )
 
@@ -60,6 +61,8 @@ type PlatformProbe struct {
 	consumers      []*EventConsumer
 	eventHandlers  []EventHandler                       // listen all events
 	eventConsumers [event.MaxEvent + 1][]*EventConsumer // listen specific events
+
+	config *config.Config
 }
 
 // AddEventConsumer adds a new event consumer to the probe's consumers.
@@ -79,7 +82,7 @@ func (p *PlatformProbe) AddEventConsumer(consumer EventConsumerHandler) error {
 			return fmt.Errorf("event type (%s) not allowed", eventType)
 		}
 
-		if eventType.OnlyState() {
+		if eventType.OnlyState() && !p.config.IsCaptureSet() {
 			continue
 		}
 
@@ -92,10 +95,8 @@ func (p *PlatformProbe) AddEventConsumer(consumer EventConsumerHandler) error {
 }
 
 // AddEventHandler sets a probe event handler for any event type.
-func (p *PlatformProbe) AddEventHandler(handler EventHandler) error {
+func (p *PlatformProbe) AddEventHandler(handler EventHandler) {
 	p.eventHandlers = append(p.eventHandlers, handler)
-
-	return nil
 }
 
 func (p *PlatformProbe) sendEventToHandlers(event *event.Event) error {

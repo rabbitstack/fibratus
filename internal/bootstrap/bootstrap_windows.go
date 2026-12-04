@@ -297,7 +297,7 @@ func (f *App) Run(args []string) error {
 // WriteCapture writes the event stream to the capture file.
 func (f *App) WriteCapture(args []string) error {
 	if f.probe == nil {
-		panic("probie is nil")
+		panic("probe is nil")
 	}
 
 	if !f.isSingleInstance() {
@@ -308,11 +308,10 @@ func (f *App) WriteCapture(args []string) error {
 	if err != nil {
 		return err
 	}
+	f.writer, err = cap.NewWriter(f.config.CapFile, f.psnap, f.hsnap)
 	if fltr != nil {
 		f.writer.SetFilter(fltr)
 	}
-
-	f.writer, err = cap.NewWriter(f.config.CapFile, f.psnap, f.hsnap)
 	if err != nil {
 		return err
 	}

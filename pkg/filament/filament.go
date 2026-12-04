@@ -37,6 +37,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/filament/cpython"
 	"github.com/rabbitstack/fibratus/pkg/filter"
 	"github.com/rabbitstack/fibratus/pkg/handle"
+	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/util/multierror"
 	"github.com/rabbitstack/fibratus/pkg/util/term"
@@ -116,7 +117,7 @@ type filament struct {
 	close    chan struct{}
 	gil      *cpython.GIL
 
-	eventsc <-chan *event.Event
+	eventsc chan *event.Event
 
 	tick *time.Ticker
 	mod  *cpython.Module
@@ -377,7 +378,7 @@ func New(
 
 func (filament) ID() probehandlers.ID { return probehandlers.Filament }
 
-func (BufferedAggregator) ChanSize() int { return consumerChannelSize }
+func (filament) ChanSize() int { return consumerChannelSize }
 
 func (f *filament) HandleEvent(evt *event.Event) error {
 	if f.filter != nil && !f.filter.Eval(evt) {

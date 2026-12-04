@@ -25,8 +25,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rabbitstack/fibratus/internal/etw"
-	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/handle"
@@ -61,9 +59,6 @@ func TestWrite(t *testing.T) {
 	w, err := NewWriter("_fixtures/cap.cap", psnap, hsnap)
 	require.NoError(t, err)
 	require.NotNil(t, w)
-
-	evtsc := make(chan *event.Event, 100)
-	errs := make(chan error, 10)
 
 	for i := 0; i < 100; i++ {
 		evt := &event.Event{
@@ -142,64 +137,16 @@ func TestWrite(t *testing.T) {
 		if i%2 == 0 {
 			evt.PS.Handles = append(evt.PS.Handles, htypes.Handle{})
 		}
-		evtsc <- evt
+		err := w.Write(evt)
+		require.NoError(t, err)
 	}
 
-	werrs := w.Write(evtsc, errs)
 	quit := make(chan struct{}, 1)
 	time.AfterFunc(time.Second*5, func() {
 		quit <- struct{}{}
 	})
-	select {
-	case err := <-werrs:
-		t.Fatal(err)
-	case <-quit:
-		w.Close()
-		require.True(t, w.(*writer).stats.evtsWritten > 0)
-		return
-	}
-}
 
-func TestLiveCapture(t *testing.T) {
-	t.SkipNow()
-	cfg := &config.Config{
-		EventSource: config.EventSourceConfig{
-			EnableFileIOEvents:   true,
-			EnableModuleEvents:   true,
-			EnableRegistryEvents: true,
-			EnableNetEvents:      true,
-			EnableThreadEvents:   true,
-		},
-		CapFile:            "../../test.cap",
-		Filters:            &config.Filters{},
-		InitHandleSnapshot: true,
-	}
-	wait := make(chan struct{}, 1)
-	cb := func(total uint64, withName uint64) {
-		wait <- struct{}{}
-	}
-	hsnap := handle.NewSnapshotter(cfg, cb)
-	psnap := ps.NewSnapshotter(hsnap, cfg)
-
-	<-wait
-
-	evs := etw.NewEventSource(psnap, hsnap, cfg, nil)
-	err := evs.Open(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// bootstrap cap writer with inbound event channel
-	writer, err := NewWriter(cfg.CapFile, psnap, hsnap)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writer.Write(evs.Events(), evs.Errors())
-
-	// capture for a minute
-	<-time.After(time.Minute)
-
-	writer.Close()
-
-	_ = evs.Close()
+	<-quit
+	w.Close()
+	require.True(t, w.(*writer).stats.evtsWritten > 0)
 }

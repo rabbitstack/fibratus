@@ -41,6 +41,7 @@ import (
 
 	"github.com/hillu/go-yara/v4"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/util/multierror"
 	"github.com/rabbitstack/fibratus/pkg/yara/config"
@@ -163,7 +164,7 @@ func (s *scanner) HandleEvent(evt *event.Event) error {
 	return s.Scan(evt)
 }
 
-func (BufferedAggregator) EventTypes() []event.Type {
+func (scanner) EventTypes() []event.Type {
 	return []event.Type{event.CreateProcess, event.LoadModule, event.CreateFile, event.MapViewOfSection, event.VirtualAlloc, event.RegSetValue}
 }
 
@@ -208,7 +209,7 @@ func (s scanner) Scan(e *event.Event) error {
 		pid := e.PID
 		filename := e.GetParamAsString(params.ModulePath)
 		if s.config.ShouldSkipFile(filename) {
-			return false, nil
+			return nil
 		}
 		// get module signature
 		sign := signature.GetSignatures().GetSignature(e.SignatureKey())
@@ -219,15 +220,15 @@ func (s scanner) Scan(e *event.Event) error {
 		}
 	case event.CreateFile:
 		if s.config.SkipFiles {
-			return false, nil
+			return nil
 		}
 		if e.IsOpenDisposition() {
-			return false, nil
+			return nil
 		}
 
 		filename := e.GetParamAsString(params.FilePath)
 		if s.config.ShouldSkipFile(filename) || (e.PS != nil && s.config.ShouldSkipProcess(e.PS.Exe)) {
-			return false, nil
+			return nil
 		}
 
 		// scan dropped PE files
@@ -246,12 +247,12 @@ func (s scanner) Scan(e *event.Event) error {
 		n := strings.LastIndex(filename, ":")
 		ads := n > 2 && n+1 <= len(filename)
 		if !ads {
-			return false, nil
+			return nil
 		}
 		// read ADS data
 		data, err := sys.ReadFile(filename, 1024*1024, time.Second)
 		if err != nil {
-			return false, nil
+			return nil
 		}
 		if len(data) > 0 {
 			log.Debugf("scanning ADS %s. pid: %d", filename, e.PID)
@@ -260,7 +261,7 @@ func (s scanner) Scan(e *event.Event) error {
 		}
 	case event.VirtualAlloc:
 		if s.config.SkipAllocs {
-			return false, nil
+			return nil
 		}
 		// scan process allocating RWX memory region
 		pid := e.Params.GetPid()
@@ -276,7 +277,7 @@ func (s scanner) Scan(e *event.Event) error {
 		}
 	case event.MapViewOfSection:
 		if s.config.SkipMmaps {
-			return false, nil
+			return nil
 		}
 		// scan process mapping a suspicious RX/RWX section view
 		pid := e.Params.GetPid()
@@ -288,7 +289,7 @@ func (s scanner) Scan(e *event.Event) error {
 			// data/module file was mapped?
 			if filename != "" {
 				if s.config.ShouldSkipFile(filename) {
-					return false, nil
+					return nil
 				}
 				log.Debugf("scanning %s section view mapping. filename: %s pid: %d, addr: %s", e.GetParamAsString(params.MemProtect),
 					filename, pid, e.GetParamAsString(params.FileViewBase))
@@ -306,14 +307,14 @@ func (s scanner) Scan(e *event.Event) error {
 		}
 	case event.RegSetValue:
 		if s.config.SkipRegistry {
-			return false, nil
+			return nil
 		}
 		if e.PS != nil && s.config.ShouldSkipProcess(e.PS.Exe) {
-			return false, nil
+			return nil
 		}
 		// scan registry binary values
 		if typ := e.Params.GetUint32ByName(params.RegValueType); typ != registry.BINARY {
-			return false, nil
+			return nil
 		}
 		var b []byte
 		p := e.Params.GetByName(params.RegData)
@@ -337,7 +338,7 @@ func (s scanner) Scan(e *event.Event) error {
 	totalScans.Add(1)
 	ruleMatches.Add(int64(len(matches)))
 
-	return len(matches) > 0, s.emit(matches, e)
+	return s.emit(matches, e)
 }
 
 func (s scanner) scan(target any) (yara.MatchRules, error) {

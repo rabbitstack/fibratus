@@ -81,8 +81,6 @@ type Probe struct {
 	// enqueuedRegSetValues keeps temporarily RegSetValue internal events by pid and base value name
 	enqueuedRegSetValues *expirable.LRU[pair.Pair[uint32, string], *event.Event]
 
-	config *config.Config
-
 	psnap ps.Snapshotter
 
 	wg         sync.WaitGroup

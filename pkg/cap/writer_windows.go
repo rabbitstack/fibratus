@@ -36,6 +36,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/filter"
 	"github.com/rabbitstack/fibratus/pkg/handle"
+	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/util/bytes"
 	zstd "github.com/valyala/gozstd"
@@ -189,7 +190,7 @@ func (w *writer) writeSnapshots() error {
 }
 
 func (w *writer) Write(evt *event.Event) error {
-	if w.f != nil && !w.f.Eval(evt) {
+	if w.filter != nil && !w.filter.Eval(evt) {
 		return nil
 	}
 	b := evt.MarshalRaw()
@@ -218,6 +219,10 @@ func (w *writer) HandleEvent(evt *event.Event) error {
 }
 
 func (writer) EventTypes() []event.Type { return event.AllTypes() }
+
+func (w *writer) SetFilter(f filter.Filter) {
+	w.filter = f
+}
 
 func (w *writer) write(b []byte) error {
 	w.mu.Lock()

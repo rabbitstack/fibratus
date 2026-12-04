@@ -1,7 +1,7 @@
 //go:build windows
 
 /*
- * Copyright 2021-2026 by Nedim Sabic Sabic
+ * Copyright 2026 by Nedim Sabic Sabic
  * https://www.fibratus.io
  * All Rights Reserved.
  *

@@ -31,7 +31,7 @@ type Scanner interface {
 	// Scan runs a scan when the specified signal is observed. The signal
 	// can be the creation of a new process, image loading, writing the PE
 	// file or ADS to the file system, or a suspicious memory allocation.
-	Scan(*event.Event) (bool, error)
+	Scan(*event.Event) error
 	// Close disposes any resources allocated by the scanner.
 	Close()
 }

@@ -61,9 +61,9 @@ func TestScannerProcessEvent(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.expectedEvasions, ","), func(t *testing.T) {
-			matches, err := s.ProcessEvent(tt.evt)
+			err := s.HandleEvent(tt.evt)
 			require.NoError(t, err)
-			require.True(t, matches && len(tt.expectedEvasions) > 0)
+			require.True(t, err == nil && len(tt.expectedEvasions) > 0)
 			if len(tt.expectedEvasions) > 0 {
 				require.True(t, tt.evt.Evasions&uint32(DirectSyscall) != 0)
 				require.True(t, tt.evt.ContainsMeta(event.EvasionsKey))

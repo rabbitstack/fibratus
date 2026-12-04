@@ -189,19 +189,13 @@ func (r *reader) updateSnapshotters(evt *event.Event) error {
 		pid := evt.Params.GetPid()
 		addr := evt.Params.GetAddressByName(params.ModuleBase)
 		r.psnapshotter.RemoveModule(pid, addr)
-	case event.CreateProcess:
-		if evt.PS != nil {
-			if err := r.psnapshotter.AddProcess(ps.CaptureMapper().Proc(evt)); err != nil {
-				return err
-			}
+	case event.CreateProcess, event.CreateProcessInternal:
+		if err := r.psnapshotter.AddProcess(ps.CaptureMapper().Proc(evt)); err != nil {
+			return err
 		}
-	case event.ProcessRundown:
-		// the process state is restored from the event itself, since it
-		// was serialized in the capture file together with the event
-		if evt.PS != nil {
-			if err := r.psnapshotter.AddProcess(evt.PS); err != nil {
-				return err
-			}
+	case event.ProcessRundown, event.ProcessRundownInternal:
+		if err := r.psnapshotter.AddProcess(ps.CaptureMapper().Proc(evt)); err != nil {
+			return err
 		}
 	case event.CreateThread, event.ThreadRundown:
 		r.psnapshotter.AddThread(ps.CaptureMapper().Thread(evt))

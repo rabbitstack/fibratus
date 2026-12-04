@@ -30,7 +30,7 @@ import (
 )
 
 // Trace is a probe's wrapper around the native ETW trace API with
-// an extra state and operations for deocding and publishing events
+// an extra state and operations for decoding and publishing events
 // to the pipeline.
 type Trace[T libetw.Trace] struct {
 	Trace T
