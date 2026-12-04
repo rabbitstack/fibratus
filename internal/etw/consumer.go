@@ -90,6 +90,18 @@ func (c *Consumer) ProcessEvent(r *etw.EventRecord) error {
 	if !approved {
 		return nil
 	}
+	// Approvers may release a different event record than
+	// the one they were given. For example, the file system
+	// approver holds back the CreateFile record and releases
+	// it when the matching FileOpEnd event arrives. In such
+	// case, the event type is derived from the released record
+	if rec != r {
+		etype = event.NewTypeFromEventRecord(rec)
+		if etype == event.Unknown {
+			c.approvers.Cleanup(rec)
+			return nil
+		}
+	}
 	defer c.approvers.Cleanup(rec)
 
 	if c.config.EventSource.ExcludeEvent(etype) {
