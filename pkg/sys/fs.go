@@ -22,6 +22,7 @@ package sys
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
 	"time"
 
@@ -123,6 +124,19 @@ var ErrFileSkipped = errors.New("file is offline or a cloud placeholder")
 // ErrTimeout signals that the timeout elapsed while trying to read the file.
 var ErrFileTimeout = errors.New("timeout reading file")
 
+// newOverlapped returns an OVERLAPPED that is guaranteed to live on the heap.
+// The kernel keeps its address after ReadFile returns ERROR_IO_PENDING, so it
+// must never sit on a goroutine stack, which the runtime can move or free.
+//
+//go:noinline
+func newOverlapped(ev windows.Handle, off uint64) *windows.Overlapped {
+	ov := new(windows.Overlapped)
+	ov.HEvent = ev
+	ov.Offset = uint32(off)
+	ov.OffsetHigh = uint32(off >> 32)
+	return ov
+}
+
 // ReadFile reads the file asynchronously with the specified number
 // of bytes to read and the timeout after which the I/O operation
 // is cancelled.
@@ -212,14 +226,15 @@ func ReadFileWithPredicate(path string, size, probeSize int, timeout time.Durati
 // readFileAt performs one overlapped read. It never returns while the kernel can
 // still write into buf.
 func readFileAt(h, ev windows.Handle, buf []byte, off uint64, timeout time.Duration) (int, error) {
-	var ov windows.Overlapped
-	ov.HEvent = ev
-	ov.Offset = uint32(off)
-	ov.OffsetHigh = uint32(off >> 32)
+	ov := newOverlapped(ev, off)
+	// the kernel may touch both until the I/O completes
+	defer runtime.KeepAlive(ov)
+	defer runtime.KeepAlive(buf)
+
 	_ = windows.ResetEvent(ev)
 
 	var n uint32
-	err := windows.ReadFile(h, buf, &n, &ov)
+	err := windows.ReadFile(h, buf, &n, ov)
 	switch err {
 	case nil:
 		return int(n), nil
@@ -232,16 +247,19 @@ func readFileAt(h, ev windows.Handle, buf []byte, off uint64, timeout time.Durat
 
 	wait, werr := windows.WaitForSingleObject(ev, uint32(timeout.Milliseconds()))
 	if wait != windows.WAIT_OBJECT_0 {
-		_ = windows.CancelIoEx(h, &ov)
+		_ = windows.CancelIoEx(h, ov)
 		// block until the kernel is done with buf
-		_ = windows.GetOverlappedResult(h, &ov, &n, true)
+		_ = windows.GetOverlappedResult(h, ov, &n, true)
 		runtime.KeepAlive(buf)
 		if wait == WaitTimeout {
 			return 0, ErrFileTimeout
 		}
+		if werr == nil {
+			werr = fmt.Errorf("wait for overlapped read failed: %#x", wait)
+		}
 		return 0, werr
 	}
-	if err := windows.GetOverlappedResult(h, &ov, &n, false); err != nil {
+	if err := windows.GetOverlappedResult(h, ov, &n, false); err != nil {
 		if err == windows.ERROR_HANDLE_EOF {
 			return 0, nil
 		}
