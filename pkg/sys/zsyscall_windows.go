@@ -372,16 +372,16 @@ func CryptCatalogAdminAcquireContext(handle *windows.Handle, subsystem *windows.
 	return
 }
 
-func CryptCatalogAdminCalcHashFromFileHandle(handle windows.Handle, fd uintptr, size *uint32, hash uintptr, flags uint32) (err error) {
-	r1, _, e1 := syscall.SyscallN(procCryptCATAdminCalcHashFromFileHandle2.Addr(), uintptr(handle), uintptr(fd), uintptr(unsafe.Pointer(size)), uintptr(hash), uintptr(flags))
+func CryptCatalogAdminCalcHashFromFileHandle(handle windows.Handle, fd uintptr, size *uint32, hash *byte, flags uint32) (err error) {
+	r1, _, e1 := syscall.SyscallN(procCryptCATAdminCalcHashFromFileHandle2.Addr(), uintptr(handle), uintptr(fd), uintptr(unsafe.Pointer(size)), uintptr(unsafe.Pointer(hash)), uintptr(flags))
 	if r1 == 0 {
 		err = errnoErr(e1)
 	}
 	return
 }
 
-func CryptCatalogAdminEnumCatalogFromHash(handle windows.Handle, hash uintptr, size uint32, flags uint32, prevCatalog *windows.Handle) (catalog windows.Handle) {
-	r0, _, _ := syscall.SyscallN(procCryptCATAdminEnumCatalogFromHash.Addr(), uintptr(handle), uintptr(hash), uintptr(size), uintptr(flags), uintptr(unsafe.Pointer(prevCatalog)))
+func CryptCatalogAdminEnumCatalogFromHash(handle windows.Handle, hash *byte, size uint32, flags uint32, prevCatalog *windows.Handle) (catalog windows.Handle) {
+	r0, _, _ := syscall.SyscallN(procCryptCATAdminEnumCatalogFromHash.Addr(), uintptr(handle), uintptr(unsafe.Pointer(hash)), uintptr(size), uintptr(flags), uintptr(unsafe.Pointer(prevCatalog)))
 	catalog = windows.Handle(r0)
 	return
 }
