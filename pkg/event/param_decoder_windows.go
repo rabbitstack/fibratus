@@ -274,7 +274,9 @@ func ReleaseDecoder(d *ParamDecoder) {
 }
 
 // Decode reads the event parameter schema and drives the encoding
-// with the cursor-based buffer position tracking.
+// with the cursor-based buffer position tracking. The version predicate
+// is optional. It is evaluated only for the params that claim the minimum
+// schema version.
 func (d *ParamDecoder) Decode(r *etw.EventRecord, e *Event) error {
 	if e.Type == Unknown || int(e.Type) >= len(table) {
 		return errors.New("invalid event type")
@@ -289,6 +291,9 @@ func (d *ParamDecoder) Decode(r *etw.EventRecord, e *Event) error {
 	d.cur.v6 = isIPv6(r.Header.EventDescriptor.Opcode)
 
 	for i, p := range info.Params {
+		if p.MinVersion != 0 && r.Version() < p.MinVersion {
+			continue
+		}
 		switch p.WireFormat {
 		case params.WireNone:
 			if p.FromRecord != nil {

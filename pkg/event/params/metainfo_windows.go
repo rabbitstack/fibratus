@@ -119,6 +119,13 @@ type ParamInfo struct {
 	WireFormat WireFormat // how to read it from the buffer
 	Size       uint16     // how many bytes to read or skip (WireSkip and WireBytes only)
 
+	// MinVersion is the optional lowest version of the event record schema that
+	// carries this parameter. The decoder skips the parameter, consuming no bytes
+	// from the event buffer and leaving it unset, if the version of the event record
+	// is lower. The zero value means that the parameter is present in all schema
+	// versions, and the event record version isn't even inspected.
+	MinVersion uint8
+
 	// Interpret turns a raw blob into a typed param value usually
 	// based on a param decoded earlier in the same event.
 	Interpret func(selector uint32, raw []byte) Value
@@ -251,17 +258,23 @@ var OpenProcessDescriptor = []ParamInfo{
 //	<data name="SecurityMitigations" inType="win:UInt32" />
 //
 // </template>
+//
+// The token elevation type, the elevation flag, the mandatory label and sequence numbers
+// are reported starting from the version 3 of the event schema. Older versions don't carry
+// them, and the image name directly follows the flags. If the version of the event record
+// is lower, these parameters are not decoded, so the process snapshotter has to query the
+// token attributes/sequence numbers on demand.
 var CreateProcessInternalDescriptor = []ParamInfo{
 	{Name: ProcessID, Type: PID, WireFormat: WireU32},
-	{Name: ProcessSequenceNumber, Type: Uint64, WireFormat: WireU64},
+	{Name: ProcessSequenceNumber, Type: Uint64, WireFormat: WireU64, MinVersion: 3},
 	{Name: StartTime, Type: Time, WireFormat: WireFileTime},
 	{Name: ProcessParentID, Type: PID, WireFormat: WireU32},
-	{Name: ParentProcessSequenceNumber, Type: Uint64, WireFormat: WireU64},
+	{Name: ParentProcessSequenceNumber, Type: Uint64, WireFormat: WireU64, MinVersion: 3},
 	{Name: SessionID, Type: Uint32, WireFormat: WireU32},
 	{Name: ProcessFlags, Type: Flags32, WireFormat: WireU32, Flags: PsCreationFlags},
-	{Name: ProcessTokenElevationType, Type: Enum, WireFormat: WireU32, Enum: PsTokenElevationTypes},
-	{Name: ProcessTokenIsElevated, Type: Bool, WireFormat: WireU32Bool},
-	{Name: ProcessTokenIntegrityLevel, Type: TokenIntegrityLevel, WireFormat: WireSID},
+	{Name: ProcessTokenElevationType, Type: Enum, WireFormat: WireU32, Enum: PsTokenElevationTypes, MinVersion: 3},
+	{Name: ProcessTokenIsElevated, Type: Bool, WireFormat: WireU32Bool, MinVersion: 3},
+	{Name: ProcessTokenIntegrityLevel, Type: TokenIntegrityLevel, WireFormat: WireSID, MinVersion: 3},
 	{Name: Exe, Type: DOSPath, WireFormat: WireNTUnicode},
 }
 
