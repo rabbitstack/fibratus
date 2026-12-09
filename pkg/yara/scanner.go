@@ -41,6 +41,7 @@ import (
 
 	"github.com/hillu/go-yara/v4"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/util/multierror"
 	"github.com/rabbitstack/fibratus/pkg/yara/config"
@@ -64,6 +65,9 @@ var (
 	mmapScans     = expvar.NewInt("yara.mmap.scans")
 	registryScans = expvar.NewInt("yara.registry.value.set.scans")
 )
+
+// consumerChannelSize is the channel size of the scanner event consumer
+const consumerChannelSize = 250
 
 type scanner struct {
 	c      *yara.Compiler
@@ -146,6 +150,24 @@ func NewScanner(psnap ps.Snapshotter, config config.Config) (Scanner, error) {
 	}, nil
 }
 
+func (scanner) ID() probehandlers.ID { return probehandlers.Yara }
+
+func (scanner) ChanSize() int { return consumerChannelSize }
+
+func (s *scanner) HandleEvent(evt *event.Event) error {
+	if evt.IsTerminateProcess() {
+		// cleanup
+		pid := evt.Params.GetPid()
+		delete(s.rwxs, pid)
+		delete(s.mmaps, pid)
+	}
+	return s.Scan(evt)
+}
+
+func (scanner) EventTypes() []event.Type {
+	return []event.Type{event.CreateProcess, event.LoadModule, event.CreateFile, event.MapViewOfSection, event.VirtualAlloc, event.RegSetValue}
+}
+
 // newInternalScanner creates a new instance of the go-yara scanner.
 func (s scanner) newInternalScanner() (*yara.Scanner, error) {
 	sn, err := yara.NewScanner(s.rules)
@@ -170,21 +192,8 @@ func parseCompilerErrors(errors []yara.CompilerMessage) error {
 	return multierror.Wrap(errs...)
 }
 
-func (s scanner) CanEnqueue() bool { return false }
-
-func (s *scanner) ProcessEvent(evt *event.Event) (bool, error) {
-	if evt.IsTerminateProcess() {
-		// cleanup
-		pid := evt.Params.GetPid()
-		delete(s.rwxs, pid)
-		delete(s.mmaps, pid)
-	}
-	return s.Scan(evt)
-}
-
-func (s scanner) Scan(e *event.Event) (bool, error) {
+func (s scanner) Scan(e *event.Event) error {
 	var matches yara.MatchRules
-	var isScanned bool
 	var err error
 
 	switch e.Type {
@@ -194,14 +203,13 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 		log.Debugf("scanning child process. pid: %d, exe: %s", pid, e.GetParamAsString(params.Exe))
 		matches, err = s.scan(pid)
 		procScans.Add(1)
-		isScanned = true
 	case event.LoadModule:
 		// scan the process loading unsigned/untrusted module
 		// or loading the module from unbacked memory region
 		pid := e.PID
 		filename := e.GetParamAsString(params.ModulePath)
 		if s.config.ShouldSkipFile(filename) {
-			return false, nil
+			return nil
 		}
 		// get module signature
 		sign := signature.GetSignatures().GetSignature(e.SignatureKey())
@@ -209,19 +217,18 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 			log.Debugf("scanning suspicious module loading. pid: %d, module: %s", pid, filename)
 			matches, err = s.scan(pid)
 			moduleScans.Add(1)
-			isScanned = true
 		}
 	case event.CreateFile:
 		if s.config.SkipFiles {
-			return false, nil
+			return nil
 		}
 		if e.IsOpenDisposition() {
-			return false, nil
+			return nil
 		}
 
 		filename := e.GetParamAsString(params.FilePath)
 		if s.config.ShouldSkipFile(filename) || (e.PS != nil && s.config.ShouldSkipProcess(e.PS.Exe)) {
-			return false, nil
+			return nil
 		}
 
 		// scan dropped PE files
@@ -233,7 +240,6 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 			log.Debugf("scanning PE file %s. pid: %d", filename, e.PID)
 			matches, err = s.scan(filename)
 			fileScans.Add(1)
-			isScanned = true
 			break
 		}
 
@@ -241,22 +247,21 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 		n := strings.LastIndex(filename, ":")
 		ads := n > 2 && n+1 <= len(filename)
 		if !ads {
-			return false, nil
+			return nil
 		}
 		// read ADS data
 		data, err := sys.ReadFile(filename, 1024*1024, time.Second)
 		if err != nil {
-			return false, nil
+			return nil
 		}
 		if len(data) > 0 {
 			log.Debugf("scanning ADS %s. pid: %d", filename, e.PID)
 			matches, err = s.scan(data)
 			streamScans.Add(1)
-			isScanned = true
 		}
 	case event.VirtualAlloc:
 		if s.config.SkipAllocs {
-			return false, nil
+			return nil
 		}
 		// scan process allocating RWX memory region
 		pid := e.Params.GetPid()
@@ -266,14 +271,13 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 				e.GetParamAsString(params.MemBaseAddress))
 			matches, err = s.scan(pid)
 			allocScans.Add(1)
-			isScanned = true
 			if len(matches) > 0 {
 				s.rwxs[pid] = addr
 			}
 		}
 	case event.MapViewOfSection:
 		if s.config.SkipMmaps {
-			return false, nil
+			return nil
 		}
 		// scan process mapping a suspicious RX/RWX section view
 		pid := e.Params.GetPid()
@@ -285,7 +289,7 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 			// data/module file was mapped?
 			if filename != "" {
 				if s.config.ShouldSkipFile(filename) {
-					return false, nil
+					return nil
 				}
 				log.Debugf("scanning %s section view mapping. filename: %s pid: %d, addr: %s", e.GetParamAsString(params.MemProtect),
 					filename, pid, e.GetParamAsString(params.FileViewBase))
@@ -300,18 +304,17 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 				s.mmaps[pid] = va.Address(addr)
 			}
 			mmapScans.Add(1)
-			isScanned = true
 		}
 	case event.RegSetValue:
 		if s.config.SkipRegistry {
-			return false, nil
+			return nil
 		}
 		if e.PS != nil && s.config.ShouldSkipProcess(e.PS.Exe) {
-			return false, nil
+			return nil
 		}
 		// scan registry binary values
 		if typ := e.Params.GetUint32ByName(params.RegValueType); typ != registry.BINARY {
-			return false, nil
+			return nil
 		}
 		var b []byte
 		p := e.Params.GetByName(params.RegData)
@@ -322,21 +325,20 @@ func (s scanner) Scan(e *event.Event) (bool, error) {
 			log.Debugf("scanning registry binary value %s. pid: %d", e.GetParamAsString(params.RegPath), e.PID)
 			matches, err = s.scan(b)
 			registryScans.Add(1)
-			isScanned = true
 		}
 	}
 
 	if err != nil {
-		return false, err
+		return err
 	}
-	if len(matches) == 0 || !isScanned {
-		return false, nil
+	if len(matches) == 0 {
+		return nil
 	}
 
 	totalScans.Add(1)
 	ruleMatches.Add(int64(len(matches)))
 
-	return len(matches) > 0, s.emit(matches, e)
+	return s.emit(matches, e)
 }
 
 func (s scanner) scan(target any) (yara.MatchRules, error) {

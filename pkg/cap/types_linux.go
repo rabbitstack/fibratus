@@ -26,20 +26,22 @@ import (
 )
 
 type Writer interface {
-	// Write accepts two channels. The event channel receives events pushed by the event source. When the event
-	// is peeked from the channel, it is serialized and written to the underlying byte buffer.
-	Write(chan *event.Event, chan error) chan error
+	// Write accepts the event, serializes it and write into the ZSTD stream.
+	Write(evt *event.Event) error
 	// Close disposes all resources allocated by the writer.
 	Close() error
+	// SetFilter sets the filter evaluated before the event is written to the ZSTD stream.
+	SetFilter(f filter.Filter)
 }
 
 // Reader offers the mechanism for recovering the state of the capture and replaying all captured events.
 type Reader interface {
-	// Read returns two channels. The event channel is populated with event instances pulled from the cap. If
-	// any error occurs during cap processing, it is pushed to the error channel.
+	// Read returns two channels. The event channel is populated with event instances pulled
+	// from the capture. If any error occurs during capture processing, it is pushed to the
+	// error channel.
 	Read(ctx context.Context) (chan *event.Event, chan error)
 	// Close shutdowns the reader gracefully.
 	Close() error
-	// SetFilter sets the filter that is applied to each event coming out of the capture.
+	// SetFilter sets the filter evaluated on event decoded from the capture.
 	SetFilter(f filter.Filter)
 }

@@ -32,15 +32,10 @@ import (
 )
 
 func TestNewBufferedAggregator(t *testing.T) {
-	eventsc := make(chan *event.Event, 20)
-	errsc := make(chan error, 1)
 	agg, err := NewBuffered(
-		eventsc,
-		errsc,
 		Config{FlushPeriod: time.Millisecond * 200},
 		outputs.Config{Type: outputs.Console, Output: console.Config{Format: "pretty"}},
-		nil,
-		nil,
+		nil, nil,
 	)
 	require.NoError(t, err)
 	require.NotNil(t, agg)
@@ -57,7 +52,7 @@ func TestNewBufferedAggregator(t *testing.T) {
 				event.NewParam(params.NetDIP, params.IPv4, params.IPAddr(net.ParseIP("216.58.201.174"))),
 			),
 		}
-		eventsc <- evt
+		require.NoError(t, agg.HandleEvent(evt))
 	}
 	<-time.After(time.Millisecond * 275)
 	assert.Equal(t, int64(4), batchEvents.Value())
@@ -75,7 +70,7 @@ func TestNewBufferedAggregator(t *testing.T) {
 				event.NewParam(params.NetDIP, params.IPv4, params.IPAddr(net.ParseIP("216.58.201.174"))),
 			),
 		}
-		eventsc <- evt
+		require.NoError(t, agg.HandleEvent(evt))
 	}
 	<-time.After(time.Millisecond * 260)
 	assert.Equal(t, int64(6), batchEvents.Value())

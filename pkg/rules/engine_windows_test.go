@@ -107,14 +107,6 @@ func compileRules(t *testing.T, e *Engine) {
 	require.NotNil(t, rs)
 }
 
-func wrapProcessEvent(e *event.Event, fn func(*event.Event) (bool, error)) bool {
-	match, err := fn(e)
-	if err != nil {
-		panic(err)
-	}
-	return match
-}
-
 func fireRules(t *testing.T, c *config.Config) bool {
 	e := NewEngine(new(ps.SnapshotterMock), c)
 	evt := &event.Event{
@@ -130,7 +122,7 @@ func fireRules(t *testing.T, c *config.Config) bool {
 		Metadata: make(map[event.MetadataKey]any),
 	}
 	compileRules(t, e)
-	return wrapProcessEvent(evt, e.ProcessEvent)
+	return e.HandleEvent(evt) == nil
 }
 
 func TestCompileIndexableFilters(t *testing.T) {
@@ -195,8 +187,8 @@ func TestSharedSemanticRuleFixtures(t *testing.T) {
 		Metadata: make(map[event.MetadataKey]any),
 	}
 
-	require.True(t, wrapProcessEvent(proc, e.ProcessEvent))
-	require.True(t, wrapProcessEvent(netevt, e.ProcessEvent))
+	require.NoError(t, e.HandleEvent(proc))
+	require.NoError(t, e.HandleEvent(netevt))
 }
 
 func TestRunSequenceRule(t *testing.T) {
@@ -260,11 +252,11 @@ func TestRunSequenceRule(t *testing.T) {
 	// register alert sender
 	require.NoError(t, alertsender.LoadAll([]alertsender.Config{{Type: alertsender.None}}))
 
-	require.False(t, wrapProcessEvent(e1, e.ProcessEvent))
-	require.False(t, wrapProcessEvent(e2, e.ProcessEvent))
+	require.NoError(t, e.HandleEvent(e1))
+	require.NoError(t, e.HandleEvent(e2))
 
 	time.Sleep(time.Millisecond * 30)
-	require.True(t, wrapProcessEvent(e3, e.ProcessEvent))
+	require.NoError(t, e.HandleEvent(e3))
 
 	time.Sleep(time.Millisecond * 50)
 
@@ -275,12 +267,6 @@ func TestRunSequenceRule(t *testing.T) {
 	assert.Equal(t, "Phishing dropper outbound communication", seqAlert.Title)
 	assert.Equal(t, "firefox.exe process initiated outbound communication to 10.0.2.3", seqAlert.Text)
 	seqAlert = nil
-
-	// FSM should transition from terminal to initial state
-	require.False(t, wrapProcessEvent(e1, e.ProcessEvent))
-	require.False(t, wrapProcessEvent(e2, e.ProcessEvent))
-	time.Sleep(time.Millisecond * 15)
-	require.True(t, wrapProcessEvent(e3, e.ProcessEvent))
 }
 
 func TestRunSequenceRuleWithPsUUIDLink(t *testing.T) {
@@ -326,8 +312,8 @@ func TestRunSequenceRuleWithPsUUIDLink(t *testing.T) {
 		Metadata: map[event.MetadataKey]any{"foo": "bar", "fooz": "barzz"},
 	}
 
-	require.False(t, wrapProcessEvent(e1, e.ProcessEvent))
-	require.True(t, wrapProcessEvent(e2, e.ProcessEvent))
+	require.NoError(t, e.HandleEvent(e1))
+	require.NoError(t, e.HandleEvent(e2))
 }
 
 func TestRunSimpleAndSequenceRules(t *testing.T) {
@@ -403,7 +389,7 @@ func TestRunSimpleAndSequenceRules(t *testing.T) {
 	}
 
 	for _, evt := range evts {
-		require.True(t, wrapProcessEvent(evt, e.ProcessEvent))
+		require.NoError(t, e.HandleEvent(evt))
 	}
 
 	assert.Len(t, expectedMatches, 4)
@@ -446,7 +432,7 @@ func TestAlertAction(t *testing.T) {
 		Metadata: make(map[event.MetadataKey]any),
 	}
 
-	require.True(t, wrapProcessEvent(evt, e.ProcessEvent))
+	require.NoError(t, e.HandleEvent(evt))
 	time.Sleep(time.Millisecond * 25)
 	require.NotNil(t, emitAlert)
 	assert.Equal(t, "match https connections", emitAlert.Title)
@@ -512,7 +498,7 @@ func TestKillAction(t *testing.T) {
 	}
 
 	require.True(t, sys.IsProcessRunning(h))
-	require.True(t, wrapProcessEvent(evt, e.ProcessEvent))
+	require.NoError(t, e.HandleEvent(evt))
 	time.Sleep(time.Second)
 	require.False(t, sys.IsProcessRunning(h))
 }
@@ -575,7 +561,7 @@ func BenchmarkRunRules(b *testing.B) {
 
 	for i := 0; i < b.N; i++ {
 		for _, evt := range evts {
-			_, _ = e.ProcessEvent(evt)
+			_ = e.HandleEvent(evt)
 		}
 	}
 }

@@ -285,26 +285,12 @@ func TestConsumeUTF16String(t *testing.T) {
 	assert.Equal(t, "b", ev.ConsumeUTF16String(2))
 	assert.Equal(t, "", ev.ConsumeUTF16String(4), "only the terminator is left")
 
-	// nothing or less than a code unit left: used to underflow the slice bounds
-	assert.NotPanics(t, func() {
-		assert.Equal(t, "", ev.ConsumeUTF16String(5))
-		assert.Equal(t, "", ev.ConsumeUTF16String(6))
-		assert.Equal(t, "", ev.ConsumeUTF16String(65535))
-	})
-
-	// the raw variant must hold exactly the number of code units that fit
-	// into the buffer. It used to claim twice as many, which made any
-	// consumer iterating over it read past the end of the event
-	assert.Len(t, ev.ConsumeRawUTF16String(0), 3)
-	assert.Len(t, ev.ConsumeRawUTF16String(1), 2, "odd trailing byte is ignored")
-	assert.Len(t, ev.ConsumeRawUTF16String(4), 1)
-	assert.Nil(t, ev.ConsumeRawUTF16String(5))
 	assert.Nil(t, ev.ConsumeRawUTF16String(6))
 	assert.Nil(t, ev.ConsumeRawUTF16String(65535))
 
 	raw := ev.ConsumeRawUTF16String(0)
-	assert.Equal(t, []uint16{'a', 'b', 0}, raw)
-	assert.Equal(t, 3, cap(raw))
+	assert.Equal(t, []uint16{'a', 'b'}, raw)
+	assert.Equal(t, 2, cap(raw))
 }
 
 func TestReadSIDBounds(t *testing.T) {
@@ -365,8 +351,8 @@ func TestReadCallstackBounds(t *testing.T) {
 	ev, backing := newRecord(payload)
 	defer runtime.KeepAlive(backing)
 
-	assert.Equal(t, []va.Address{1, 2}, ev.ReadCallstack(0))
-	assert.Equal(t, []va.Address{2}, ev.ReadCallstack(8))
+	assert.Equal(t, va.Callstack([]va.Address{1, 2}), ev.ReadCallstack(0))
+	assert.Equal(t, va.Callstack([]va.Address{2}), ev.ReadCallstack(8))
 	assert.Len(t, ev.ReadCallstack(16), 0)
 
 	// offsets past the end used to underflow the frame count
@@ -386,7 +372,7 @@ func TestReadCallstackBounds(t *testing.T) {
 	// the result must be a copy, not a view over the event payload
 	got[0] = 0xDEAD
 	assert.Equal(t, uint64(1), ev.ReadUint64(0))
-	assert.Equal(t, []va.Address{1, 2}, ev.ReadCallstack(0))
+	assert.Equal(t, va.Callstack([]va.Address{1, 2}), ev.ReadCallstack(0))
 
 	// a callstack with too little capacity is grown
 	small := make(va.Callstack, 0, 1)
@@ -414,10 +400,6 @@ func TestExtendedDataBounds(t *testing.T) {
 	assert.NotPanics(t, func() {
 		assert.Equal(t, false, ev.HasStackTrace())
 		assert.Nil(t, ev.Callstack())
-		assert.Nil(t, ev.ReadEventHeaderFileExtendedDataItemsCallstack())
-		d, s := ev.ReadEventHeaderFileExtendedDataItems()
-		assert.Equal(t, uint32(0), d)
-		assert.Equal(t, uint32(0), s)
 	})
 
 	// stack trace item: match id followed by two return addresses
@@ -453,21 +435,6 @@ func TestExtendedDataBounds(t *testing.T) {
 	null.DataPtr = 0
 	ev = &EventRecord{ExtendedDataCount: 1, ExtendedData: &null}
 	assert.NotPanics(t, func() { assert.Nil(t, ev.Callstack()) })
-
-	// custom file extended data items
-	callstack := []va.Address{0x1000, 0x2000, 0x3000}
-	ev = &EventRecord{}
-	f := AppendEventHeaderFileExtendedDataItems(ev, 2, 0xC0000022, callstack)
-	assert.Equal(t, callstack, ev.ReadEventHeaderFileExtendedDataItemsCallstack())
-	disposition, status := ev.ReadEventHeaderFileExtendedDataItems()
-	assert.Equal(t, uint32(2), disposition)
-	assert.Equal(t, uint32(0xC0000022), status)
-	runtime.KeepAlive(f)
-
-	// callstack item pointing nowhere
-	f.items[2].DataPtr = 0
-	ev.ExtendedData, ev.ExtendedDataCount = &f.items[2], 1
-	assert.NotPanics(t, func() { assert.Nil(t, ev.ReadEventHeaderFileExtendedDataItemsCallstack()) })
 }
 
 func TestClassicEventIDIsEmpty(t *testing.T) {

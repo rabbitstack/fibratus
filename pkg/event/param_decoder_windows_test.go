@@ -1388,7 +1388,8 @@ func TestDecodeStackWalk(t *testing.T) {
 	assert.Equal(t, uint64(250273540393), e.Params.GetUint64ByName(params.CallstackTimestamp))
 	assert.Equal(t, uint32(3852), e.Params.GetPid())
 	assert.Equal(t, uint32(7584), e.Params.GetTid())
-	assert.Equal(t, []va.Address{0xfffff805bdfe0c94, 0xfffff805bde589af, 0xfffff805bdf22f86, 0xfffff80550ff6d24, 0xfffff8054f82baaf, 0xfffff8054f82b1a0, 0xfffff8054f8968e0, 0xfffff805bdfa953b, 0xfffff805bdfa94b3, 0xfffff805be49a83b, 0xfffff805be4988da, 0xfffff805be4965e3, 0xfffff805be49cac4, 0xfffff805be2bd955, 0x7ffd09724514, 0x7ffd0619331f, 0x7ff6248a6069, 0x7ff62492256d, 0x7ff6249225e3}, e.Params.GetAddressesByName(params.Callstack))
+	addrs := []va.Address{0xfffff805bdfe0c94, 0xfffff805bde589af, 0xfffff805bdf22f86, 0xfffff80550ff6d24, 0xfffff8054f82baaf, 0xfffff8054f82b1a0, 0xfffff8054f8968e0, 0xfffff805bdfa953b, 0xfffff805bdfa94b3, 0xfffff805be49a83b, 0xfffff805be4988da, 0xfffff805be4965e3, 0xfffff805be49cac4, 0xfffff805be2bd955, 0x7ffd09724514, 0x7ffd0619331f, 0x7ff6248a6069, 0x7ff62492256d, 0x7ff6249225e3}
+	assert.Equal(t, va.Callstack(addrs), e.Params.GetAddressesByName(params.Callstack))
 }
 
 func TestDecodeMemory(t *testing.T) {

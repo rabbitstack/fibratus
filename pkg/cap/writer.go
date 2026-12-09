@@ -24,8 +24,9 @@ package cap
 import (
 	"expvar"
 	"fmt"
-	"github.com/rabbitstack/fibratus/pkg/cap/section"
 	"math"
+
+	"github.com/rabbitstack/fibratus/pkg/cap/section"
 )
 
 var (
@@ -43,4 +44,4 @@ var (
 	eventSourceErrors = expvar.NewInt("cap.eventsource.errors")
 )
 
-const maxKevtSize = math.MaxUint32
+const maxEvtSize = math.MaxUint32

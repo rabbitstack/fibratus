@@ -914,11 +914,10 @@ func TestScan(t *testing.T) {
 			require.NoError(t, err)
 			defer s.Close()
 
-			matches, err := s.Scan(e)
+			err = s.Scan(e)
 			require.NoError(t, err)
-			require.Equal(t, matches, tt.matches)
 
-			if matches {
+			if tt.matches {
 				// compare alert content
 				require.NotNil(t, yaraAlert)
 				assert.Equal(t, tt.expectedAlert.Title, yaraAlert.Title)
