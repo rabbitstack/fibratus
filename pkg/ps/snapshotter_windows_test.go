@@ -596,6 +596,92 @@ func TestAddProcessInternalEventsEnrichment(t *testing.T) {
 				assert.Equal(t, uint32(1), proc.SessionID)
 			},
 		},
+		{"query token integrity level on demand if internal event lacks mandatory label",
+			[]*event.Event{
+				{
+					Type: event.CreateProcessInternal,
+					Params: event.ParamsOf(
+						event.NewParam(params.ProcessID, params.PID, params.U32(uint32(os.Getpid()))),
+						event.NewParam(params.ProcessParentID, params.PID, params.U32(uint32(444))),
+						event.NewParam(params.Exe, params.String, params.Str(`C:\Windows\System32\svchost.exe`)),
+						event.NewParam(params.ProcessName, params.String, params.Str(`svchost.exe`)),
+					),
+				},
+			},
+			newSnapshotter(),
+			func(t *testing.T, psnap Snapshotter) {
+				proc, ok := psnap.Find(uint32(os.Getpid()))
+				assert.True(t, ok)
+				assert.NotEmpty(t, proc.TokenIntegrityLevel)
+				assert.Equal(t, `C:\Windows\System32\svchost.exe`, proc.Exe)
+			},
+		},
+		{"legacy internal event followed by system provider proc keeps queried integrity level",
+			[]*event.Event{
+				{
+					Type: event.CreateProcessInternal,
+					Params: event.ParamsOf(
+						event.NewParam(params.ProcessID, params.PID, params.U32(uint32(os.Getpid()))),
+						event.NewParam(params.ProcessParentID, params.PID, params.U32(uint32(444))),
+						event.NewParam(params.Exe, params.String, params.Str(`C:\Windows\System32\svchost.exe`)),
+						event.NewParam(params.ProcessName, params.String, params.Str(`svchost.exe`)),
+					),
+				},
+				{
+					Type: event.CreateProcess,
+					Params: event.ParamsOf(
+						event.NewParam(params.ProcessID, params.PID, params.U32(uint32(os.Getpid()))),
+						event.NewParam(params.ProcessParentID, params.PID, params.U32(uint32(444))),
+						event.NewParam(params.ProcessName, params.String, params.Str(`svchost.exe`)),
+						event.NewParam(params.Exe, params.String, params.Str(`svchost.exe`)),
+						event.NewParam(params.Cmdline, params.String, params.Str(`svchost.exe -k LocalSystemNetworkRestricted -p -s NcbService`)),
+						event.NewParam(params.UserSID, params.WbemSID, params.Bin([]byte{224, 8, 226, 31, 15, 167, 255, 255, 0, 0, 0, 0, 15, 167, 255, 255, 1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0})),
+						event.NewParam(params.SessionID, params.Uint32, params.U32(uint32(1))),
+						event.NewParam(params.ProcessFlags, params.Flags32, params.U32(uint32(0x00000010))),
+					),
+				},
+			},
+			newSnapshotter(),
+			func(t *testing.T, psnap Snapshotter) {
+				proc, ok := psnap.Find(uint32(os.Getpid()))
+				assert.True(t, ok)
+				assert.NotEmpty(t, proc.TokenIntegrityLevel)
+				assert.Equal(t, `C:\Windows\System32\svchost.exe`, proc.Exe)
+				assert.Equal(t, uint32(1), proc.SessionID)
+			},
+		},
+		{"system provider proc followed by legacy internal event keeps queried integrity level",
+			[]*event.Event{
+				{
+					Type: event.CreateProcess,
+					Params: event.ParamsOf(
+						event.NewParam(params.ProcessID, params.PID, params.U32(uint32(os.Getpid()))),
+						event.NewParam(params.ProcessParentID, params.PID, params.U32(uint32(444))),
+						event.NewParam(params.ProcessName, params.String, params.Str(`svchost.exe`)),
+						event.NewParam(params.Exe, params.String, params.Str(`svchost.exe`)),
+						event.NewParam(params.Cmdline, params.String, params.Str(`svchost.exe -k LocalSystemNetworkRestricted -p -s NcbService`)),
+						event.NewParam(params.UserSID, params.WbemSID, params.Bin([]byte{224, 8, 226, 31, 15, 167, 255, 255, 0, 0, 0, 0, 15, 167, 255, 255, 1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0})),
+						event.NewParam(params.SessionID, params.Uint32, params.U32(uint32(1))),
+						event.NewParam(params.ProcessFlags, params.Flags32, params.U32(uint32(0x00000010))),
+					),
+				},
+				{
+					Type: event.CreateProcessInternal,
+					Params: event.ParamsOf(
+						event.NewParam(params.ProcessID, params.PID, params.U32(uint32(os.Getpid()))),
+						event.NewParam(params.ProcessParentID, params.PID, params.U32(uint32(444))),
+						event.NewParam(params.Exe, params.String, params.Str(`C:\Windows\System32\svchost.exe`)),
+					),
+				},
+			},
+			newSnapshotter(),
+			func(t *testing.T, psnap Snapshotter) {
+				proc, ok := psnap.Find(uint32(os.Getpid()))
+				assert.True(t, ok)
+				assert.NotEmpty(t, proc.TokenIntegrityLevel)
+				assert.Equal(t, `C:\Windows\System32\svchost.exe`, proc.Exe)
+			},
+		},
 		{"consult process token integrity level from OS",
 			[]*event.Event{
 				{

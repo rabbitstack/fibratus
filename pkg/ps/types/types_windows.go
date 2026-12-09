@@ -278,19 +278,41 @@ func (ps *PS) AssignUUID(proc *PS) {
 		return
 	}
 	ps.uuidLock.Lock()
+	defer ps.uuidLock.Unlock()
+	// never downgrade an exact UUID, or replace an already
+	// handed-out one, with the start time based fallback
+	if ps.uuidExact && !uuidExact {
+		return
+	}
 	ps.uuid = uuid
 	ps.uuidExact = uuidExact
-	ps.uuidLock.Unlock()
+}
+
+// HasTokenIntegrityLevel reports whether the process token integrity
+// level has been resolved, either from the internal event or by querying
+// the process token.
+func (ps *PS) HasTokenIntegrityLevel() bool {
+	ps.RLock()
+	defer ps.RUnlock()
+	return ps.TokenIntegrityLevel != ""
 }
 
 // Merge merges the token properties, sequence numbers and the full executable
 // path carried by the state derived from the internal events into this state.
+// The older versions of the internal events don't report the token properties,
+// so the state derived from them has to leave the properties previously resolved
+// by querying the process token intact.
 func (ps *PS) Merge(proc *PS) {
 	ps.Lock()
 	defer ps.Unlock()
-	ps.TokenIntegrityLevel = proc.TokenIntegrityLevel
-	ps.TokenElevationType = proc.TokenElevationType
-	ps.IsTokenElevated = proc.IsTokenElevated
+	// the integrity level and the elevation flag are resolved together
+	if proc.TokenIntegrityLevel != "" {
+		ps.TokenIntegrityLevel = proc.TokenIntegrityLevel
+		ps.IsTokenElevated = proc.IsTokenElevated
+	}
+	if proc.TokenElevationType != "" {
+		ps.TokenElevationType = proc.TokenElevationType
+	}
 	if strings.EqualFold(ps.Name, filepath.Base(proc.Exe)) {
 		ps.Exe = proc.Exe
 	}

@@ -55,6 +55,25 @@ func TestStringShortIncludesIntegrityLevel(t *testing.T) {
 	assert.True(t, strings.Contains(parent.StringShort(), "Integrity level:"))
 }
 
+func TestMergeTokenAttributes(t *testing.T) {
+	// the internal event that doesn't carry the token attributes
+	// mustn't wipe out the ones resolved by querying the token
+	ps := &PS{PID: 1024, TokenIntegrityLevel: "HIGH", IsTokenElevated: true, TokenElevationType: "FULL"}
+	ps.Merge(&PS{PID: 1024, Exe: `C:\Windows\System32\svchost.exe`})
+	assert.Equal(t, "HIGH", ps.TokenIntegrityLevel)
+	assert.True(t, ps.IsTokenElevated)
+	assert.Equal(t, "FULL", ps.TokenElevationType)
+	assert.True(t, ps.HasTokenIntegrityLevel())
+
+	// the attributes reported by the internal event take precedence
+	ps.Merge(&PS{PID: 1024, TokenIntegrityLevel: "MEDIUM", IsTokenElevated: false, TokenElevationType: "LIMITED"})
+	assert.Equal(t, "MEDIUM", ps.TokenIntegrityLevel)
+	assert.False(t, ps.IsTokenElevated)
+	assert.Equal(t, "LIMITED", ps.TokenElevationType)
+
+	assert.False(t, (&PS{PID: 1024}).HasTokenIntegrityLevel())
+}
+
 func TestFallbackUUID(t *testing.T) {
 	now := time.Now()
 	base := uuid(7, 4, now)

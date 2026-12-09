@@ -192,10 +192,24 @@ func (s *snapshotter) AddProcess(proc *pstypes.PS) error {
 
 	var err error
 	if !proc.IsCreatedFromSystemLogger {
-		// the internal events carry the process sequence number, so the
-		// UUID is derived from it without querying the OS
+		// the process and parent sequence numbers are reported by the internal events
+		// starting from the schema version 3. If the number is present, the UUID is
+		// derived from it without querying the OS. For the older versions, InitUUID falls
+		// back to querying the sequence number from the process object on demand, unless
+		// the existing state derived from the system logger already carries the exact UUID
+		if proc.SeqNum != 0 || existing == nil || !existing.IsUUIDExact() {
+			proc.InitUUID()
+		}
+		// the internal events carry the process sequence number
+		// so the UUID is derived from it without querying the OS
 		if proc.SeqNum != 0 {
 			proc.InitUUID()
+		}
+		// the internal events report the token integrity level only starting from the
+		// version 3 of the event schema. For the older versions, the process token has
+		// to be queried on demand, unless the existing state already carries the level
+		if proc.TokenIntegrityLevel == "" && (existing == nil || !existing.HasTokenIntegrityLevel()) {
+			err = queryTokenIntegrity(proc)
 		}
 	} else {
 		// the sequence number that came with the internal event is
@@ -205,9 +219,11 @@ func (s *snapshotter) AddProcess(proc *pstypes.PS) error {
 			proc.InheritSeqNum(existing)
 		}
 		// the token attributes are queried only if the process state isn't going
-		// to be enriched by the internal event that carries them. Enrichment is
-		// best-effort
-		err = s.populateProc(proc, existing == nil || existing.IsCreatedFromSystemLogger)
+		// to be enriched by the internal event that carries them. Older versions
+		// of the internal events don't report the integrity level, so the token is
+		// also queried if the existing state derived from such an event lacks it.
+		// Enrichment is best-effort
+		err = s.populateProc(proc, existing == nil || existing.IsCreatedFromSystemLogger || !existing.HasTokenIntegrityLevel())
 		// derive the UUID while the process is most likely alive. If it was
 		// deferred until the first request, the process could be gone by
 		// then, and the less robust variant of the UUID would be computed
@@ -511,6 +527,30 @@ func (s *snapshotter) getProcSnapshot(pid uint32) *pstypes.PS {
 	proc.Cwd = peb.GetCurrentWorkingDirectory()
 
 	return proc
+}
+
+// queryTokenIntegrity queries the process token for the integrity level and the
+// elevation status. It is the fallback for the internal events that don't carry
+// the token mandatory label.
+func queryTokenIntegrity(proc *pstypes.PS) error {
+	process, err := proc.Open()
+	if err != nil {
+		if errors.Is(err, windows.ERROR_NOT_FOUND) ||
+			errors.Is(err, windows.ERROR_ACCESS_DENIED) ||
+			errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+			return nil
+		}
+		return err
+	}
+	defer windows.CloseHandle(process) //nolint:errcheck
+
+	sid, elevated, err := pstypes.GetTokenIntegrityInformation(process)
+	if err != nil {
+		return err
+	}
+	proc.TokenIntegrityLevel = sys.RidToString(sid)
+	proc.IsTokenElevated = elevated
+	return nil
 }
 
 // populateProc augments the existing process state derived from the
