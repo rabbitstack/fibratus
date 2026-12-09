@@ -1,4 +1,4 @@
-//go:build windows && integration
+//go:build windows
 
 /*
  * Copyright 2021-2022 by Nedim Sabic Sabic
@@ -51,7 +51,7 @@ func TestIsCatalogSigned(t *testing.T) {
 			filepath.Join(os.Getenv("windir"), "notepad.exe"),
 			true,
 			true,
-			"US, Washington, Redmond, Microsoft Corporation, Microsoft Windows Production PCA 2011",
+			"US, Microsoft Corporation, Microsoft Windows Production PCA 2026 RSA2048-SHA256",
 			"US, Washington, Redmond, Microsoft Corporation, Microsoft Windows",
 		},
 	}
