@@ -203,7 +203,6 @@ func TestCursorAlign(t *testing.T) {
 	}
 }
 
-// Layout taken from TestDecodeNetwork/Send (SendV4).
 func TestCursorNetworkSendV4(t *testing.T) {
 	buf := []byte{
 		160, 48, 0, 0,
@@ -233,7 +232,6 @@ func TestCursorNetworkSendV4(t *testing.T) {
 	assert.NoError(t, c.Err())
 }
 
-// Layout taken from TestDecodeNetwork/Recv (RecvV6).
 func TestCursorNetworkRecvV6(t *testing.T) {
 	buf := []byte{
 		8, 20, 0, 0,
@@ -287,7 +285,6 @@ func TestCursorNetworkConnectV4Truncated(t *testing.T) {
 	assert.ErrorIs(t, short.Err(), ErrShortBuffer)
 }
 
-// Layout taken from TestDecodeFile/CreateFile.
 func TestCursorFileCreate(t *testing.T) {
 	const path = `\Device\HarddiskVolume3\WINDOWS\AppCompat\Programs\Amcache.hve`
 	buf := buildBuf(
@@ -322,7 +319,6 @@ func TestCursorUTF16MultipleStrings(t *testing.T) {
 	assert.NoError(t, c.Err())
 }
 
-// Layout taken from TestDecodeFile/FileRundown: a key followed by a trailer string.
 func TestCursorUTF16Trailer(t *testing.T) {
 	const path = `\Device\HarddiskVolume3\Windows\System32\CatRoot\foo.cat`
 	buf := buildBuf(uint64(0xffffb58b9e124750), path)
@@ -404,7 +400,6 @@ func TestCursorBytesU16(t *testing.T) {
 	})
 }
 
-// Layout taken from TestDecodeStackWalk: timestamp, pid, tid, then return addresses.
 func TestCursorAddresses(t *testing.T) {
 	addrs := []va.Address{0xfffff805bdfe0c94, 0xfffff805bde589af, 0x7ffd09724514, 0x7ff6249225e3}
 	buf := buildBuf(uint64(250273540393), uint32(3852), uint32(7584))
@@ -483,10 +478,6 @@ func TestCursorScalarReadsDoNotAllocate(t *testing.T) {
 	assert.Zero(t, allocs)
 }
 
-// need() computes c.off+n in uint16. With a buffer close to the 64K limit the
-// sum wraps around, the bounds check passes, and the cursor offset wraps too.
-// This test documents the expected behavior and fails until need()/Skip() do
-// the arithmetic in a wider type (or compare n > size-off).
 func TestCursorOffsetOverflow(t *testing.T) {
 	c := NewCursor(nil, 0xFFFF)
 	c.Skip(2)
@@ -1071,7 +1062,7 @@ func TestDecodeProcessInternal(t *testing.T) {
 		0, 0, 0, 0, 0, 0, 0, 0,
 	}
 
-	r := initEventRecord(0, 0, buf)
+	r := initEventRecord(0, 0, buf, withVersion(4))
 	e := &Event{Type: CreateProcessInternal, Params: NewParams(CreateProcessInternal)}
 	require.NoError(t, DecodeParams(r, e))
 
@@ -1085,6 +1076,41 @@ func TestDecodeProcessInternal(t *testing.T) {
 	assert.Equal(t, "FULL", e.GetParamAsString(params.ProcessTokenElevationType))
 	assert.Equal(t, "HIGH", e.GetParamAsString(params.ProcessTokenIntegrityLevel))
 	assert.True(t, e.Params.GetBoolByName(params.ProcessTokenIsElevated))
+}
+
+func TestDecodeProcessInternalOlderSchema(t *testing.T) {
+	// the event schema versions lower than 3 don't report the token elevation
+	// type, the elevation flag, process sequence numbers, and the mandatory label.
+	// The image name directly follows the flags
+	buf := buildBuf(
+		uint32(19800),              // ProcessID
+		uint64(0x01DCDE220799A166), // CreateTime
+		uint32(6828),               // ParentProcessID
+		uint32(1),                  // SessionID
+		uint32(0),                  // Flags
+		`\Device\HarddiskVolume3\Program Files\Git\mingw64\bin\git.exe`,
+		uint32(0x00420a5f), // ImageChecksum
+		uint32(0x691b688b), // TimeDateStamp
+		uint64(0),
+	)
+
+	for _, version := range []uint8{0, 1, 2} {
+		r := initEventRecord(0, 0, buf, withVersion(version))
+		e := &Event{Type: CreateProcessInternal, Params: NewParams(CreateProcessInternal)}
+		require.NoError(t, DecodeParams(r, e))
+
+		assert.Equal(t, 6, e.Params.Len())
+		assert.Equal(t, `\Device\HarddiskVolume3\Program Files\Git\mingw64\bin\git.exe`, e.Params.GetStringByName(params.Exe))
+		assert.Equal(t, uint32(19800), e.Params.GetPid())
+		assert.Equal(t, uint32(6828), e.Params.GetPpid())
+		assert.Equal(t, uint32(1), e.Params.GetUint32ByName(params.SessionID))
+		assert.False(t, e.Params.Contains(params.ProcessSequenceNumber))
+		assert.False(t, e.Params.Contains(params.ParentProcessSequenceNumber))
+		assert.False(t, e.Params.Contains(params.ProcessTokenElevationType))
+		assert.False(t, e.Params.Contains(params.ProcessTokenIsElevated))
+		assert.False(t, e.Params.Contains(params.ProcessTokenIntegrityLevel))
+		assert.Empty(t, e.GetParamAsString(params.ProcessTokenIntegrityLevel))
+	}
 }
 
 func TestDecodeModule(t *testing.T) {
@@ -1532,11 +1558,18 @@ type option func(*options)
 
 type options struct {
 	providerID windows.GUID
+	version    uint8
 }
 
 func withProviderID(id windows.GUID) option {
 	return func(o *options) {
 		o.providerID = id
+	}
+}
+
+func withVersion(version uint8) option {
+	return func(o *options) {
+		o.version = version
 	}
 }
 
@@ -1551,8 +1584,9 @@ func initEventRecord(opcode uint8, id uint16, buf []byte, opts ...option) *etw.E
 			ProcessID:  13440,
 			ProviderID: options.providerID,
 			EventDescriptor: etw.EventDescriptor{
-				Opcode: opcode,
-				ID:     id,
+				Opcode:  opcode,
+				ID:      id,
+				Version: options.version,
 			},
 		},
 		BufferLen: uint16(len(buf)),
