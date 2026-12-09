@@ -590,7 +590,7 @@ var CreateFileDescriptor = []ParamInfo{
 	{Name: Callstack, Type: Slice},
 }
 
-// ReleaseFileDescriptor is the event schema for file cleanup/close events.
+// CleanupFileDescriptor is the event schema for file cleanup events.
 // The binary format is represented by the C struct
 //
 //	typedef struct _PERFINFO_FILE_SIMPLE_OPERATION {
@@ -599,7 +599,7 @@ var CreateFileDescriptor = []ParamInfo{
 //	    ULONG_PTR FileKey;
 //	    ULONG IssuingThreadId;
 //	} PERFINFO_FILE_SIMPLE_OPERATION, *PPERFINFO_FILE_SIMPLE_OPERATION;
-var ReleaseFileDescriptor = []ParamInfo{
+var CleanupFileDescriptor = []ParamInfo{
 	{Name: FileIrpPtr, Type: Address, WireFormat: WireU64},
 	{Name: FileObject, Type: Address, WireFormat: WireU64},
 	{Name: FileKey, Type: Address, WireFormat: WireU64},
@@ -666,6 +666,7 @@ var DeleteFileDescriptor = []ParamInfo{
 	{Name: ThreadID, Type: TID, WireFormat: WireU32},
 	{Name: FileInfoClass, Type: Enum, WireFormat: WireU32, Enum: fs.FileInfoClasses},
 	{Name: FilePath, Type: Path},
+	{Name: NTStatus, Type: Status},
 	{Name: FileType, Type: Enum, Enum: fs.FileTypes},
 	{Name: Callstack, Type: Slice},
 }
@@ -829,6 +830,7 @@ var VirtualFreeDescriptor = []ParamInfo{
 	{Name: MemBaseAddress, Type: Address, WireFormat: WireU64},
 	{Name: MemRegionSize, Type: Uint64, WireFormat: WireU64},
 	{Name: ProcessID, Type: PID, WireFormat: WireU32},
+	{Name: MemAllocType, Type: Flags32, WireFormat: WireU32, Flags: MemAllocationFlags},
 }
 
 var CreateSymbolicLinkObjectDescriptor = []ParamInfo{
