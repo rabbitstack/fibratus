@@ -74,7 +74,9 @@ var integrityLevels = []struct {
 // RidToString given the SID representing the token mandatory label
 // returns the string representation of the integrity level.
 func RidToString(sid *windows.SID) string {
-	if sid == nil {
+	// the mandatory label RID is the last sub-authority, so the SID
+	// without sub-authorities has no integrity level to report
+	if sid == nil || sid.SubAuthorityCount() == 0 {
 		return "UNKNOWN"
 	}
 	switch sid.SubAuthority(uint32(sid.SubAuthorityCount() - 1)) {
