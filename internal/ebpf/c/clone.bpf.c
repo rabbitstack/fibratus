@@ -132,7 +132,7 @@ int BPF_PROG(handle_sched_process_fork, struct task_struct *parent, struct task_
 	e->pid = child->tgid;
 	e->tid = child->pid;
 	e->tgid = child->tgid;
-	e->start_boottime = child->start_boottime;
+	e->start_boottime = child->group_leader->start_boottime;
 	__builtin_memcpy(&e->comm, child->comm, sizeof(e->comm));
 
 	real_parent = child->real_parent;

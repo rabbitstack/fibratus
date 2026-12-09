@@ -270,13 +270,11 @@ func (c *compiler) buildCompileResult(filters map[*config.FilterConfig]filter.Fi
 	for _, f := range filters {
 		rs.NumberRules++
 		for name, values := range f.GetStringFields() {
+			if name != fields.EvtName && name != fields.EvtCategory {
+				continue
+			}
 			for _, v := range values {
-				if name == fields.EvtName || name == fields.EvtCategory {
-					typ, ok := event.ParseType(v)
-					if !ok {
-						continue
-					}
-
+				for _, typ := range typesFromValue(name, v) {
 					info := event.GetTypeInfo(typ)
 
 					switch info.Category {
@@ -315,6 +313,28 @@ func (c *compiler) buildCompileResult(filters map[*config.FilterConfig]filter.Fi
 	rs.UsedEvents = events
 
 	return rs
+}
+
+// typesFromValue returns the event types selected by the value compared with
+// the event name or the event category field.
+func typesFromValue(field fields.Field, v string) []event.Type {
+	if field == fields.EvtName {
+		if typ, ok := event.ParseType(v); ok {
+			return []event.Type{typ}
+		}
+		return nil
+	}
+	category, ok := event.ParseCategory(v)
+	if !ok {
+		return nil
+	}
+	var types []event.Type
+	for _, typ := range event.AllTypes() {
+		if event.GetTypeInfo(typ).Category == category {
+			types = append(types, typ)
+		}
+	}
+	return types
 }
 
 func rhsToStrings(n ql.Node) ([]string, bool) {

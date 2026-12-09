@@ -61,6 +61,10 @@ struct trace_event_raw_sys_exit {
 #define EVT_TYPE_KILL 12
 #define EVT_TYPE_PTRACE 13
 #define EVT_TYPE_PRCTL 14
+/* State-only record: a thread exited while its process stays alive. Keep in
+ * sync with RecordThreadExit in pkg/sys/ebpf.
+ */
+#define EVT_TYPE_THREAD_EXIT 254
 
 struct syscall_event {
 	u32 type;
@@ -196,7 +200,10 @@ static __always_inline void fill_current_task(struct syscall_event *e)
 
 	fill_current_ids(e);
 	task = (struct task_struct *)bpf_get_current_task();
-	e->start_boottime = BPF_CORE_READ(task, start_boottime);
+	/* The start time of the leader, not of the calling thread: it identifies
+	 * the process instance, and matches field 22 of /proc/<pid>/stat.
+	 */
+	e->start_boottime = BPF_CORE_READ(task, group_leader, start_boottime);
 	parent = BPF_CORE_READ(task, real_parent);
 	if (parent)
 		e->ppid = BPF_CORE_READ(parent, tgid);

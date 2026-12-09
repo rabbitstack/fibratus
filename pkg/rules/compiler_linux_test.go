@@ -125,7 +125,7 @@ condition: >
 	require.NoError(t, err)
 
 	require.Len(t, e.filters.types[event.Execve], 1, "sequence must be indexed under execve")
-	for _, typ := range event.All() {
+	for _, typ := range event.AllTypes() {
 		if typ == event.Execve {
 			continue
 		}
@@ -176,4 +176,29 @@ condition: kevt.name = 'execve'
 	}
 	_, _, err := newCompiler(ps.NewSnapshotter(), cfg).compile()
 	require.Error(t, err)
+}
+
+// A rule scoped by category has to register the types of the category, since
+// the probe drops every type absent from the compile result.
+func TestCompilerCategoryRuleRegistersEventTypes(t *testing.T) {
+	rule := filepath.Join(t.TempDir(), "file.yml")
+	require.NoError(t, os.WriteFile(rule, []byte(`name: Any file activity
+id: 0f6f1c52-1d6b-4f0e-8d0a-6a4f6c3c9b11
+version: 1.0.0
+min-engine-version: 3.0.0
+condition: evt.category = 'file' and ps.name = 'bash'
+`), 0o600))
+
+	cfg := &config.Config{
+		Filters: &config.Filters{
+			Rules: config.Rules{FromPaths: []string{rule}},
+		},
+	}
+	_, result, err := newCompiler(ps.NewSnapshotter(), cfg).compile()
+	require.NoError(t, err)
+	require.True(t, result.HasFileEvents)
+	for _, typ := range []event.Type{event.Openat, event.Unlink, event.Rename} {
+		require.Truef(t, result.ContainsEvent(typ), "%s is missing", typ)
+	}
+	require.False(t, result.ContainsEvent(event.Connect))
 }

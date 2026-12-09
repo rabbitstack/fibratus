@@ -33,6 +33,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/api"
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/filter"
+	"github.com/rabbitstack/fibratus/pkg/probe"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/rabbitstack/fibratus/pkg/util/multierror"
@@ -54,7 +55,7 @@ var ErrAlreadyRunning = errors.New("an instance of Fibratus process is already r
 // and event routing to the output sinks.
 type App struct {
 	config   *config.Config
-	evs      *EventSourceControl
+	probe    *probe.Probe
 	engine   *rules.Engine
 	psnap    ps.Snapshotter
 	agg      *aggregator.BufferedAggregator
@@ -96,7 +97,6 @@ func NewApp(cfg *config.Config, options ...Option) (*App, error) {
 
 	var engine *rules.Engine
 	var rs *config.RulesCompileResult
-	var plan *filter.ApproverPlan
 	if cfg.Filters != nil && cfg.Filters.Rules.Enabled && !cfg.ForwardMode && !cfg.IsCaptureSet() && !cfg.IsFilamentSet() {
 		engine = rules.NewEngine(psnap, cfg)
 		var err error
@@ -104,7 +104,6 @@ func NewApp(cfg *config.Config, options ...Option) (*App, error) {
 		if err != nil {
 			return nil, err
 		}
-		plan = engine.ApproverPlan()
 		if rs != nil {
 			log.Infof("rules compile summary: %s", rs)
 		}
@@ -117,9 +116,17 @@ func NewApp(cfg *config.Config, options ...Option) (*App, error) {
 		return nil, err
 	}
 
+	probe, err := probe.New(context.Background(), psnap, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := probe.Init(rs); err != nil {
+		return nil, err
+	}
+
 	return &App{
 		config:  cfg,
-		evs:     NewEventSourceControl(psnap, cfg, rs, plan),
+		probe:   probe,
 		engine:  engine,
 		psnap:   psnap,
 		signals: sigs,
@@ -127,10 +134,10 @@ func NewApp(cfg *config.Config, options ...Option) (*App, error) {
 	}, nil
 }
 
-// Run configures and opens the event source to start consuming events.
+// Run configures the event handlers and consumers and starts the probe.
 func (f *App) Run(args []string) error {
-	if f.evs == nil {
-		panic("event source is nil")
+	if f.probe == nil {
+		panic("probe is nil")
 	}
 	cfg := f.config
 
@@ -145,24 +152,20 @@ func (f *App) Run(args []string) error {
 	log.Infof("bootstrapping with pid %d. Version: %s", os.Getpid(), version.Get())
 	log.Infof("configuration options: %s", cfg.Print())
 
+	// the filter given in the CLI argument is attached to the eval event handler
 	fltr, err := filter.NewFromCLI(args, cfg)
 	if err != nil {
 		return err
 	}
 	if fltr != nil {
-		f.evs.SetFilter(fltr)
+		f.probe.AddEventHandler(filter.NewEvalEventHandler(fltr))
 	}
 	if f.engine != nil {
-		f.evs.RegisterEventListener(f.engine)
+		f.probe.AddEventHandler(f.engine)
 	}
-
-	if err := f.evs.Open(cfg); err != nil {
-		return multierror.Wrap(err, f.evs.Close())
-	}
+	f.probe.SetApproverPlan(approverPlan(f.engine, fltr))
 
 	f.agg, err = aggregator.NewBuffered(
-		f.evs.Events(),
-		f.evs.Errors(),
 		cfg.Aggregator,
 		cfg.Output,
 		cfg.Transformers,
@@ -171,8 +174,33 @@ func (f *App) Run(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Events are forwarded to the outputs whenever the rule engine isn't
+	// evaluating them, which is the case in forward and capture modes too
+	if f.engine == nil {
+		if err := f.probe.AddEventConsumer(f.agg); err != nil {
+			return err
+		}
+	}
+
 	f.server.Start()
-	return nil
+
+	return f.probe.Start()
+}
+
+// approverPlan combines the in-kernel prefilters of the rule engine and the
+// CLI filter. It returns nil if neither is present, which admits everything.
+func approverPlan(engine *rules.Engine, fltr filter.Filter) *filter.ApproverPlan {
+	var plans []*filter.ApproverPlan
+	if engine != nil {
+		plans = append(plans, engine.ApproverPlan())
+	}
+	if fltr != nil {
+		plans = append(plans, filter.PlanFromFilter(fltr))
+	}
+	if len(plans) == 0 {
+		return nil
+	}
+	return filter.Union(plans...)
 }
 
 // Wait waits for the app to receive the termination signal.
@@ -185,8 +213,9 @@ func (f *App) Wait() {
 // Shutdown is responsible for tearing down everything gracefully.
 func (f *App) Shutdown() error {
 	errs := make([]error, 0)
-	if f.evs != nil {
-		if err := f.evs.Close(); err != nil {
+	// closing the probe flushes the remaining events to the consumers
+	if f.probe != nil {
+		if err := f.probe.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}

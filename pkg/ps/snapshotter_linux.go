@@ -34,7 +34,7 @@ type Snapshotter interface {
 	// RemoveProcess deletes the process state for the given process identifier.
 	RemoveProcess(pid uint32) error
 	// Find attempts to retrieve process state for the specified process identifier.
-	Find(pid uint32) (bool, *pstypes.PS)
+	Find(pid uint32) (*pstypes.PS, bool)
 	// FindAndPut retrieves process state. Procfs fallback enrichment will be added
 	// when Linux capture is wired.
 	FindAndPut(pid uint32) *pstypes.PS
@@ -64,15 +64,15 @@ func NewSnapshotter() Snapshotter {
 	return &snapshotter{procs: make(map[uint32]*pstypes.PS)}
 }
 
-func (s *snapshotter) Find(pid uint32) (bool, *pstypes.PS) {
+func (s *snapshotter) Find(pid uint32) (*pstypes.PS, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	ps, ok := s.procs[pid]
-	return ok, ps
+	return ps, ok
 }
 
 func (s *snapshotter) FindAndPut(pid uint32) *pstypes.PS {
-	ok, ps := s.Find(pid)
+	ps, ok := s.Find(pid)
 	if !ok {
 		return nil
 	}
@@ -114,7 +114,7 @@ func (s *snapshotter) Close() error {
 }
 
 func (s *snapshotter) AddThread(thread pstypes.Thread) error {
-	ok, ps := s.Find(thread.Pid)
+	ps, ok := s.Find(thread.Pid)
 	if !ok || ps == nil {
 		return nil
 	}
@@ -123,7 +123,7 @@ func (s *snapshotter) AddThread(thread pstypes.Thread) error {
 }
 
 func (s *snapshotter) RemoveThread(pid uint32, tid uint32) error {
-	ok, ps := s.Find(pid)
+	ps, ok := s.Find(pid)
 	if !ok || ps == nil {
 		return nil
 	}
@@ -132,7 +132,7 @@ func (s *snapshotter) RemoveThread(pid uint32, tid uint32) error {
 }
 
 func (s *snapshotter) AddMmap(pid uint32, mmap pstypes.Mmap) error {
-	ok, ps := s.Find(pid)
+	ps, ok := s.Find(pid)
 	if !ok || ps == nil {
 		return nil
 	}
@@ -141,7 +141,7 @@ func (s *snapshotter) AddMmap(pid uint32, mmap pstypes.Mmap) error {
 }
 
 func (s *snapshotter) RemoveMmap(pid uint32, addr va.Address) error {
-	ok, ps := s.Find(pid)
+	ps, ok := s.Find(pid)
 	if !ok || ps == nil {
 		return nil
 	}

@@ -62,7 +62,7 @@ jobs:
       # green integration run always means programs actually loaded.
       - name: Probe eBPF prerequisites
         run: sudo -E env "PATH=$PATH" go test -tags ebpf_integration -count=1 -run TestPrerequisitesAreMet -v ./internal/ebpf
-      - name: Privileged process source
+      - name: Privileged eBPF manager and probe
         run: sudo -E env "PATH=$PATH" make test-integration
       - name: Package
         run: make pkg

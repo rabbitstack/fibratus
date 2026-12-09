@@ -24,6 +24,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"sync"
 	"time"
 
@@ -156,24 +157,50 @@ func (ps *PS) RemoveThread(tid uint32) {
 
 // AddMmap adds a memory mapping to the process state.
 func (ps *PS) AddMmap(mmap Mmap) {
+	ps.Lock()
+	defer ps.Unlock()
 	ps.Mmaps = append(ps.Mmaps, mmap)
+}
+
+// PutMmap adds a memory mapping, replacing the one at the same base address.
+// The mapping is discarded if the process already holds limit mappings.
+func (ps *PS) PutMmap(mmap Mmap, limit int) {
+	ps.Lock()
+	defer ps.Unlock()
+	for i := range ps.Mmaps {
+		if ps.Mmaps[i].BaseAddress == mmap.BaseAddress {
+			// readers may hold the previous slice
+			ps.Mmaps = slices.Clone(ps.Mmaps)
+			ps.Mmaps[i] = mmap
+			return
+		}
+	}
+	if len(ps.Mmaps) < limit {
+		ps.Mmaps = append(ps.Mmaps, mmap)
+	}
 }
 
 // RemoveMmap removes the memory mapping at the specified address.
 func (ps *PS) RemoveMmap(addr va.Address) {
+	ps.Lock()
+	defer ps.Unlock()
 	for i, mmap := range ps.Mmaps {
 		if mmap.BaseAddress == addr {
-			ps.Mmaps = append(ps.Mmaps[:i], ps.Mmaps[i+1:]...)
+			// readers may hold the previous slice
+			ps.Mmaps = slices.Concat(ps.Mmaps[:i], ps.Mmaps[i+1:])
 			return
 		}
 	}
 }
 
-// FindMmap returns the memory mapping at the specified address.
+// FindMmap returns a copy of the memory mapping at the specified address, or nil
+// if there is none.
 func (ps *PS) FindMmap(addr va.Address) *Mmap {
-	for i := range ps.Mmaps {
-		if ps.Mmaps[i].BaseAddress == addr {
-			return &ps.Mmaps[i]
+	ps.RLock()
+	defer ps.RUnlock()
+	for _, mmap := range ps.Mmaps {
+		if mmap.BaseAddress == addr {
+			return &mmap
 		}
 	}
 	return nil

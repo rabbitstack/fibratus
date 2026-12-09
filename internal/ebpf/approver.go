@@ -21,6 +21,7 @@
 package ebpf
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/cilium/ebpf"
@@ -29,8 +30,11 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/filter"
 )
 
+// populateApprovers writes the plan into the inactive approver generation and
+// then makes that generation current, so the programs never observe a partially
+// written plan.
 func (l *loader) populateApprovers(plan *filter.ApproverPlan) error {
-	if l == nil || l.exec == nil {
+	if l == nil || l.exec.ApproverGen == nil {
 		return fmt.Errorf("approver maps are not loaded")
 	}
 	if plan == nil {
@@ -66,14 +70,15 @@ func (l *loader) approverGen() (uint32, error) {
 	return gen & 1, nil
 }
 
-func (l *loader) approverRejects() uint64 {
+// approverRejects returns the number of records the approvers discarded.
+func (l *loader) approverRejects() (uint64, error) {
 	var key uint32
 	var n uint64
-	if l.exec == nil || l.exec.ApproverReject == nil {
-		return 0
+	if l.exec.ApproverReject == nil {
+		return 0, errors.New("missing approver reject map")
 	}
-	_ = l.exec.ApproverReject.Lookup(&key, &n)
-	return n
+	err := l.exec.ApproverReject.Lookup(&key, &n)
+	return n, err
 }
 
 func (l *loader) writePlan(gen uint32, plan *filter.ApproverPlan) error {
@@ -95,6 +100,8 @@ func (l *loader) writePlan(gen uint32, plan *filter.ApproverPlan) error {
 	return nil
 }
 
+// policyMode translates a type policy into the requirement bits the programs
+// enforce.
 func policyMode(pol filter.TypePolicy, typ event.Type) uint8 {
 	if filter.AlwaysAllowed(typ) || pol.DefaultAllow {
 		return 0
@@ -236,6 +243,7 @@ func deleteAll(m *ebpf.Map) error {
 	return nil
 }
 
+// sharedMaps lists the maps owned by the execve collection.
 func sharedMaps(exec *bpf.ExecveObjects) map[string]*ebpf.Map {
 	return map[string]*ebpf.Map{
 		eventsMapName:         exec.Events,

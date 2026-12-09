@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && !integration
 
 /*
  * Copyright 2026 by Mostafa Moradian
@@ -27,27 +27,27 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/filter"
-	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestSetFilterStoresBeforeOpen(t *testing.T) {
-	cfg := testConfig()
-	es := NewEventSource(ps.NewSnapshotter(), cfg, nil, nil).(*EventSource)
-	f := filter.New("evt.name = 'openat' and file.path startswith '/tmp'", cfg)
-	require.NoError(t, f.Compile())
-	es.SetFilter(f)
-	require.NotNil(t, es.cliPlan)
-	pol := es.cliPlan.Policy(event.Openat)
-	require.False(t, pol.DefaultAllow)
-	assert.True(t, pol.RequireFilename)
-	assert.Nil(t, es.loader)
+func TestManagerRequiresStart(t *testing.T) {
+	mgr := NewManager(RingBufferOptions{})
+	require.ErrorIs(t, mgr.SetApprovers(nil), ErrNotStarted)
+	require.ErrorIs(t, mgr.Open(), ErrNotStarted)
+	require.ErrorIs(t, mgr.CaptureState(), ErrNotStarted)
+	_, err := mgr.Stats()
+	require.ErrorIs(t, err, ErrNotStarted)
+
+	// processing and tearing down a manager which never started are no-ops
+	mgr.Process()
+	require.NoError(t, mgr.Flush())
+	require.NoError(t, mgr.Close())
+	require.NoError(t, mgr.Stop())
 }
 
-func TestReloadApproversWithoutMapsIsNoop(t *testing.T) {
-	es := NewEventSource(ps.NewSnapshotter(), testConfig(), nil, nil).(*EventSource)
-	require.NoError(t, es.reloadApprovers())
+func TestManagerRequiresRecordHandler(t *testing.T) {
+	require.ErrorContains(t, NewManager(RingBufferOptions{}).Start(nil), "RecordHandler")
 }
 
 func TestPolicyModeKeepsProcessState(t *testing.T) {
@@ -66,10 +66,7 @@ func TestModeArrayMatchesGeneratedMap(t *testing.T) {
 }
 
 func BenchmarkApproverReduction(b *testing.B) {
-	cfg := &config.Config{
-		EventSource: config.EventSourceConfig{EnableFileIOEvents: true},
-		Filters:     &config.Filters{},
-	}
+	cfg := testConfig()
 	f := filter.New("evt.name = 'openat' and file.path startswith '/tmp'", cfg)
 	if err := f.Compile(); err != nil {
 		b.Fatal(err)
@@ -122,4 +119,14 @@ func TestApproverSoundnessTable(t *testing.T) {
 			assert.False(t, plan.Allows(tt.drop), tt.expr)
 		})
 	}
+}
+
+func testConfig() *config.Config {
+	cfg := &config.Config{}
+	cfg.EventSource.EnableFileIOEvents = true
+	cfg.EventSource.EnableNetEvents = true
+	cfg.EventSource.EnableMemEvents = true
+	cfg.EventSource.Init()
+	cfg.Filters = &config.Filters{}
+	return cfg
 }
