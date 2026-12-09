@@ -106,6 +106,10 @@ type Snapshotter interface {
 	// state by querying the OS via API functions.
 	Find(pid uint32) (*pstypes.PS, bool)
 
+	// Contains checks if the process state in present in the snapshotter. Returns true
+	// if the process was find in the state.
+	Contains(pid uint32) (*pstypes.PS, bool)
+
 	// FindModule traverses loaded modules of all processes in the snapshot and
 	// if there is module with the specified base address, it returns its metadata.
 	FindModule(addr va.Address) (*pstypes.Module, bool)
@@ -421,6 +425,13 @@ func (s *snapshotter) FindAndPut(pid uint32) *pstypes.PS {
 		s.Put(proc)
 	}
 	return proc
+}
+
+func (s *snapshotter) Contains(pid uint32) (*pstypes.PS, bool) {
+	s.RLock()
+	defer s.RUnlock()
+	proc, exists := s.procs[pid]
+	return proc, exists
 }
 
 func (s *snapshotter) Find(pid uint32) (*pstypes.PS, bool) {
