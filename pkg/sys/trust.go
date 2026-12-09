@@ -314,18 +314,19 @@ type WintrustCatalogInfo struct {
 	CatalogAdmin    windows.Handle
 }
 
-// CatalogInfo structure contains the name of a catalog file. This structure is used by
-// the CryptCatalogInfoFromContext function.
+// ErrNoCatalog is returned when no catalog contains the file's hash.
+var ErrNoCatalog = errors.New("file is not catalog-signed")
+
+// CatalogInfo mirrors the native CATALOG_INFO: DWORD cbStruct + WCHAR[MAX_PATH] (524 bytes).
+// This structure is used by the CryptCatalogInfoFromContext function.
 type CatalogInfo struct {
 	Size uint32
-	Name [1024]byte
+	Name [windows.MAX_PATH]uint16
 }
 
 // CatalogFile returns the full path to the catalog file.
 func (c *CatalogInfo) CatalogFile() string {
-	n := len(c.Name) / 2
-	p := unsafe.Slice((*uint16)(unsafe.Pointer(&c.Name[0])), n)
-	return windows.UTF16ToString(p)
+	return windows.UTF16ToString(c.Name[:])
 }
 
 var isWintrustDLLFound bool
@@ -362,6 +363,11 @@ type Cat struct {
 const initialHashBufSize uint32 = 32 // SHA-1 is 20, SHA-256 is 32; start at 32
 
 // NewCatalog creates an instance of the catalog with default hash size.
+// The Cat hands interior pointers (admin handle, hash size, CATALOG_INFO) to
+// native code, so it must live on the heap rather than in the stack frame of
+// an inlining caller.
+//
+//go:noinline
 func NewCatalog() *Cat {
 	return &Cat{size: initialHashBufSize, hash: make([]byte, initialHashBufSize)}
 }
@@ -370,46 +376,39 @@ func NewCatalog() *Cat {
 // file is catalog-signed, a valid catalog handle is stored internally.
 func (c *Cat) Open(filename string) error {
 	// acquire handle to a catalog administrator context
-	err := CryptCatalogAdminAcquireContext(&c.admin, nil, nil, 0, 0)
+	if err := CryptCatalogAdminAcquireContext(&c.admin, nil, nil, 0, 0); err != nil {
+		return err
+	}
+	f, err := os.Open(filename)
 	if err != nil {
 		return err
 	}
+	c.file = f // Close() releases it
+
 	// calculate file hash
-	c.file, err = os.Open(filename)
-	if err != nil {
-		return err
-	}
-	err = CryptCatalogAdminCalcHashFromFileHandle(
-		c.admin,
-		c.file.Fd(),
-		&c.size,
-		uintptr(unsafe.Pointer(&c.hash[0])), 0,
-	)
+	err = CryptCatalogAdminCalcHashFromFileHandle(c.admin, f.Fd(), &c.size, &c.hash[0], 0)
 	if err == windows.ERROR_INSUFFICIENT_BUFFER {
-		// reallocate with the new buffer size,
-		// rewind the file position and retry
+		// reallocate with the size the API asked for, rewind and retry
 		c.hash = make([]byte, c.size)
-		_, _ = c.file.Seek(0, io.SeekStart)
-		err = CryptCatalogAdminCalcHashFromFileHandle(
-			c.admin,
-			c.file.Fd(),
-			&c.size,
-			uintptr(unsafe.Pointer(&c.hash[0])), 0)
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		err = CryptCatalogAdminCalcHashFromFileHandle(c.admin, f.Fd(), &c.size, &c.hash[0], 0)
 	}
-
 	if err != nil {
 		return err
 	}
+	if c.size == 0 || int(c.size) > len(c.hash) {
+		return errors.New("invalid catalog hash size")
+	}
 
-	// enumerate catalogs that contain the calculated hash.
-	// If no catalogs are found, we can deduce the file is
-	// not catalog signed
-	c.catalog = CryptCatalogAdminEnumCatalogFromHash(
-		c.admin,
-		uintptr(unsafe.Pointer(&c.hash[0])),
-		c.size, 0, nil,
-	)
-	c.catalogInfo.Size = uint32(unsafe.Sizeof(c.catalogInfo))
+	// enumerate catalogs that contain the hash; none means not catalog-signed
+	c.catalog = CryptCatalogAdminEnumCatalogFromHash(c.admin, &c.hash[0], c.size, 0, nil)
+	if c.catalog == 0 {
+		return ErrNoCatalog
+	}
+
+	c.catalogInfo.Size = uint32(unsafe.Sizeof(c.catalogInfo)) // 524
 	return CryptCatalogInfoFromContext(c.catalog, &c.catalogInfo, 0)
 }
 
