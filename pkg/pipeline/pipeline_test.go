@@ -1,0 +1,534 @@
+/*
+ * Copyright 2026 by Nedim Sabic Sabic
+ * https://www.fibratus.io
+ * All Rights Reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package pipeline
+
+import (
+	"errors"
+	"math/rand"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/rabbitstack/fibratus/pkg/callstack"
+	"github.com/rabbitstack/fibratus/pkg/event"
+)
+
+// collector is a Sink that records what it sees and fails the test if Handle
+// is ever entered concurrently.
+type collector struct {
+	t      *testing.T
+	in     atomic.Int32
+	mu     sync.Mutex
+	ts     []int64
+	seq    []uint64
+	n      atomic.Int64
+	onSeen func(*event.Event)
+}
+
+func (c *collector) Handle(ev *event.Event) {
+	if c.in.Add(1) != 1 {
+		c.t.Error("Handle entered concurrently")
+	}
+	c.mu.Lock()
+	c.ts = append(c.ts, ev.Timestamp.UnixNano())
+	c.seq = append(c.seq, ev.Seq)
+	c.mu.Unlock()
+	c.n.Add(1)
+	if c.onSeen != nil {
+		c.onSeen(ev)
+	}
+	c.in.Add(-1)
+}
+
+func newTestPipeline(t *testing.T, sources int, c Sink, mod func(*Config)) *Pipeline {
+	t.Helper()
+	cfg := DefaultConfig(sources)
+	cfg.Sink = c
+	cfg.Slack = 0
+	cfg.Lag = time.Hour // a quiet source holds the watermark unless a test says otherwise
+	cfg.Clock = func() int64 { return 0 }
+	if mod != nil {
+		mod(&cfg)
+	}
+	p, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func put(t *testing.T, p *Pipeline, s int, ts int64, pid uint32) error {
+	t.Helper()
+	ev := p.Acquire(SourceID(s))
+	if ev == nil {
+		return ErrClosed
+	}
+	ev.Timestamp = time.Unix(0, ts)
+	ev.PID = pid
+	p.Publish(SourceID(s), ev)
+	return nil
+}
+
+func TestOrdersAcrossSourcesConcurrently(t *testing.T) {
+	const n = 20000
+	c := &collector{t: t}
+	p := newTestPipeline(t, 2, c, nil)
+
+	var wg sync.WaitGroup
+	for s := 0; s < 2; s++ {
+		wg.Add(1)
+		go func(s int) {
+			defer wg.Done()
+			for i := 0; i < n; i++ {
+				// source 0 owns odd timestamps, source 1 even ones, each increasing
+				put(t, p, s, int64(2*i+1+s), 0)
+			}
+		}(s)
+	}
+	wg.Wait()
+	p.Close()
+
+	if len(c.ts) != 2*n {
+		t.Fatalf("delivered %d of %d", len(c.ts), 2*n)
+	}
+	if !slices.IsSorted(c.ts) {
+		t.Fatal("events were not delivered in timestamp order")
+	}
+	if s := p.Stats(); s.Reorder.Late != 0 || s.Reorder.Forced != 0 {
+		t.Fatalf("late/forced events: %+v", s.Reorder)
+	}
+}
+
+func TestSeqIsGapFreeAndSinkIsSequential(t *testing.T) {
+	const sources, n = 4, 10000
+	c := &collector{t: t}
+	p := newTestPipeline(t, sources, c, nil)
+	var wg sync.WaitGroup
+	for s := 0; s < sources; s++ {
+		wg.Add(1)
+		go func(s int) {
+			defer wg.Done()
+			for i := 0; i < n; i++ {
+				put(t, p, s, int64(i*sources+s), 0)
+			}
+		}(s)
+	}
+	wg.Wait()
+	p.Close()
+
+	if len(c.seq) != sources*n {
+		t.Fatalf("delivered %d of %d", len(c.seq), sources*n)
+	}
+	for i, s := range c.seq {
+		if s != uint64(i+1) {
+			t.Fatalf("seq[%d] = %d, want %d", i, s, i+1)
+		}
+	}
+	if st := p.Stats(); st.Reorder.Pending != 0 {
+		t.Fatalf("Pending = %d after Close", st.Reorder.Pending)
+	}
+}
+
+func TestNoMissedWakeup(t *testing.T) {
+	const g, n = 8, 5000
+	c := &collector{t: t}
+	p := newTestPipeline(t, 1, c, nil)
+	var wg sync.WaitGroup
+	for i := 0; i < g; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			r := rand.New(rand.NewSource(int64(i)))
+			for j := 0; j < n; j++ {
+				put(t, p, 0, r.Int63n(1<<30), 0)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if got := c.n.Load(); got != g*n {
+		t.Fatalf("delivered %d of %d before Close: a wake-up was lost", got, g*n)
+	}
+	p.Close()
+}
+
+func TestQuietSourceHoldsEventsAtMostLag(t *testing.T) {
+	c := &collector{t: t}
+	p := newTestPipeline(t, 2, c, func(cfg *Config) {
+		cfg.Clock = nil // real clock
+		cfg.Lag = 10 * time.Millisecond
+		cfg.FlushInterval = 2 * time.Millisecond
+	})
+	go p.Start()
+	defer p.Close()
+
+	put(t, p, 0, time.Now().UnixNano(), 1) // source 1 never speaks
+	deadline := time.Now().Add(2 * time.Second)
+	for c.n.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the flusher never released the event of a quiet system")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestCloseFlushesInOrder(t *testing.T) {
+	c := &collector{t: t}
+	p := newTestPipeline(t, 2, c, nil) // source 1 silent: nothing is releasable
+	for _, ts := range []int64{30, 10, 20, 5} {
+		put(t, p, 0, ts, 0)
+	}
+	if c.n.Load() != 0 {
+		t.Fatal("events released while a source was silent")
+	}
+	p.Close()
+	if !slices.Equal(c.ts, []int64{5, 10, 20, 30}) {
+		t.Fatalf("Close delivered %v", c.ts)
+	}
+	p.Close() // idempotent
+}
+
+// blockedSink holds the first event inside Handle until released, which keeps
+// the drain flag held and lets the reorderer fill up behind it.
+type blockedSink struct {
+	entered chan struct{}
+	release chan struct{}
+	n       atomic.Int64
+	once    sync.Once
+}
+
+func newBlockedSink() *blockedSink {
+	return &blockedSink{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (b *blockedSink) Handle(*event.Event) {
+	b.n.Add(1)
+	b.once.Do(func() {
+		close(b.entered)
+		<-b.release
+	})
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestAcquireBlocksWhenReorderFullAndResumes(t *testing.T) {
+	sink := newBlockedSink()
+	p := newTestPipeline(t, 1, sink, func(cfg *Config) { cfg.MaxPending, cfg.BatchSize = 4, 2 })
+
+	go put(t, p, 0, 1, 0) // becomes the drainer and parks inside the sink
+	<-sink.entered
+
+	var done atomic.Int64
+	go func() {
+		for i := 0; i < 10; i++ {
+			put(t, p, 0, int64(10+i), 0)
+			done.Add(1)
+		}
+	}()
+	waitFor(t, "the reorderer to fill", func() bool { return p.Stats().Reorder.Pending == 4 })
+	time.Sleep(50 * time.Millisecond)
+	if got := done.Load(); got != 4 {
+		t.Fatalf("%d emits completed while the sink was stuck, want exactly MaxPending=4", got)
+	}
+	if st := p.Stats(); st.Sources[0].Blocked != 1 {
+		t.Fatalf("Blocked = %d, want 1", st.Sources[0].Blocked)
+	}
+
+	close(sink.release)
+	waitFor(t, "the blocked producer to resume", func() bool { return done.Load() == 10 })
+	p.Close()
+	if sink.n.Load() != 11 {
+		t.Fatalf("delivered %d of 11: nothing may be dropped", sink.n.Load())
+	}
+	st := p.Stats()
+	if st.PendingHigh > 4 {
+		t.Fatalf("PendingHigh = %d > MaxPending", st.PendingHigh)
+	}
+	if st.Sources[0].BlockedFor <= 0 {
+		t.Fatal("BlockedFor not accounted")
+	}
+}
+
+func TestCloseWakesBlockedAcquire(t *testing.T) {
+	sink := newBlockedSink()
+	p := newTestPipeline(t, 1, sink, func(cfg *Config) { cfg.MaxPending, cfg.BatchSize = 2, 2 })
+
+	go put(t, p, 0, 1, 0)
+	<-sink.entered
+	put(t, p, 0, 2, 0)
+	put(t, p, 0, 3, 0) // reorderer is now full
+
+	errc := make(chan error, 1)
+	go func() { errc <- put(t, p, 0, 2, 0) }()
+	waitFor(t, "the producer to block", func() bool { return p.Stats().Sources[0].Blocked == 1 })
+
+	closed := make(chan struct{})
+	go func() { p.Close(); close(closed) }() // waits for the stuck sink, but must wake the producer first
+	select {
+	case err := <-errc:
+		if !errors.Is(err, ErrClosed) {
+			t.Fatalf("blocked Emit returned %v, want ErrClosed", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close did not wake the blocked producer")
+	}
+	close(sink.release)
+	<-closed
+}
+
+func TestSlowSinkKeepsReorderBounded(t *testing.T) {
+	var n atomic.Int64
+	sink := SinkFunc(func(*event.Event) { n.Add(1); time.Sleep(20 * time.Microsecond) })
+	p := newTestPipeline(t, 2, sink, func(cfg *Config) { cfg.MaxPending, cfg.BatchSize = 100, 16 })
+	go p.Start()
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for s := 0; s < 2; s++ {
+		wg.Add(1)
+		go func(s int) {
+			defer wg.Done()
+			ts := time.Now().UnixNano()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				ts++
+				_ = put(t, p, s, time.Now().Unix(), 1203)
+			}
+		}(s)
+	}
+	time.Sleep(300 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+
+	st := p.Stats()
+	// each goroutine can pass the room check once more before it inserts
+	if limit := 100 + 2; st.PendingHigh > limit {
+		t.Fatalf("PendingHigh = %d, want <= %d", st.PendingHigh, limit)
+	}
+	if st.Sources[0].Blocked+st.Sources[1].Blocked == 0 {
+		t.Fatal("producers never blocked: the test did not exercise back-pressure")
+	}
+	p.Close()
+}
+
+func TestSinkPanicIsContained(t *testing.T) {
+	var seen atomic.Int64
+	var onPanic atomic.Int64
+	sink := SinkFunc(func(ev *event.Event) {
+		if seen.Add(1) == 1 {
+			panic("handler bug")
+		}
+	})
+	p := newTestPipeline(t, 1, sink, func(cfg *Config) {
+		cfg.OnPanic = func(*event.Event, any) { onPanic.Add(1) }
+	})
+	for i := 0; i < 5; i++ {
+		put(t, p, 0, int64(i+1), 0)
+	}
+	// the panic must not leave the drain flag held: later events still flow
+	if seen.Load() != 5 {
+		t.Fatalf("sink saw %d of 5 events after a panic", seen.Load())
+	}
+	p.Close()
+	if st := p.Stats(); st.Panics != 1 || onPanic.Load() != 1 || st.Reorder.Pending != 0 {
+		t.Fatalf("stats = %+v onPanic=%d", st, onPanic.Load())
+	}
+}
+
+func TestAfterCloseNothingIsAccepted(t *testing.T) {
+	c := &collector{t: t}
+	p := newTestPipeline(t, 1, c, nil)
+	p.Close()
+	if err := put(t, p, 0, time.Now().Unix(), 1023); !errors.Is(err, ErrClosed) {
+		t.Fatalf("published after close = %v", err)
+	}
+	ev := p.pool.get()
+	ev.Timestamp = time.Unix(0, 1)
+	p.Publish(0, ev)
+	if c.n.Load() != 0 || p.Stats().Reorder.Pending != 0 {
+		t.Fatal("late publish was delivered or leaked")
+	}
+}
+
+func TestRecycleTrimsOversizedEvents(t *testing.T) {
+	pl := newPool(64)
+	big, small := pl.get(), pl.get()
+	big.Callstack = make([]callstack.Frame, 0, 1000)
+	small.Callstack = make([]callstack.Frame, 0, 8)
+	pl.put(big)
+	pl.put(small)
+	if big.Callstack != nil {
+		t.Fatalf("oversized arrays kept: cap(params)=%d cap(callstack)=%d", cap(big.Params), cap(big.Callstack))
+	}
+	if cap(small.Callstack) != 8 {
+		t.Fatal("arrays within the limits must be kept")
+	}
+}
+
+func TestParkedPointerIsRecycledCloneSurvives(t *testing.T) {
+	var parked, cloned *event.Event
+	sink := SinkFunc(func(ev *event.Event) {
+		if ev.PID == 7 {
+			parked, cloned = ev, ev.Clone()
+		}
+	})
+	p := newTestPipeline(t, 1, sink, nil)
+	for i, pid := range []uint32{7, 9, 9, 9} {
+		put(t, p, 0, int64(i+1), pid)
+	}
+	p.Close()
+	if parked == nil || cloned == nil {
+		t.Fatal("sink never saw the PID 7 event")
+	}
+	if parked.PID == 7 || len(parked.Params) != 0 {
+		t.Fatalf("parked pointer still holds the event (PID=%d params=%d)", parked.PID, len(parked.Params))
+	}
+	if cloned.PID != 7 {
+		t.Fatalf("clone lost the data: %+v", cloned)
+	}
+}
+
+func TestConfigValidation(t *testing.T) {
+	ok := DefaultConfig(2)
+	ok.Sink = SinkFunc(func(*event.Event) {})
+	if _, err := New(ok); err != nil {
+		t.Fatal(err)
+	}
+	for name, mod := range map[string]func(*Config){
+		"no sink":    func(c *Config) { c.Sink = nil },
+		"no sources": func(c *Config) { c.Sources = 0 },
+		"no pending": func(c *Config) { c.MaxPending = 0 },
+		"no lag":     func(c *Config) { c.Lag = 0 },
+		"no flush":   func(c *Config) { c.FlushInterval = 0 },
+		"no batch":   func(c *Config) { c.BatchSize = 0 },
+	} {
+		c := ok
+		mod(&c)
+		if _, err := New(c); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
+
+func TestMissedWakeupWindow(t *testing.T) {
+	c := &collector{t: t}
+	p := newTestPipeline(t, 1, c, nil)
+
+	reached, proceed := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	p.beforeRelease = func() {
+		once.Do(func() {
+			close(reached)
+			<-proceed
+		})
+	}
+
+	first := make(chan struct{})
+	go func() {
+		put(t, p, 0, 1, 0) // becomes the drainer and parks in the window
+		close(first)
+	}()
+	<-reached
+	put(t, p, 0, 2, 0) // loses the CAS: must be picked up by the drainer
+	close(proceed)
+	<-first
+
+	if got := c.n.Load(); got != 2 {
+		t.Fatalf("delivered %d of 2 events: the drainer missed the wake-up", got)
+	}
+	p.Close()
+}
+
+func TestBlockedAcquireDrainsWhenNobodyDoes(t *testing.T) {
+	c := &collector{t: t}
+	p := newTestPipeline(t, 2, c, func(cfg *Config) { cfg.MaxPending, cfg.BatchSize = 4, 2 })
+
+	p.mu.Lock()
+	for i := 0; i < 4; i++ { // source 1 is silent, so only a forced release can pop
+		ev := p.pool.get()
+		ev.Timestamp = time.Unix(0, int64(i+1))
+		p.ro.Add(0, ev, 0)
+	}
+	p.mu.Unlock()
+
+	got := make(chan *event.Event, 1)
+	go func() { got <- p.Acquire(0) }()
+	select {
+	case ev := <-got:
+		if ev == nil {
+			t.Fatal("Acquire returned nil")
+		}
+		p.Release(0, ev)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Acquire waited for a wake-up nobody would send")
+	}
+	p.Close()
+}
+
+func TestMaxPendingBelowLagWindowForcesReleases(t *testing.T) {
+	c := &collector{t: t}
+	p := newTestPipeline(t, 2, c, func(cfg *Config) { cfg.MaxPending, cfg.BatchSize = 8, 4 }) // source 1 silent, Lag 1h
+	for ts := int64(1); ts <= 100; ts++ {
+		put(t, p, 0, ts, 0)
+	}
+	st := p.Stats()
+	if st.Reorder.Forced == 0 || st.Reorder.Pending >= 8 {
+		t.Fatalf("expected forced releases keeping Pending below MaxPending, got %+v", st.Reorder)
+	}
+	if c.n.Load() < 92 {
+		t.Fatalf("only %d events delivered before Close, want >= 92", c.n.Load())
+	}
+	p.Close()
+	if !slices.IsSorted(c.ts) || len(c.ts) != 100 {
+		t.Fatalf("delivered %d events, sorted=%v", len(c.ts), slices.IsSorted(c.ts))
+	}
+}
+
+func TestOnLateHookIsWired(t *testing.T) {
+	c := &collector{t: t}
+	var behind, delay atomic.Int64
+	p := newTestPipeline(t, 1, c, func(cfg *Config) {
+		cfg.OnLate = func(_ SourceID, b, d int64) { behind.Store(b); delay.Store(d) }
+		cfg.Clock = func() int64 { return 1000 }
+	})
+	put(t, p, 0, 10, 0)
+	put(t, p, 0, 20, 0) // both released at once: lastEmitted = 20
+	put(t, p, 0, 4, 0)  // behind the released stream
+	p.Close()
+	if behind.Load() != 16 || delay.Load() != 996 {
+		t.Fatalf("hook got behind=%d delay=%d, want 16 and 996", behind.Load(), delay.Load())
+	}
+	if p.Stats().Reorder.Late != 1 {
+		t.Fatalf("Late = %d", p.Stats().Reorder.Late)
+	}
+}
