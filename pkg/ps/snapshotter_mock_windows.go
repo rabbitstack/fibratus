@@ -42,6 +42,12 @@ func (s *SnapshotterMock) RemoveProcess(pid uint32) {
 	s.Called(pid)
 }
 
+// Contains method
+func (s *SnapshotterMock) Contains(pid uint32) (*pstypes.PS, bool) {
+	args := s.Called(pid)
+	return args.Get(0).(*pstypes.PS), args.Bool(1)
+}
+
 // Find method
 func (s *SnapshotterMock) Find(pid uint32) (*pstypes.PS, bool) {
 	args := s.Called(pid)
