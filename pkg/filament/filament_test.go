@@ -84,7 +84,7 @@ func TestOnNextEvent(t *testing.T) {
 		}
 		events <- evt
 	}
-	err = filament.Run(events, errs)
+	err = filament.Run()
 	require.Nil(t, err)
 	sn := bufio.NewScanner(strings.NewReader(buf.String()))
 	const headerOffset = 4

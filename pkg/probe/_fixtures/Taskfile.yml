@@ -8,6 +8,8 @@ tasks:
     desc: Builds the binary to perform direct syscalls via Syswhispers generated stubs
     dir: direct-syscall
     cmds:
+      - cmd: cmd.exe /c rmdir /s /q SysWhispers3
+        if: '[ -d SysWhispers3 ]'
       - git clone {{ .SYSWHISPERS3_REPO }}
       - python SysWhispers3/syswhispers.py -a x64 -c msvc -p common -o syscalls
       - cmd.exe /c "{{.ROOT_DIR}}\build.bat Makefile.msvc"
@@ -17,6 +19,8 @@ tasks:
     desc: Builds the binary to perform indirect syscalls via Syswhispers generated stubs
     dir: indirect-syscall
     cmds:
+      - cmd: cmd.exe /c rmdir /s /q SysWhispers3
+        if: '[ -d SysWhispers3 ]'
       - git clone {{ .SYSWHISPERS3_REPO }}
       - python SysWhispers3/syswhispers.py -a x64 -c msvc -p common -m jumper_randomized -o syscalls
       - cmd.exe /c "{{.ROOT_DIR}}\build.bat Makefile.msvc"

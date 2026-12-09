@@ -25,21 +25,24 @@ import (
 	"errors"
 	"expvar"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/filament/cpython"
 	"github.com/rabbitstack/fibratus/pkg/filter"
 	"github.com/rabbitstack/fibratus/pkg/handle"
+	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/util/multierror"
 	"github.com/rabbitstack/fibratus/pkg/util/term"
 	log "github.com/sirupsen/logrus"
-	"io"
-	"os"
-	"path/filepath"
-	"strings"
-	"time"
+
 	// initialize alert senders
 	_ "github.com/rabbitstack/fibratus/pkg/alertsender/mail"
 	_ "github.com/rabbitstack/fibratus/pkg/alertsender/slack"
@@ -50,6 +53,9 @@ const pyver = "37"
 
 // useEmbeddedPython instructs the filament engine to use the embedded Python distribution.
 var useEmbeddedPython = true
+
+// consumerChannelSize is the channel size of the filament event consumer
+const consumerChannelSize = 800
 
 const (
 	intervalFn      = "interval"
@@ -74,7 +80,6 @@ const (
 )
 
 var (
-	eventErrors        = expvar.NewMap("filament.event.errors")
 	eventProcessErrors = expvar.NewInt("filament.event.process.errors")
 	dictErrors         = expvar.NewInt("filament.dict.errors")
 	batchFlushes       = expvar.NewInt("filament.event.batch.flushes")
@@ -111,6 +116,8 @@ type filament struct {
 	fnerrs   chan error
 	close    chan struct{}
 	gil      *cpython.GIL
+
+	eventsc chan *event.Event
 
 	tick *time.Ticker
 	mod  *cpython.Module
@@ -235,6 +242,7 @@ func New(
 		hsnap:       hsnap,
 		close:       make(chan struct{}, 1),
 		fnerrs:      make(chan error, 100),
+		eventsc:     make(chan *event.Event, 200),
 		gil:         cpython.NewGIL(),
 		columns:     make([]string, 0),
 		onNextEvent: onNextEvent,
@@ -368,7 +376,24 @@ func New(
 	return f, nil
 }
 
-func (f *filament) Run(eventsc <-chan *event.Event, errs <-chan error) error {
+func (filament) ID() probehandlers.ID { return probehandlers.Filament }
+
+func (filament) ChanSize() int { return consumerChannelSize }
+
+func (f *filament) HandleEvent(evt *event.Event) error {
+	if f.filter != nil && !f.filter.Eval(evt) {
+		return nil
+	}
+	select {
+	case f.eventsc <- evt:
+	default:
+	}
+	return nil
+}
+
+func (filament) EventTypes() []event.Type { return event.AllTypes() }
+
+func (f *filament) Run() error {
 	var b batch
 	var flusher = time.NewTicker(time.Second)
 	for {
@@ -380,10 +405,8 @@ func (f *filament) Run(eventsc <-chan *event.Event, errs <-chan error) error {
 		}
 
 		select {
-		case evt := <-eventsc:
+		case evt := <-f.eventsc:
 			b.append(evt)
-		case err := <-errs:
-			eventErrors.Add(err.Error(), 1)
 		case <-flusher.C:
 			batchFlushes.Add(1)
 			if b.len() > 0 {

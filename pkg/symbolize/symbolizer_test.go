@@ -92,7 +92,7 @@ func TestLoadKernelModuleSymbolTables(t *testing.T) {
 	r.On("LoadModule", windows.CurrentProcess(), mock.Anything, mock.Anything).Return(nil)
 	r.On("UnloadModule", mock.Anything, mock.Anything)
 
-	s := NewSymbolizer(r, psnap, c, false)
+	s := NewSymbolizer(r, psnap, c)
 	require.NotNil(t, s)
 	defer s.Close()
 
@@ -118,7 +118,7 @@ func TestProcessCallstackPeExports(t *testing.T) {
 
 	psnap.On("FindModule", mock.Anything).Return(false, nil).Once()
 
-	s := NewSymbolizer(r, psnap, c, false)
+	s := NewSymbolizer(r, psnap, c)
 	require.NotNil(t, s)
 	defer s.Close()
 
@@ -173,7 +173,7 @@ func TestProcessCallstackPeExports(t *testing.T) {
 		return px, nil
 	}
 
-	_, err := s.ProcessEvent(e)
+	err := s.HandleEvent(e)
 	require.NoError(t, err)
 
 	assert.Len(t, e.Callstack, 5)
@@ -212,7 +212,7 @@ func TestProcessCallstackPeExports(t *testing.T) {
 	}
 
 	// dll is unloaded, the number of modules should decrement
-	_, err = s.ProcessEvent(e3)
+	err = s.HandleEvent(e3)
 	require.NoError(t, err)
 	assert.Len(t, s.mods[e.PID], 2)
 }
@@ -238,7 +238,7 @@ func TestProcessCallstack(t *testing.T) {
 
 	r.On("Cleanup", mock.Anything)
 
-	s := NewSymbolizer(r, psnap, c, false)
+	s := NewSymbolizer(r, psnap, c)
 	require.NotNil(t, s)
 
 	proc := &pstypes.PS{
@@ -272,7 +272,7 @@ func TestProcessCallstack(t *testing.T) {
 		PS: proc,
 	}
 
-	_, err := s.ProcessEvent(e)
+	err := s.HandleEvent(e)
 	require.NoError(t, err)
 	assert.Equal(t, 1, s.procsSize())
 	assert.Equal(t, "0x7ffb5c1d0396 C:\\WINDOWS\\System32\\ntdll.dll!NtCreateProcessEx+0x3a2|0x7ffb5d8e61f4 C:\\WINDOWS\\System32\\ntdll.dll!NtCreateProcessEx+0x3a2|0x7ffb3138592e C:\\WINDOWS\\System32\\ntdll.dll!NtCreateProcess+0x3a2|0x7ffb313853b2 C:\\WINDOWS\\System32\\KERNELBASE.dll!CreateProcessW+0x66|0x2638e59e0a5 C:\\WINDOWS\\System32\\KERNEL32.DLL!CreateProcessW+0x54", e.Callstack.String())
@@ -290,7 +290,7 @@ func TestProcessCallstack(t *testing.T) {
 		),
 		PS: proc,
 	}
-	_, err = s.ProcessEvent(e1)
+	err = s.HandleEvent(e1)
 	require.NoError(t, err)
 
 	r.AssertNumberOfCalls(t, "Cleanup", 1)
@@ -303,7 +303,7 @@ func TestKernelCallstackSymbolizationFromDriverStore(t *testing.T) {
 	c.SymbolizeKernelAddresses = false
 	psnap := new(ps.SnapshotterMock)
 
-	s := NewSymbolizer(r, psnap, c, false)
+	s := NewSymbolizer(r, psnap, c)
 	require.NotNil(t, s)
 
 	// Inject real-ish kernel driver ranges directly into the symbolizer's driver store.
@@ -365,7 +365,7 @@ func TestKernelCallstackSymbolizationFromDriverStore(t *testing.T) {
 		PS: proc,
 	}
 
-	_, err := s.ProcessEvent(e)
+	err := s.HandleEvent(e)
 	require.NoError(t, err)
 
 	// each frame must carry the driver path derived from the driver store,
@@ -409,7 +409,7 @@ func TestSymbolizeEventParamAddress(t *testing.T) {
 
 	r.On("Cleanup", mock.Anything)
 
-	s := NewSymbolizer(r, psnap, c, false)
+	s := NewSymbolizer(r, psnap, c)
 	require.NotNil(t, s)
 
 	parsePeFile = func(name string, option ...pe.Option) (*pe.PE, error) {
@@ -462,7 +462,7 @@ func TestSymbolizeEventParamAddress(t *testing.T) {
 		PS: proc,
 	}
 
-	_, err := s.ProcessEvent(e)
+	err := s.HandleEvent(e)
 	require.NoError(t, err)
 
 	assert.Equal(t, "CreateProcessW", e.GetParamAsString(params.StartAddressSymbol))
@@ -487,7 +487,7 @@ func TestProcessCallstackProcsTTL(t *testing.T) {
 	r.On("GetSymbolNameAndOffset", mock.Anything, mock.Anything).Return("CreateProcessW", 0x54)
 	r.On("Cleanup", mock.Anything)
 
-	s := NewSymbolizer(r, psnap, c, false)
+	s := NewSymbolizer(r, psnap, c)
 	require.NotNil(t, s)
 	defer s.Close()
 
@@ -507,7 +507,7 @@ func TestProcessCallstackProcsTTL(t *testing.T) {
 				event.NewParam(params.Callstack, params.Slice, params.Addresses([]va.Address{0x7ffb5c1d0396, 0x7ffb5d8e61f4, 0x7ffb3138592e, 0x7ffb313853b2, 0x2638e59e0a5})),
 			),
 		}
-		_, _ = s.ProcessEvent(e)
+		_ = s.HandleEvent(e)
 		n--
 		time.Sleep(time.Millisecond * time.Duration(rand.Intn(15)*n))
 	}

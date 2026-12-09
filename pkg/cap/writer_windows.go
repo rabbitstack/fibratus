@@ -34,11 +34,16 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/cap/section"
 	capver "github.com/rabbitstack/fibratus/pkg/cap/version"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/filter"
 	"github.com/rabbitstack/fibratus/pkg/handle"
+	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/util/bytes"
 	zstd "github.com/valyala/gozstd"
 )
+
+// consumerChannelSize specifies the probe consumer queue size.
+const consumerChannelSize = 200
 
 type stats struct {
 	capFile        string
@@ -89,6 +94,7 @@ func (s *stats) printStats() {
 type writer struct {
 	zw      *zstd.Writer
 	f       *os.File
+	filter  filter.Filter
 	flusher *time.Ticker
 	psnap   ps.Snapshotter
 	hsnap   handle.Snapshotter
@@ -183,45 +189,48 @@ func (w *writer) writeSnapshots() error {
 	return w.zw.Flush()
 }
 
-func (w *writer) Write(evtsc <-chan *event.Event, errs <-chan error) chan error {
-	errsc := make(chan error, 100)
-	go func() {
-		for {
-			select {
-			case evt := <-evtsc:
-				b := evt.MarshalRaw()
-				l := len(b)
-				if l == 0 {
-					continue
-				}
-				// write event buffer
-				err := w.write(b)
-				if err != nil {
-					errsc <- err
-					continue
-				}
-				// update stats
-				w.stats.incEvts(evt)
-				w.stats.incBytes(uint64(l))
-				w.stats.incProcs(evt)
-			case err := <-errs:
-				errsc <- err
-				eventSourceErrors.Add(1)
-			case <-w.stop:
-				return
-			}
-		}
-	}()
-	return errsc
+func (w *writer) Write(evt *event.Event) error {
+	if w.filter != nil && !w.filter.Eval(evt) {
+		return nil
+	}
+	b := evt.MarshalRaw()
+	l := len(b)
+	if l == 0 {
+		return nil
+	}
+	// write event buffer
+	err := w.write(b)
+	if err != nil {
+		return err
+	}
+	// update stats
+	w.stats.incEvts(evt)
+	w.stats.incBytes(uint64(l))
+	w.stats.incProcs(evt)
+	return nil
+}
+
+func (writer) ID() probehandlers.ID { return probehandlers.Capture }
+
+func (writer) ChanSize() int { return consumerChannelSize }
+
+func (w *writer) HandleEvent(evt *event.Event) error {
+	return w.Write(evt)
+}
+
+func (writer) EventTypes() []event.Type { return event.AllTypes() }
+
+func (w *writer) SetFilter(f filter.Filter) {
+	w.filter = f
 }
 
 func (w *writer) write(b []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	l := len(b)
-	if l > maxKevtSize {
+	if l > maxEvtSize {
 		overflowEvents.Add(1)
-		return fmt.Errorf("event size overflow by %d bytes", l-maxKevtSize)
+		return fmt.Errorf("event size overflow by %d bytes", l-maxEvtSize)
 	}
 	if err := w.ws(section.Event, capver.EvtSecV3, 0, uint32(l)); err != nil {
 		evtWriteErrors.Add(1)

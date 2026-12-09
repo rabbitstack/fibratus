@@ -1,0 +1,132 @@
+/*
+ * Copyright 2019-2026 by Nedim Sabic Sabic
+ * https://www.fibratus.io
+ * All Rights Reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package probe
+
+import (
+	"encoding/json"
+	"expvar"
+	"sync"
+	"sync/atomic"
+)
+
+// publishStats guards the one-time publication of the probe statistics.
+var publishStats sync.Once
+
+// Stats stores numerous probe runtime statistics.
+type Stats struct {
+	MmapRundowns atomic.Uint32
+	FileRundowns atomic.Uint32
+	KCBRundowns  atomic.Uint32
+
+	FileObjectsUnresolved atomic.Uint64
+
+	KCBUnresolved           atomic.Uint64
+	RegistryDataCompletions atomic.Uint64
+	RegistryDataReads       atomic.Uint64
+
+	EventsProcessed atomic.Uint64
+	EventsExcluded  atomic.Uint64
+
+	Approver  ApproverStats
+	Callstack CallstackStats
+}
+
+// MarshalJSON encodes a snapshot of the counters.
+func (s *Stats) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		MmapRundowns uint32 `json:"mmap.rundowns"`
+		FileRundowns uint32 `json:"file.rundowns"`
+		KCBRundowns  uint32 `json:"kcb.rundowns"`
+
+		FileObjectsUnresolved   uint64 `json:"file.objects.unresolved"`
+		KCBUnresolved           uint64 `json:"kcb.unresolved"`
+		RegistryDataCompletions uint64 `json:"registry.data.completions"`
+		RegistryDataReads       uint64 `json:"registry.data.reads"`
+
+		EventsProcessed uint64 `json:"events.processed"`
+		EventsExcluded  uint64 `json:"events.excluded"`
+
+		Approver struct {
+			FileApprovals      uint64 `json:"file.approvals"`
+			FileRejections     uint64 `json:"file.rejections"`
+			RegistryApprovals  uint64 `json:"registry.approvals"`
+			RegistryRejections uint64 `json:"registry.rejections"`
+			ProcessApprovals   uint64 `json:"process.approvals"`
+			ProcessRejections  uint64 `json:"process.rejections"`
+		} `json:"approver"`
+
+		Callstack struct {
+			Flushes                     uint64            `json:"flushes"`
+			FlushesProcs                map[string]uint64 `json:"flushes.procs"`
+			FlushesEvents               map[string]uint64 `json:"flushes.events"`
+			UnorderedMatches            uint64            `json:"unordered.matches"`
+			UnorderedEnqueued           uint64            `json:"unordered.enqueued"`
+			SurrogateProcessCompletions uint64            `json:"surrogate.completions"`
+		} `json:"callstack"`
+	}{
+		MmapRundowns:            s.MmapRundowns.Load(),
+		FileRundowns:            s.FileRundowns.Load(),
+		KCBRundowns:             s.KCBRundowns.Load(),
+		KCBUnresolved:           s.KCBUnresolved.Load(),
+		FileObjectsUnresolved:   s.FileObjectsUnresolved.Load(),
+		RegistryDataCompletions: s.RegistryDataCompletions.Load(),
+		RegistryDataReads:       s.RegistryDataReads.Load(),
+
+		EventsProcessed: s.EventsProcessed.Load(),
+		EventsExcluded:  s.EventsExcluded.Load(),
+
+		Approver: struct {
+			FileApprovals      uint64 `json:"file.approvals"`
+			FileRejections     uint64 `json:"file.rejections"`
+			RegistryApprovals  uint64 `json:"registry.approvals"`
+			RegistryRejections uint64 `json:"registry.rejections"`
+			ProcessApprovals   uint64 `json:"process.approvals"`
+			ProcessRejections  uint64 `json:"process.rejections"`
+		}{
+			FileApprovals:      s.Approver.FileApprovals.Load(),
+			FileRejections:     s.Approver.FileRejections.Load(),
+			RegistryApprovals:  s.Approver.RegistryApprovals.Load(),
+			RegistryRejections: s.Approver.RegistryRejections.Load(),
+			ProcessApprovals:   s.Approver.ProcessApprovals.Load(),
+			ProcessRejections:  s.Approver.ProcessRejections.Load(),
+		},
+		Callstack: struct {
+			Flushes                     uint64            `json:"flushes"`
+			FlushesProcs                map[string]uint64 `json:"flushes.procs"`
+			FlushesEvents               map[string]uint64 `json:"flushes.events"`
+			UnorderedMatches            uint64            `json:"unordered.matches"`
+			UnorderedEnqueued           uint64            `json:"unordered.enqueued"`
+			SurrogateProcessCompletions uint64            `json:"surrogate.completions"`
+		}{
+			Flushes:                     s.Callstack.Flushes.Load(),
+			FlushesProcs:                s.Callstack.Procs(),
+			FlushesEvents:               s.Callstack.Events(),
+			UnorderedMatches:            s.Callstack.UnorderedMatches.Load(),
+			UnorderedEnqueued:           s.Callstack.UnorderedEnqueued.Load(),
+			SurrogateProcessCompletions: s.Callstack.SurrogateProcessCompletions.Load(),
+		},
+	})
+}
+
+// ExpvarPublish exposes the statistics under the probe variable.
+func (s *Stats) ExpvarPublish() {
+	publishStats.Do(func() {
+		expvar.Publish("probe", expvar.Func(func() any { return s }))
+	})
+}
