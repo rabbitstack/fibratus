@@ -144,7 +144,7 @@ jobs:
       - name: Setup test fixtures
         run: |
           choco install -y go-task
-          task --taskfile internal/etw/_fixtures/Taskfile.yml all
+          task --taskfile pkg/probe/_fixtures/Taskfile.yml all
       - name: Test
         shell: bash
         run: |
