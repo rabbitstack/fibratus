@@ -16,11 +16,13 @@
  * limitations under the License.
  */
 
-// Package ebpf hosts the Linux eBPF instrumentation backend. The event
-// source loads CO-RE programs, captures process, file, network, memory,
-// and process-control syscalls, and reconciles live events against an
-// iter/task baseline. Optional in-kernel approvers drop events that cannot
-// match compiled rules or the CLI filter, using only positive equality,
-// list, and prefix predicates. The spike subdirectory remains as a
-// feasibility prototype.
+// Package ebpf is the thin layer over the Linux eBPF instrumentation, the
+// counterpart of internal/etw on Windows. It loads the CO-RE programs, attaches
+// them, programs the in-kernel approvers and hands raw records from the ring
+// buffer to a callback. Decoding records into events, process state and event
+// routing are the business of pkg/event and pkg/probe.
+//
+// Optional in-kernel approvers drop records that cannot match compiled rules or
+// the CLI filter, using only positive equality, list, and prefix predicates.
+// The spike subdirectory remains as a feasibility prototype.
 package ebpf

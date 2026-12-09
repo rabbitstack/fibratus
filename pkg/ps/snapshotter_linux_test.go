@@ -33,7 +33,7 @@ func TestSnapshotterFindPut(t *testing.T) {
 	ps := &pstypes.PS{PID: 100, Name: "bash", StartBootTime: 1234}
 	s.Put(ps)
 
-	ok, got := s.Find(100)
+	got, ok := s.Find(100)
 	require.True(t, ok)
 	assert.Equal(t, "bash", got.Name)
 	assert.Equal(t, uint32(1), s.Size())
@@ -42,7 +42,7 @@ func TestSnapshotterFindPut(t *testing.T) {
 	assert.Equal(t, uint32(2), s.Size())
 
 	require.NoError(t, s.RemoveProcess(100))
-	ok, _ = s.Find(100)
+	_, ok = s.Find(100)
 	assert.False(t, ok)
 }
 
@@ -51,7 +51,7 @@ func TestSnapshotterAddRemoveThread(t *testing.T) {
 	s.Put(&pstypes.PS{PID: 100, Name: "bash", Threads: make(map[uint32]pstypes.Thread)})
 
 	require.NoError(t, s.AddThread(pstypes.Thread{Pid: 100, Tid: 101}))
-	_, ps := s.Find(100)
+	ps, _ := s.Find(100)
 	assert.Contains(t, ps.Threads, uint32(101))
 
 	// threads of unknown processes are ignored
@@ -67,7 +67,7 @@ func TestSnapshotterAddRemoveMmap(t *testing.T) {
 	s.Put(&pstypes.PS{PID: 100, Name: "bash"})
 
 	require.NoError(t, s.AddMmap(100, pstypes.Mmap{BaseAddress: 0x7000, Size: 4096}))
-	_, ps := s.Find(100)
+	ps, _ := s.Find(100)
 	assert.Len(t, ps.Mmaps, 1)
 
 	require.NoError(t, s.AddMmap(999, pstypes.Mmap{BaseAddress: 0x8000}))

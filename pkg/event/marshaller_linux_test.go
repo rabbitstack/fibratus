@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,4 +36,26 @@ func TestMarshalJSON(t *testing.T) {
 	assert.Equal(t, float64(42), decoded["pid"])
 	assert.Equal(t, float64(43), decoded["tid"])
 	assert.Equal(t, "execve", decoded["name"])
+}
+
+func TestMarshalJSONParamsAndState(t *testing.T) {
+	evt := parseExecve(t)
+	evt.AddMeta(RuleNameKey, "rule")
+	evt.PS = &pstypes.PS{PID: 4242, Name: "bash", Exe: "/bin/bash", Cmdline: "bash -l"}
+
+	var decoded struct {
+		Params map[string]any    `json:"params"`
+		Meta   map[string]string `json:"meta"`
+		PS     map[string]any    `json:"ps"`
+		TS     string            `json:"timestamp"`
+	}
+	require.NoError(t, json.Unmarshal(evt.MarshalJSON(), &decoded))
+	assert.Equal(t, "/bin/bash", decoded.Params["exe"])
+	assert.Equal(t, float64(4242), decoded.Params["pid"])
+	assert.Equal(t, "rule", decoded.Meta[RuleNameKey.String()])
+	assert.Equal(t, "bash -l", decoded.PS["cmdline"])
+	assert.NotEmpty(t, decoded.TS)
+
+	var nilEvent *Event
+	assert.Empty(t, nilEvent.MarshalJSON())
 }

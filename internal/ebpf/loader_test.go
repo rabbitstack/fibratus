@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && !integration
 
 /*
  * Copyright 2026 by Mostafa Moradian
@@ -26,30 +26,36 @@ import (
 	"os"
 	"testing"
 
-	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/stretchr/testify/assert"
 	"golang.org/x/sys/unix"
 )
 
-func TestEnabledTypes(t *testing.T) {
-	all := enabledTypes(nil)
-	assert.True(t, all[event.Execve])
-	assert.True(t, all[event.Openat])
-	assert.True(t, all[event.Connect])
-	assert.True(t, all[event.Mmap])
+// Attaching only what is needed keeps the overhead of unused telemetry away
+// from the monitored workload.
+func TestTracepointsFollowEnabledTypes(t *testing.T) {
+	l := &loader{}
+	names := func(tps []tracepoint) []string {
+		var out []string
+		for _, tp := range tps {
+			out = append(out, tp.name)
+		}
+		return out
+	}
 
-	off := enabledTypes(&config.EventSourceConfig{})
-	assert.True(t, off[event.Execve])
-	assert.True(t, off[event.Kill])
-	assert.False(t, off[event.Openat])
-	assert.False(t, off[event.Connect])
-	assert.False(t, off[event.Mmap])
+	lifecycle := map[event.Type]bool{event.Execve: true, event.Clone: true, event.Exit: true}
+	syscalls := names(l.syscallTracepoints(lifecycle))
+	assert.Contains(t, syscalls, "sys_enter_execve")
+	assert.Contains(t, syscalls, "sys_exit_clone3")
+	assert.NotContains(t, syscalls, "sys_enter_openat")
+	assert.NotContains(t, syscalls, "sys_enter_connect")
+	assert.NotContains(t, syscalls, "sys_enter_mmap")
+	assert.Equal(t, []string{"sched_process_fork", "sched_process_exit"}, names(l.tracingPrograms(lifecycle)))
 
-	on := enabledTypes(&config.EventSourceConfig{EnableFileIOEvents: true, EnableNetEvents: true, EnableMemEvents: true})
-	assert.True(t, on[event.Openat])
-	assert.True(t, on[event.Accept])
-	assert.True(t, on[event.ProcessVMRead])
+	assert.Contains(t, names(l.syscallTracepoints(map[event.Type]bool{event.Unlink: true})), "sys_enter_openat")
+	assert.Contains(t, names(l.syscallTracepoints(map[event.Type]bool{event.Accept: true})), "sys_enter_connect")
+	assert.Contains(t, names(l.syscallTracepoints(map[event.Type]bool{event.ProcessVMRead: true})), "sys_enter_mmap")
+	assert.Contains(t, names(l.tracingPrograms(map[event.Type]bool{event.Prctl: true})), "sys_exit")
 }
 
 func TestIsAttachUnavailable(t *testing.T) {

@@ -1,4 +1,4 @@
-//go:build linux && ebpf_integration
+//go:build linux && integration
 
 /*
  * Copyright 2026 by Mostafa Moradian
@@ -29,9 +29,7 @@ import (
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
-	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/filter"
-	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/stretchr/testify/require"
 )
 
@@ -77,39 +75,34 @@ type openWatch struct {
 
 const deniedPath = "/etc/hostname"
 
-// watchOpens repeatedly opens allowed and a denied path while draining events,
+// watchOpens repeatedly opens allowed and a denied path while reading records,
 // returning what reached userspace. Correlating sys_enter_openat with its exit
 // goes through a bounded LRU map, so on a loaded machine any single open can
 // lose its scratch entry and arrive with no path at all. Retrying keeps the
 // assertions about the approver rather than about that.
 func watchOpens(t *testing.T, plan *filter.ApproverPlan, allowed string) openWatch {
 	t.Helper()
-	cfg := testConfig()
-	es := NewEventSource(ps.NewSnapshotter(), cfg, nil, plan).(*EventSource)
-	require.NoError(t, es.Open(cfg))
-	defer func() { _ = es.Close() }()
+	capture := startCapture(t, plan, event.Execve, event.Exit, event.Clone, event.Openat)
 
-	w := openWatch{seen: make([]string, 0, 16), rejectsBefore: es.loader.approverRejects()}
+	w := openWatch{seen: make([]string, 0, 16), rejectsBefore: capture.stats(t).ApproverRejects}
 
 	attempts := time.NewTicker(200 * time.Millisecond)
 	defer attempts.Stop()
-	touch := func() { openFromChild(t, allowed) }
-	touch()
+	openFromChild(t, allowed)
 
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) && !w.sawAllowed {
+	deadline := time.After(20 * time.Second)
+	for !w.sawAllowed {
 		select {
-		case evt := <-es.Events():
-			if evt.Type != event.Openat {
+		case rec := <-capture.records:
+			if rec.Type != uint32(event.Openat) {
 				continue
 			}
-			path := evt.GetParamAsString(params.FilePath)
-			if evt.PID == uint64(os.Getpid()) {
+			path := rec.Filename()
+			if rec.ProcessID() == uint32(os.Getpid()) {
 				w.selfOpens++
 			}
 			if len(w.seen) < cap(w.seen) {
-				w.seen = append(w.seen, fmt.Sprintf("pid=%d sys=%d %s",
-					evt.PID, evt.GetParamAsUint32(params.SyscallID), path))
+				w.seen = append(w.seen, fmt.Sprintf("pid=%d sys=%d %s", rec.ProcessID(), rec.SyscallID, path))
 			}
 			switch path {
 			case allowed:
@@ -117,13 +110,16 @@ func watchOpens(t *testing.T, plan *filter.ApproverPlan, allowed string) openWat
 			case deniedPath:
 				w.sawDenied = true
 			}
-		case err := <-es.Errors():
+		case err := <-capture.errs:
 			t.Fatalf("event source error: %v", err)
 		case <-attempts.C:
-			touch()
+			openFromChild(t, allowed)
+		case <-deadline:
+			w.rejectsAfter = capture.stats(t).ApproverRejects
+			return w
 		}
 	}
-	w.rejectsAfter = es.loader.approverRejects()
+	w.rejectsAfter = capture.stats(t).ApproverRejects
 	return w
 }
 

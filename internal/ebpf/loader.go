@@ -25,174 +25,98 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
-	"sync"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/rlimit"
 	"github.com/rabbitstack/fibratus/internal/ebpf/bpf"
-	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 )
 
+// loader owns the kernel objects: collections, maps and links. It is not safe
+// for concurrent use.
 type loader struct {
-	exec     *bpf.ExecveObjects
-	exit     *bpf.ExitObjects
-	clone    *bpf.CloneObjects
-	iter     *bpf.ProciterObjects
-	file     *bpf.FileObjects
-	net      *bpf.NetObjects
-	mem      *bpf.MemObjects
-	ctl      *bpf.CtlObjects
-	links    []link.Link
-	iterLink *link.Iter
-	once     sync.Once
+	exec  bpf.ExecveObjects
+	exit  bpf.ExitObjects
+	clone bpf.CloneObjects
+	iter  bpf.ProciterObjects
+	file  bpf.FileObjects
+	net   bpf.NetObjects
+	mem   bpf.MemObjects
+	ctl   bpf.CtlObjects
+
+	links   []link.Link
+	objects []io.Closer
 }
 
+// loadCollections loads every program into the kernel. The execve collection
+// owns the maps, which the remaining collections share.
 func loadCollections() (*loader, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("removing memlock: %w", err)
 	}
 
-	execSpec, err := bpf.LoadExecve()
-	if err != nil {
-		return nil, fmt.Errorf("loading execve collection spec: %w", err)
+	l := &loader{}
+	var opts ebpf.CollectionOptions
+
+	collections := []struct {
+		name string
+		spec func() (*ebpf.CollectionSpec, error)
+		objs io.Closer
+	}{
+		{"execve", bpf.LoadExecve, &l.exec},
+		{"exit", bpf.LoadExit, &l.exit},
+		{"clone", bpf.LoadClone, &l.clone},
+		{"prociter", bpf.LoadProciter, &l.iter},
+		{"file", bpf.LoadFile, &l.file},
+		{"net", bpf.LoadNet, &l.net},
+		{"mem", bpf.LoadMem, &l.mem},
+		{"ctl", bpf.LoadCtl, &l.ctl},
 	}
-	exitSpec, err := bpf.LoadExit()
-	if err != nil {
-		return nil, fmt.Errorf("loading exit collection spec: %w", err)
-	}
-	cloneSpec, err := bpf.LoadClone()
-	if err != nil {
-		return nil, fmt.Errorf("loading clone collection spec: %w", err)
-	}
-	iterSpec, err := bpf.LoadProciter()
-	if err != nil {
-		return nil, fmt.Errorf("loading prociter collection spec: %w", err)
-	}
-	fileSpec, err := bpf.LoadFile()
-	if err != nil {
-		return nil, fmt.Errorf("loading file collection spec: %w", err)
-	}
-	netSpec, err := bpf.LoadNet()
-	if err != nil {
-		return nil, fmt.Errorf("loading net collection spec: %w", err)
-	}
-	memSpec, err := bpf.LoadMem()
-	if err != nil {
-		return nil, fmt.Errorf("loading mem collection spec: %w", err)
-	}
-	ctlSpec, err := bpf.LoadCtl()
-	if err != nil {
-		return nil, fmt.Errorf("loading ctl collection spec: %w", err)
+	for i, c := range collections {
+		spec, err := c.spec()
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("loading %s collection spec: %w", c.name, err), l.Close())
+		}
+		if err := spec.LoadAndAssign(c.objs, &opts); err != nil {
+			return nil, errors.Join(fmt.Errorf("loading %s objects: %w", c.name, err), l.Close())
+		}
+		// replaced maps are duplicated per collection, so every collection
+		// is closed in full
+		l.objects = append(l.objects, c.objs)
+		if i == 0 {
+			opts.MapReplacements = sharedMaps(&l.exec)
+		}
 	}
 
-	var execObjs bpf.ExecveObjects
-	if err := execSpec.LoadAndAssign(&execObjs, nil); err != nil {
-		return nil, fmt.Errorf("loading execve objects: %w", err)
-	}
-
-	replacements := sharedMaps(&execObjs)
-	opts := &ebpf.CollectionOptions{MapReplacements: replacements}
-
-	var exitObjs bpf.ExitObjects
-	if err := exitSpec.LoadAndAssign(&exitObjs, opts); err != nil {
-		_ = execObjs.Close()
-		return nil, fmt.Errorf("loading exit objects: %w", err)
-	}
-
-	var cloneObjs bpf.CloneObjects
-	if err := cloneSpec.LoadAndAssign(&cloneObjs, opts); err != nil {
-		_ = exitObjs.Close()
-		_ = execObjs.Close()
-		return nil, fmt.Errorf("loading clone objects: %w", err)
-	}
-
-	var iterObjs bpf.ProciterObjects
-	if err := iterSpec.LoadAndAssign(&iterObjs, opts); err != nil {
-		_ = cloneObjs.Close()
-		_ = exitObjs.Close()
-		_ = execObjs.Close()
-		return nil, fmt.Errorf("loading prociter objects: %w", err)
-	}
-
-	var fileObjs bpf.FileObjects
-	if err := fileSpec.LoadAndAssign(&fileObjs, opts); err != nil {
-		_ = iterObjs.Close()
-		_ = cloneObjs.Close()
-		_ = exitObjs.Close()
-		_ = execObjs.Close()
-		return nil, fmt.Errorf("loading file objects: %w", err)
-	}
-
-	var netObjs bpf.NetObjects
-	if err := netSpec.LoadAndAssign(&netObjs, opts); err != nil {
-		_ = fileObjs.Close()
-		_ = iterObjs.Close()
-		_ = cloneObjs.Close()
-		_ = exitObjs.Close()
-		_ = execObjs.Close()
-		return nil, fmt.Errorf("loading net objects: %w", err)
-	}
-
-	var memObjs bpf.MemObjects
-	if err := memSpec.LoadAndAssign(&memObjs, opts); err != nil {
-		_ = netObjs.Close()
-		_ = fileObjs.Close()
-		_ = iterObjs.Close()
-		_ = cloneObjs.Close()
-		_ = exitObjs.Close()
-		_ = execObjs.Close()
-		return nil, fmt.Errorf("loading mem objects: %w", err)
-	}
-
-	var ctlObjs bpf.CtlObjects
-	if err := ctlSpec.LoadAndAssign(&ctlObjs, opts); err != nil {
-		_ = memObjs.Close()
-		_ = netObjs.Close()
-		_ = fileObjs.Close()
-		_ = iterObjs.Close()
-		_ = cloneObjs.Close()
-		_ = exitObjs.Close()
-		_ = execObjs.Close()
-		return nil, fmt.Errorf("loading ctl objects: %w", err)
-	}
-
-	return &loader{
-		exec:  &execObjs,
-		exit:  &exitObjs,
-		clone: &cloneObjs,
-		iter:  &iterObjs,
-		file:  &fileObjs,
-		net:   &netObjs,
-		mem:   &memObjs,
-		ctl:   &ctlObjs,
-	}, nil
+	return l, nil
 }
 
 func (l *loader) eventsMap() *ebpf.Map { return l.exec.Events }
 
-func (l *loader) dropCount() uint64 {
+func (l *loader) dropCount() (uint64, error) {
 	var key uint32
-	var drop uint64
-	if l.exec == nil || l.exec.DropCount == nil {
-		return 0
+	var drops uint64
+	if l.exec.DropCount == nil {
+		return 0, errors.New("missing drop counter map")
 	}
-	_ = l.exec.DropCount.Lookup(&key, &drop)
-	return drop
+	err := l.exec.DropCount.Lookup(&key, &drops)
+	return drops, err
 }
 
-func (l *loader) setEnabledTypes(cfg *config.EventSourceConfig) error {
-	if l.exec == nil || l.exec.Enabled == nil {
-		return fmt.Errorf("missing enabled map")
+// setEnabledTypes tells the programs which event types to emit.
+func (l *loader) setEnabledTypes(types map[event.Type]bool) error {
+	if l.exec.Enabled == nil {
+		return errors.New("missing enabled map")
 	}
-	for typ, on := range enabledTypes(cfg) {
+	for typ := event.Unknown + 1; typ < event.MaxEvent; typ++ {
 		key := uint32(typ)
 		var val uint8
-		if on {
+		if types[typ] {
 			val = 1
 		}
 		if err := l.exec.Enabled.Put(&key, &val); err != nil {
@@ -202,42 +126,21 @@ func (l *loader) setEnabledTypes(cfg *config.EventSourceConfig) error {
 	return nil
 }
 
-func enabledTypes(cfg *config.EventSourceConfig) map[event.Type]bool {
-	file := cfg == nil || cfg.EnableFileIOEvents
-	netev := cfg == nil || cfg.EnableNetEvents
-	mem := cfg == nil || cfg.EnableMemEvents
-	return map[event.Type]bool{
-		event.Execve:         true,
-		event.Exit:           true,
-		event.Clone:          true,
-		event.Kill:           true,
-		event.Ptrace:         true,
-		event.Prctl:          true,
-		event.Openat:         file,
-		event.Unlink:         file,
-		event.Rename:         file,
-		event.Connect:        netev,
-		event.Accept:         netev,
-		event.Mmap:           mem,
-		event.ProcessVMRead:  mem,
-		event.ProcessVMWrite: mem,
-	}
-}
-
 // syscallsGroup is the tracefs group hosting raw syscall tracepoints.
 const syscallsGroup = "syscalls"
 
-// attachPrograms attaches the live-capture programs: raw syscall tracepoints
-// plus the scheduler tp_btf hooks. These feed the ring buffer continuously,
-// in contrast to the one-shot iter/task snapshot program started by
-// runTaskIterator. The caller starts the ring buffer reader first so no
-// events are lost between attachment and consumption.
-func (l *loader) attachPrograms(cfg *config.EventSourceConfig) error {
-	type tp struct {
-		name     string
-		prog     *ebpf.Program
-		optional bool
-	}
+// tracepoint describes a syscall tracepoint attachment.
+type tracepoint struct {
+	name     string
+	prog     *ebpf.Program
+	optional bool
+}
+
+// syscallTracepoints returns the syscall tracepoints required by the enabled
+// event types. Process lifecycle tracepoints are always required, as the
+// process state depends on them.
+func (l *loader) syscallTracepoints(types map[event.Type]bool) []tracepoint {
+	type tp = tracepoint
 	tracepoints := []tp{
 		{"sys_enter_execve", l.exec.HandleSysEnterExecve, false},
 		{"sys_exit_execve", l.exec.HandleSysExitExecve, false},
@@ -254,7 +157,7 @@ func (l *loader) attachPrograms(cfg *config.EventSourceConfig) error {
 		{"sys_enter_vfork", l.clone.HandleSysEnterVfork, true},
 		{"sys_exit_vfork", l.clone.HandleSysExitVfork, true},
 	}
-	if cfg == nil || cfg.EnableFileIOEvents {
+	if types[event.Openat] || types[event.Unlink] || types[event.Rename] {
 		// Legacy variants (open, unlink, rename) follow the fork/vfork
 		// precedent: some kernels refuse perf links on them.
 		tracepoints = append(tracepoints,
@@ -276,7 +179,7 @@ func (l *loader) attachPrograms(cfg *config.EventSourceConfig) error {
 			tp{"sys_exit_renameat2", l.file.HandleSysExitRenameat2, false},
 		)
 	}
-	if cfg == nil || cfg.EnableNetEvents {
+	if types[event.Connect] || types[event.Accept] {
 		tracepoints = append(tracepoints,
 			tp{"sys_enter_connect", l.net.HandleSysEnterConnect, false},
 			tp{"sys_exit_connect", l.net.HandleSysExitConnect, false},
@@ -286,7 +189,7 @@ func (l *loader) attachPrograms(cfg *config.EventSourceConfig) error {
 			tp{"sys_exit_accept4", l.net.HandleSysExitAccept4, false},
 		)
 	}
-	if cfg == nil || cfg.EnableMemEvents {
+	if types[event.Mmap] || types[event.ProcessVMRead] || types[event.ProcessVMWrite] {
 		tracepoints = append(tracepoints,
 			tp{"sys_enter_mmap", l.mem.HandleSysEnterMmap, false},
 			tp{"sys_exit_mmap", l.mem.HandleSysExitMmap, false},
@@ -296,7 +199,32 @@ func (l *loader) attachPrograms(cfg *config.EventSourceConfig) error {
 			tp{"sys_exit_process_vm_writev", l.mem.HandleSysExitProcessVmWritev, false},
 		)
 	}
-	for _, t := range tracepoints {
+	return tracepoints
+}
+
+// tracingPrograms returns the BTF tracing programs required by the enabled
+// event types.
+func (l *loader) tracingPrograms(types map[event.Type]bool) []tracepoint {
+	// Successful clones and exits are captured from scheduler tracepoints.
+	// Clone syscall exit tracepoints fire in the parent, and exit/exit_group
+	// never return, so their exit tracepoints never fire.
+	programs := []tracepoint{
+		{name: "sched_process_fork", prog: l.clone.HandleSchedProcessFork},
+		{name: "sched_process_exit", prog: l.exit.HandleSchedProcessExit},
+	}
+	// kill/ptrace/prctl read arguments from pt_regs at tp_btf/sys_exit, which
+	// fires on every system call, so it is only attached on demand
+	if types[event.Kill] || types[event.Ptrace] || types[event.Prctl] {
+		programs = append(programs, tracepoint{name: "sys_exit", prog: l.ctl.HandleSysExit})
+	}
+	return programs
+}
+
+// attachPrograms attaches the live-capture programs. They feed the ring buffer
+// continuously, in contrast to the one-shot iter/task program run by
+// runTaskIterator.
+func (l *loader) attachPrograms(types map[event.Type]bool) error {
+	for _, t := range l.syscallTracepoints(types) {
 		if t.prog == nil {
 			return fmt.Errorf("missing program for %s/%s", syscallsGroup, t.name)
 		}
@@ -311,19 +239,7 @@ func (l *loader) attachPrograms(cfg *config.EventSourceConfig) error {
 		l.links = append(l.links, lnk)
 	}
 
-	// Successful clones and process exits are captured from scheduler
-	// tracepoints. Clone syscall exit tracepoints fire in the parent, and
-	// exit/exit_group never return, so their exit tracepoints never fire.
-	// kill/ptrace/prctl read arguments from pt_regs at tp_btf/sys_exit.
-	tracing := []struct {
-		name string
-		prog *ebpf.Program
-	}{
-		{"sched_process_fork", l.clone.HandleSchedProcessFork},
-		{"sched_process_exit", l.exit.HandleSchedProcessExit},
-		{"sys_exit", l.ctl.HandleSysExit},
-	}
-	for _, t := range tracing {
+	for _, t := range l.tracingPrograms(types) {
 		if t.prog == nil {
 			return fmt.Errorf("missing %s program", t.name)
 		}
@@ -336,6 +252,8 @@ func (l *loader) attachPrograms(cfg *config.EventSourceConfig) error {
 	return nil
 }
 
+// isAttachUnavailable reports whether the error means the kernel doesn't offer
+// the tracepoint, as opposed to rejecting the program.
 func isAttachUnavailable(err error) bool {
 	if err == nil {
 		return false
@@ -347,81 +265,47 @@ func isAttachUnavailable(err error) bool {
 	return strings.Contains(msg, "permission denied") || strings.Contains(msg, "no such file")
 }
 
+// runTaskIterator runs the iter/task program to completion.
 func (l *loader) runTaskIterator() error {
-	if l.iter == nil || l.iter.DumpTask == nil {
-		return fmt.Errorf("missing iter/task program")
+	if l.iter.DumpTask == nil {
+		return errors.New("missing iter/task program")
 	}
-	it, err := link.AttachIter(link.IterOptions{Program: l.iter.DumpTask})
+	lnk, err := link.AttachIter(link.IterOptions{Program: l.iter.DumpTask})
 	if err != nil {
 		return fmt.Errorf("attaching iter/task: %w", err)
 	}
-	l.iterLink = it
-	file, err := it.Open()
+	defer lnk.Close()
+	r, err := lnk.Open()
 	if err != nil {
 		return fmt.Errorf("opening task iterator: %w", err)
 	}
-	_, _ = io.Copy(io.Discard, file)
-	return file.Close()
+	// the program runs as the iterator is read
+	_, err = io.Copy(io.Discard, r)
+	if err != nil {
+		err = fmt.Errorf("running task iterator: %w", err)
+	}
+	return errors.Join(err, r.Close())
 }
 
+// detach detaches the programs so no more records are produced.
+func (l *loader) detach() error {
+	var errs []error
+	for _, lnk := range l.links {
+		errs = append(errs, lnk.Close())
+	}
+	l.links = nil
+	return errors.Join(errs...)
+}
+
+// Close detaches the programs and releases the collections. It is safe to call
+// more than once.
 func (l *loader) Close() error {
-	var err error
-	l.once.Do(func() {
-		for _, lnk := range l.links {
-			if lnk != nil {
-				if e := lnk.Close(); e != nil {
-					err = e
-				}
-			}
-		}
-		if l.iterLink != nil {
-			if e := l.iterLink.Close(); e != nil {
-				err = e
-			}
-		}
-		// Replacement collections share maps owned by execve. Close only their
-		// programs so the canonical maps are released once.
-		if l.ctl != nil {
-			if e := l.ctl.CtlPrograms.Close(); e != nil {
-				err = e
-			}
-		}
-		if l.mem != nil {
-			if e := l.mem.MemPrograms.Close(); e != nil {
-				err = e
-			}
-		}
-		if l.net != nil {
-			if e := l.net.NetPrograms.Close(); e != nil {
-				err = e
-			}
-		}
-		if l.file != nil {
-			if e := l.file.FilePrograms.Close(); e != nil {
-				err = e
-			}
-		}
-		if l.iter != nil {
-			if e := l.iter.ProciterPrograms.Close(); e != nil {
-				err = e
-			}
-		}
-		if l.exit != nil {
-			if e := l.exit.ExitPrograms.Close(); e != nil {
-				err = e
-			}
-		}
-		if l.clone != nil {
-			if e := l.clone.ClonePrograms.Close(); e != nil {
-				err = e
-			}
-		}
-		if l.exec != nil {
-			if e := l.exec.Close(); e != nil {
-				err = e
-			}
-		}
-		log.Debug("eBPF loader closed")
-	})
-	return err
+	errs := []error{l.detach()}
+	// the owner of the shared maps goes last
+	for _, objs := range slices.Backward(l.objects) {
+		errs = append(errs, objs.Close())
+	}
+	l.objects = nil
+	log.Debug("eBPF loader closed")
+	return errors.Join(errs...)
 }

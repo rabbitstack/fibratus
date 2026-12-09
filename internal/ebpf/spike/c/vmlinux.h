@@ -131,7 +131,18 @@ struct cgroup_namespace {
 	unsigned int ns_inum;
 } __attribute__((preserve_access_index));
 
+typedef struct {
+	int counter;
+} atomic_t;
+
+struct signal_struct {
+	atomic_t live;
+	int group_exit_code;
+	unsigned int flags;
+} __attribute__((preserve_access_index));
+
 struct task_struct {
+	struct signal_struct *signal;
 	int pid;
 	int tgid;
 	int exit_code;

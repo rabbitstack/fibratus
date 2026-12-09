@@ -35,7 +35,7 @@ var SyscallCommonDescriptor = []ParamInfo{
 	{Name: UID, Type: Uint32},
 	{Name: GID, Type: Uint32},
 	{Name: SyscallID, Type: Uint32},
-	{Name: Retval, Type: Uint64},
+	{Name: Retval, Type: Int64},
 	{Name: StartBootTime, Type: Uint64},
 }
 
@@ -53,7 +53,7 @@ var ExecveDescriptor = slices.Concat(
 var ExitDescriptor = slices.Concat(
 	SyscallCommonDescriptor,
 	[]ParamInfo{
-		{Name: ExitStatus, Type: Uint64},
+		{Name: ExitStatus, Type: Int64},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},

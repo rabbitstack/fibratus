@@ -32,6 +32,11 @@ int dump_task(struct bpf_iter__task *ctx)
 	tgid = task->tgid;
 	if (pid != tgid)
 		return 0;
+	/* A dead thread group that awaits reaping already reported its exit, or
+	 * never will. A snapshot of it would linger in the process state.
+	 */
+	if (task->signal && task->signal->live.counter == 0)
+		return 0;
 
 	e = reserve_event();
 	if (!e)

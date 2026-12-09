@@ -108,9 +108,11 @@ TEST_PKGS := \
 	./pkg/config \
 	./pkg/event \
 	./pkg/filter \
+	./pkg/probe \
 	./pkg/ps \
 	./pkg/rules \
 	./pkg/rules/action \
+	./pkg/sys/ebpf \
 	./pkg/util/signals
 
 .PHONY: test
@@ -124,7 +126,7 @@ test-race:
 # Needs a 5.9+ kernel with runtime BTF, and root to load and attach.
 .PHONY: test-integration
 test-integration:
-	$(GO) test -tags ebpf_integration -count=1 ./internal/ebpf
+	$(GO) test -tags integration -count=1 ./internal/ebpf ./pkg/probe
 
 # Narrower than TEST_PKGS on purpose. Packages outside this set carry helpers
 # that only Windows reaches, so `unused` reports them on every Linux run and
@@ -133,6 +135,7 @@ LINT_PKGS := \
 	./internal/ebpf/... \
 	./internal/bootstrap/... \
 	./pkg/filter/... \
+	./pkg/probe/... \
 	./pkg/rules/...
 
 .PHONY: lint

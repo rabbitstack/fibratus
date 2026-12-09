@@ -101,7 +101,7 @@ func Run(duration time.Duration) (*Result, error) {
 	}
 	defer rd.Close()
 
-	reconciler := libebpf.NewStartupReconciler(4096)
+	reconciler := NewStartupReconciler(4096)
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	var execCount, snapCount atomic.Uint64
@@ -125,7 +125,7 @@ func Run(duration time.Duration) (*Result, error) {
 			if err != nil {
 				continue
 			}
-			key := libebpf.ProcessKey{PID: ev.Tgid, StartBootTime: ev.StartBoottime}
+			key := ProcessKey{PID: ev.Tgid, StartBootTime: ev.StartBoottime}
 			comm := cString(ev.Comm[:])
 			filename := cString(ev.Filename[:])
 			switch ev.Kind {
@@ -135,7 +135,7 @@ func Run(duration time.Duration) (*Result, error) {
 					reconciler.AccountEnrichmentMiss()
 				}
 				snapCount.Add(1)
-				reconciler.UpsertSnapshot(libebpf.ProcessRecord{
+				reconciler.UpsertSnapshot(ProcessRecord{
 					Key:      key,
 					Comm:     comm,
 					Filename: filename,
@@ -146,7 +146,7 @@ func Run(duration time.Duration) (*Result, error) {
 				// Short-lived execs often exit before /proc enrichment; that is expected.
 				exe, cmdline, _ := enrichFromProc(ev.Tgid)
 				execCount.Add(1)
-				_ = reconciler.EnqueueHot(libebpf.HotEvent{
+				_ = reconciler.EnqueueHot(HotEvent{
 					Key:       key,
 					Kind:      ev.Kind,
 					Timestamp: ev.TimestampNs,

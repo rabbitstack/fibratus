@@ -16,7 +16,7 @@
  * limitations under the License.
  */
 
-package ebpf
+package spike
 
 import (
 	"fmt"

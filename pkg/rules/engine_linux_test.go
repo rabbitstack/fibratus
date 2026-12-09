@@ -80,12 +80,13 @@ func compileRules(t *testing.T, e *Engine) *config.RulesCompileResult {
 
 func processEvent(t *testing.T, e *Engine, evt *event.Event) bool {
 	t.Helper()
-	match, err := e.ProcessEvent(evt)
-	require.NoError(t, err)
-	return match
+	var matched bool
+	e.matchFunc = func(*config.FilterConfig, ...*event.Event) { matched = true }
+	require.NoError(t, e.HandleEvent(evt))
+	return matched
 }
 
-func testPS(name, exe string, pid uint64, start uint64) *pstypes.PS {
+func testPS(name, exe string, pid uint32, start uint64) *pstypes.PS {
 	return &pstypes.PS{
 		PID:           pid,
 		Ppid:          1,

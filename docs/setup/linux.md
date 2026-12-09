@@ -50,7 +50,7 @@ sudo systemctl status fibratus
 sudo journalctl -u fibratus -f
 ```
 
-The unit logs to the journal. With the rule engine enabled, only events matching a rule reach the outputs, so an idle host is expected to be quiet; drop the rules or set `filters.rules.enabled` to `false` to see the raw stream.
+The unit logs to the journal. With the rule engine enabled, events are evaluated against the rules and not forwarded to the outputs, so an idle host is expected to be quiet; matches are reported through rule alerts and actions. Set `filters.rules.enabled` to `false`, or enable forward mode, to see the raw stream.
 
 Inspect a running instance over the API socket:
 
@@ -126,7 +126,7 @@ Counters are exported as expvars and available through `fibratus stats`.
 | `ebpf.approver.drops` | Events rejected in the kernel by an approver, before reaching the ring buffer |
 | `ebpf.enrichment.miss` | Processes whose procfs enrichment failed |
 | `ebpf.startup.pending.queued` | Live events buffered while the baseline scan ran |
-| `ebpf.startup.pending.dropped` | Live events discarded because that buffer was full |
+| `ebpf.startup.pending.overflows` | Times that buffer filled up and live dispatch started before the baseline completed |
 | `ebpf.startup.replay.applied` | Buffered events replayed once the baseline completed |
 | `ebpf.startup.snapshot.upserts` | Processes recorded by the baseline scan |
 | `ebpf.startup.snapshot.late` | Baseline records that arrived after the switch to live dispatch |
