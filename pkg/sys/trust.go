@@ -161,6 +161,8 @@ type WintrustData struct {
 
 // NewWintrustData creates a new instance of WintrustData prepared
 // to verify file or catalog trust.
+//
+//go:noinline
 func NewWintrustData(choice uint32) *WintrustData {
 	return &WintrustData{
 		Size:             wintrustDataStructSize,
@@ -247,8 +249,10 @@ func (t *WintrustData) VerifyCatalog(
 		CatalogAdmin:    catalogAdmin,
 	}
 
+	t.catInfo = catinfo
+
 	// everything the native side reads through a uintptr stays reachable until Close
-	t.pins = []any{tag, path, catPath, hash}
+	t.pins = []any{tag, path, catPath, hash, catinfo}
 	t.Union = uintptr(unsafe.Pointer(catinfo))
 
 	return t.verifyTrust()
@@ -257,8 +261,13 @@ func (t *WintrustData) VerifyCatalog(
 // Close disposes state data by specifying the corresponding action.
 func (t *WintrustData) Close() error {
 	defer t.release()
+	// nothing to free if verification never ran or never produced state
+	if t.StateData == 0 {
+		return nil
+	}
 	t.StateAction = WtdStateActionClose
 	status, err := WinVerifyTrust(windows.InvalidHandle, &WintrustActionGenericVerifyV2, t)
+	runtime.KeepAlive(t)
 	if err != nil {
 		return err
 	}
