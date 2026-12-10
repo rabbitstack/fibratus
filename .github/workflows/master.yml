@@ -7,6 +7,8 @@ on:
     paths-ignore:
       - "README.md"
       - "CONTRIBUTING.md"
+      - "AGENTS.md"
+      - "CLAUDE.md"
       - "docs/**"
 
 env:
