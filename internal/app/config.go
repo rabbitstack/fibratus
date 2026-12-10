@@ -16,7 +16,7 @@
  * limitations under the License.
  */
 
-package bootstrap
+package app
 
 import (
 	"os"

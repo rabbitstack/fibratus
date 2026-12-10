@@ -32,5 +32,5 @@ import (
 )
 
 func registerCommands() {
-	RootCmd.AddCommand(capture.Command, replay.Command, service.Command, stats.Command, config.Command, list.Command, rules.Command, runCmd, docsCmd, versionCmd)
+	RootCmd.AddCommand(capture.Command, replay.Command, service.Command, stats.Command, config.Command, list.Command, rules.Command, runCmd, sensorCmd, docsCmd, versionCmd)
 }

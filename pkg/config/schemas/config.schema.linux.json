@@ -155,9 +155,6 @@
     "config-file": {
       "type": "string"
     },
-    "forward": {
-      "type": "boolean"
-    },
     "cap": {
       "type": "object",
       "properties": {

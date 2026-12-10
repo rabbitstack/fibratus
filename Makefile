@@ -103,7 +103,7 @@ fmt:
 
 TEST_PKGS := \
 	./internal/ebpf \
-	./internal/bootstrap \
+	./internal/app \
 	./pkg/api \
 	./pkg/config \
 	./pkg/event \
@@ -133,7 +133,7 @@ test-integration:
 # there is nothing to fix without moving Windows code around.
 LINT_PKGS := \
 	./internal/ebpf/... \
-	./internal/bootstrap/... \
+	./internal/app/... \
 	./pkg/filter/... \
 	./pkg/probe/... \
 	./pkg/rules/...

@@ -22,13 +22,13 @@ import (
 	"fmt"
 	"github.com/enescakir/emoji"
 	"github.com/jedib0t/go-pretty/v6/table"
-	"github.com/rabbitstack/fibratus/internal/bootstrap"
+	"github.com/rabbitstack/fibratus/internal/app"
 	"os"
 	"strings"
 )
 
 func listRules() error {
-	if err := bootstrap.InitConfigAndLogger(cfg); err != nil {
+	if err := app.InitConfigAndLogger(cfg); err != nil {
 		return err
 	}
 	if err := cfg.Filters.LoadFilters(); err != nil {

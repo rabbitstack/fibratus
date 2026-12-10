@@ -44,8 +44,8 @@ func init() {
 
 // TryLoadAlertSenders loads configs for all registered alert senders.
 func (c *BaseConfig) TryLoadAlertSenders() error {
-	if c.ForwardMode || c.IsCaptureSet() {
-		// In event forwarding mode or capture control, alert senders are useless
+	if c.IsCaptureSet() {
+		// In capture control, alert senders are useless
 		return nil
 	}
 

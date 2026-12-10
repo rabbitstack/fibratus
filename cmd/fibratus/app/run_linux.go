@@ -22,15 +22,16 @@
 package app
 
 import (
-	"github.com/rabbitstack/fibratus/internal/bootstrap"
+	"github.com/rabbitstack/fibratus/internal/app"
 	"github.com/rabbitstack/fibratus/pkg/config"
+	"github.com/rabbitstack/fibratus/pkg/util/multierror"
 	ver "github.com/rabbitstack/fibratus/pkg/util/version"
 	"github.com/spf13/cobra"
 )
 
 var runCmd = &cobra.Command{
 	Use:     "run [filter]",
-	Short:   "Bootstrap fibratus",
+	Short:   "Stream events to the output sinks",
 	Aliases: []string{"start"},
 	RunE:    run,
 }
@@ -43,14 +44,13 @@ func init() {
 
 func run(_ *cobra.Command, args []string) error {
 	ver.Set(version)
-	app, err := bootstrap.NewApp(cfg, bootstrap.WithSignals())
+	cli, err := app.NewCLI(cfg, app.WithSignals())
 	if err != nil {
 		return err
 	}
-	if err := app.Run(args); err != nil {
-		_ = app.Shutdown()
-		return err
+	if err := cli.Run(args); err != nil {
+		return multierror.Wrap(err, cli.Shutdown())
 	}
-	app.Wait()
-	return app.Shutdown()
+	cli.Wait()
+	return cli.Shutdown()
 }

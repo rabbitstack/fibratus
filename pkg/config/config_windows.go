@@ -119,18 +119,20 @@ func (c *Config) Init() error {
 
 // addFlags populates the platform flags set.
 func (c *Config) addFlags() {
-	if c.opts.run || c.opts.replay {
+	if c.opts.run || c.opts.replay || c.opts.sensor {
 		systray.AddFlags(c.flags)
 		eventlog.AddFlags(c.flags)
+	}
+	if c.opts.sensor || c.opts.replay {
 		yara.AddFlags(c.flags)
 	}
-	if c.opts.run || c.opts.capture {
+	if c.opts.run || c.opts.sensor || c.opts.capture {
 		pe.AddFlags(c.flags)
 	}
-	if c.opts.run {
+	if c.opts.sensor {
 		evasion.AddFlags(c.flags)
 	}
-	if c.opts.run || c.opts.capture {
+	if c.opts.run || c.opts.sensor || c.opts.capture {
 		c.flags.Bool(initHandleSnapshot, false, "Indicates whether the initial handle snapshot is built")
 		c.flags.Bool(debugPrivilege, true, "Dictates if the SeDebugPrivilege is injected into the process token")
 		c.flags.Bool(enumerateHandles, false, "Indicates if process handles are collected")
@@ -157,7 +159,7 @@ func (c *Config) initFromViper() {
 	event.SerializeHandles = c.viper.GetBool(serializeHandles)
 	event.SerializePE = c.viper.GetBool(serializePE)
 	event.SerializeEnvs = c.viper.GetBool(serializeEnvs)
-	if c.opts.run {
+	if c.opts.sensor {
 		c.Evasion.InitFromViper(c.viper)
 	}
 }

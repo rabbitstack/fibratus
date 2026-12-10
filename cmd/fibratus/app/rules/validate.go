@@ -21,7 +21,7 @@ package rules
 import (
 	"fmt"
 	"github.com/enescakir/emoji"
-	"github.com/rabbitstack/fibratus/internal/bootstrap"
+	"github.com/rabbitstack/fibratus/internal/app"
 	"github.com/rabbitstack/fibratus/pkg/filter"
 	"github.com/rabbitstack/fibratus/pkg/filter/fields"
 	"github.com/rabbitstack/fibratus/pkg/rules"
@@ -42,7 +42,7 @@ func (w *warning) addMessage(msg string) {
 }
 
 func validateRules() error {
-	if err := bootstrap.InitConfigAndLogger(cfg); err != nil {
+	if err := app.InitConfigAndLogger(cfg); err != nil {
 		return err
 	}
 

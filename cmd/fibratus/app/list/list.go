@@ -26,7 +26,7 @@ import (
 	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
-	"github.com/rabbitstack/fibratus/internal/bootstrap"
+	"github.com/rabbitstack/fibratus/internal/app"
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/filter/fields"
@@ -68,7 +68,7 @@ func init() {
 
 // listFilaments renders a table with all available filaments.
 func listFilaments(cmd *cobra.Command, args []string) error {
-	if err := bootstrap.InitConfigAndLogger(cfg); err != nil {
+	if err := app.InitConfigAndLogger(cfg); err != nil {
 		return err
 	}
 

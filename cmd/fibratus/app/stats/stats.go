@@ -23,7 +23,7 @@ import (
 	"os"
 	"reflect"
 
-	"github.com/rabbitstack/fibratus/internal/bootstrap"
+	"github.com/rabbitstack/fibratus/internal/app"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/rabbitstack/fibratus/pkg/config"
@@ -45,7 +45,7 @@ func init() {
 }
 
 func stats(cmd *cobra.Command, args []string) error {
-	if err := bootstrap.InitConfigAndLogger(cfg); err != nil {
+	if err := app.InitConfigAndLogger(cfg); err != nil {
 		return err
 	}
 	c := cfg.API

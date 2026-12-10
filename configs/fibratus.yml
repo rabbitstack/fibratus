@@ -109,9 +109,6 @@ api:
 # regions.
 debug-privilege: true
 
-# Indicates if event forwarding mode is engaged.
-forward: false
-
 # =============================== Filament =============================================
 
 # Filaments are lightweight Python scriplets that are executed on top of the event stream. You can easily
