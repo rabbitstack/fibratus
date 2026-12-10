@@ -2,12 +2,12 @@
 
 ### `run`
 
-The primary command for starting Fibratus-whether running the rule engine, operating as an event forwarder, or executing a filament. It also accepts an optional filter expression. Examples:
+Bootstraps the probe and streams events to the console or other [output](telemetry/outputs/outputs.md) sinks, or executes a filament. It also accepts an optional filter expression. The rule engine doesn't run in this mode. Detection is the job of the sensor service. Examples:
 
 1. Collect all events
 
 <Terminal>
-$ fibratus run --forward
+$ fibratus run
 
 </Terminal>
 
@@ -21,7 +21,7 @@ $ fibratus run -f watch_files
 3. Collect and filter events
 
 <Terminal>
-$ fibratus run --forward evt.category = 'file' and ps.name = 'cmd.exe'
+$ fibratus run evt.category = 'file' and ps.name = 'cmd.exe'
 
 </Terminal>
 

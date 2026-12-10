@@ -30,7 +30,7 @@ Check the host before starting anything. This refuses to run and names every unm
 sudo fibratus rules validate
 ```
 
-Run in the foreground to see events as they arrive:
+Stream events as they arrive with the CLI:
 
 ```
 sudo fibratus run
@@ -50,7 +50,7 @@ sudo systemctl status fibratus
 sudo journalctl -u fibratus -f
 ```
 
-The unit logs to the journal. With the rule engine enabled, events are evaluated against the rules and not forwarded to the outputs, so an idle host is expected to be quiet; matches are reported through rule alerts and actions. Set `filters.rules.enabled` to `false`, or enable forward mode, to see the raw stream.
+The unit runs the hidden `fibratus sensor` command, which evaluates events against the rules and doesn't forward them to the outputs. An idle host is expected to be quiet, since matches are reported through rule alerts and actions. To test the sensor interactively, stop the service and run `sudo fibratus sensor` in the foreground. Use `fibratus run` to see the raw stream.
 
 Inspect a running instance over the API socket:
 
