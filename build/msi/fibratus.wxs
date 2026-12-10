@@ -48,6 +48,7 @@
             Account="LocalSystem"
             Type="ownProcess"
             Start="auto"
+            Arguments="sensor"
             ErrorControl="normal" Vital="yes">
           <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
               ThirdFailureActionType="restart" RestartServiceDelayInSeconds="60" />
