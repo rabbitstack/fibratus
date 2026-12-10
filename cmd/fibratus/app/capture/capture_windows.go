@@ -19,7 +19,7 @@
 package capture
 
 import (
-	"github.com/rabbitstack/fibratus/internal/bootstrap"
+	"github.com/rabbitstack/fibratus/internal/app"
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/util/multierror"
 	"github.com/rabbitstack/fibratus/pkg/util/spinner"
@@ -59,17 +59,17 @@ func capture(cmd *cobra.Command, args []string) error {
 		spin.Stop()
 		wait <- struct{}{}
 	}
-	app, err := bootstrap.NewApp(cfg, bootstrap.WithSignals(), bootstrap.WithDebugPrivilege(),
-		bootstrap.WithHandleSnapshotFn(fn))
+	cli, err := app.NewCLI(cfg, app.WithSignals(), app.WithDebugPrivilege(),
+		app.WithHandleSnapshotFn(fn))
 	if err != nil {
 		return err
 	}
 	<-wait
-	if err := app.WriteCapture(args); err != nil {
-		return multierror.Wrap(err, app.Shutdown())
+	if err := cli.WriteCapture(args); err != nil {
+		return multierror.Wrap(err, cli.Shutdown())
 	}
 	spin = spinner.Show("Capturing")
-	app.Wait()
+	cli.Wait()
 	spin.Stop()
-	return app.Shutdown()
+	return cli.Shutdown()
 }

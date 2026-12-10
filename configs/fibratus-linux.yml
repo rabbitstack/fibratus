@@ -124,9 +124,3 @@ alertsenders:
   slack:
     enabled: false
     #url: https://hooks.slack.com/services/...
-
-# =============================== General ==============================================
-
-# Forwards events to the output sinks without running the rule engine or
-# building the full process state.
-forward: false

@@ -51,9 +51,8 @@ import (
 )
 
 const (
-	capFile     = "cap.file"
-	configFile  = "config-file"
-	forwardMode = "forward"
+	capFile    = "cap.file"
+	configFile = "config-file"
 )
 
 // BaseConfig stores configuration options that are platform-neutral.
@@ -85,9 +84,6 @@ type BaseConfig struct {
 	// Filters contains filter and rule definitions.
 	Filters *Filters `json:"filters" yaml:"filters"`
 
-	// ForwardMode designates whether event forwarding mode is engaged.
-	ForwardMode bool `json:"forward" yaml:"forward"`
-
 	// CapFile is the path to the capture file.
 	CapFile string
 
@@ -101,6 +97,7 @@ type Options struct {
 	capture  bool
 	replay   bool
 	run      bool
+	sensor   bool
 	list     bool
 	stats    bool
 	validate bool
@@ -117,6 +114,9 @@ func WithReplay() Option { return func(o *Options) { o.replay = true } }
 
 // WithRun determines whether the run command is executed.
 func WithRun() Option { return func(o *Options) { o.run = true } }
+
+// WithSensor determines whether the sensor command is executed.
+func WithSensor() Option { return func(o *Options) { o.sensor = true } }
 
 // WithList determines whether the list command is executed.
 func WithList() Option { return func(o *Options) { o.list = true } }
@@ -161,6 +161,8 @@ func newWithOpts(options ...Option) BaseConfig {
 		renamet.AddFlags(c.flags)
 		trimt.AddFlags(c.flags)
 		tagst.AddFlags(c.flags)
+	}
+	if opts.run || opts.replay || opts.sensor {
 		mailsender.AddFlags(c.flags)
 		slacksender.AddFlags(c.flags)
 	}
@@ -188,15 +190,18 @@ func (c *BaseConfig) MustViperize(cmd *cobra.Command) {
 func (c *BaseConfig) init() error {
 	c.initFromViper()
 
-	if !c.opts.run && !c.opts.replay {
+	if !c.opts.run && !c.opts.replay && !c.opts.sensor {
 		return nil
 	}
 
-	if err := c.TryLoadOutput(); err != nil {
-		return err
-	}
-	if err := c.TryLoadTransformers(); err != nil {
-		return err
+	// the sensor raises alerts but doesn't ship events to the outputs
+	if !c.opts.sensor {
+		if err := c.TryLoadOutput(); err != nil {
+			return err
+		}
+		if err := c.TryLoadTransformers(); err != nil {
+			return err
+		}
 	}
 	if err := c.TryLoadAlertSenders(); err != nil {
 		return err
@@ -212,7 +217,6 @@ func (c *BaseConfig) initFromViper() {
 	c.Aggregator.InitFromViper(c.viper)
 	c.Log.InitFromViper(c.viper)
 	c.Filters.initFromViper(c.viper)
-	c.ForwardMode = c.viper.GetBool(forwardMode)
 	c.CapFile = c.viper.GetString(capFile)
 }
 
@@ -278,11 +282,10 @@ func (c *BaseConfig) File() string        { return c.viper.GetString(configFile)
 
 func (c *BaseConfig) addFlags() {
 	c.flags.String(configFile, configFilePath, "Indicates the location of the configuration file")
-	if c.opts.run {
-		c.flags.Bool(forwardMode, false, "Designates if event forwarding mode is engaged")
-	}
 	if c.opts.run || c.opts.replay || c.opts.validate {
 		c.flags.StringP(filamentName, "f", "", "Specifies the filament to execute")
+	}
+	if c.opts.sensor || c.opts.validate {
 		c.flags.Bool(rulesEnabled, true, "Indicates if the rule engine is enabled and rules loaded")
 		c.flags.StringSlice(rulesFromPaths, rulesPaths, "Comma-separated list of rules files")
 		c.flags.StringSlice(macrosFromPaths, macrosPaths, "Comma-separated list of macro files")
@@ -298,7 +301,7 @@ func (c *BaseConfig) addFlags() {
 	if c.opts.run || c.opts.replay || c.opts.list || c.opts.validate {
 		c.flags.String(filamentPath, filamentsPaths, "Denotes the directory where filaments are located")
 	}
-	if c.opts.run || c.opts.replay || c.opts.capture || c.opts.stats {
+	if c.opts.run || c.opts.sensor || c.opts.replay || c.opts.capture || c.opts.stats {
 		c.flags.String(transport, apiTransport, "Specifies the underlying transport protocol for the API HTTP server")
 		c.flags.Duration(timeout, 15*time.Second, "Determines the timeout for the API server responses")
 	}

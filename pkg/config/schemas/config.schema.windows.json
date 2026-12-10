@@ -189,9 +189,6 @@
     "debug-privilege": {
       "type": "boolean"
     },
-    "forward": {
-      "type": "boolean"
-    },
     "symbol-paths": {
       "type": "string"
     },

@@ -148,3 +148,26 @@ func TestLoadGroupsFromURLs(t *testing.T) {
 
 	assert.Equal(t, "2.0.0", f1.MinEngineVersion)
 }
+
+func TestSensorAndRunFlags(t *testing.T) {
+	var tests = []struct {
+		name    string
+		opt     Option
+		present []string
+		absent  []string
+	}{
+		{"sensor", WithSensor(), []string{rulesEnabled, rulesFromPaths, matchAll}, []string{"forward", filamentName, "aggregator.flush-period"}},
+		{"run", WithRun(), []string{filamentName, "aggregator.flush-period"}, []string{"forward", rulesEnabled, rulesFromPaths, matchAll}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := NewWithOpts(tt.opt)
+			for _, f := range tt.present {
+				assert.NotNil(t, c.flags.Lookup(f), f)
+			}
+			for _, f := range tt.absent {
+				assert.Nil(t, c.flags.Lookup(f), f)
+			}
+		})
+	}
+}

@@ -21,13 +21,14 @@ package service
 import (
 	"errors"
 	"fmt"
+	"github.com/rabbitstack/fibratus/internal/app"
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
 	"os"
 )
 
-const svcName = "fibratus"
+const svcName = app.ServiceName
 
 // ErrServiceAlreadyInstalled indicates the fibratus service is already installed
 var ErrServiceAlreadyInstalled = errors.New("fibratus service is already installed")
@@ -63,7 +64,7 @@ func installService(cmd *cobra.Command, args []string) error {
 		Description: "Adversary tradecraft detection, protection, and hunting",
 		StartType:   mgr.StartAutomatic,
 	}
-	s, err = m.CreateService(svcName, exe, svccfg)
+	s, err = m.CreateService(svcName, exe, svccfg, "sensor")
 	if err != nil {
 		return err
 	}
