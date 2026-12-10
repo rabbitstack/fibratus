@@ -72,7 +72,7 @@ If a filter contains a syntax error, a hint indicates the position of the error 
 
 As described in the [quick start](../setup/quick-start.md), filters can be applied at different stages of event collection and processing. Filter expressions are passed as command-line arguments to the `run`, `capture`, and `replay` commands.
 
-!> If you're using PowerShell, wrap the entire filter expression in quotes `fibratus run --forward "evt.category = 'net'"`
+!> If you're using PowerShell, wrap the entire filter expression in quotes `fibratus run "evt.category = 'net'"`
 
 ### Filtering with `run`
 
@@ -81,7 +81,7 @@ The `run` command evaluates the filter expression against each incoming event. E
 For example, the following command captures only events that originate from the `cmd.exe` or `svchost.exe` processes.
 
 <Terminal>
-$ fibratus run --forward ps.name in ('cmd.exe', 'svchost.exe')
+$ fibratus run ps.name in ('cmd.exe', 'svchost.exe')
 
 </Terminal>
 

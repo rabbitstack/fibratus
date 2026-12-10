@@ -38,14 +38,14 @@ To learn more about detection rules, head to [rules](../rules.md).
 
 ## Telemetry Exploration
 
-**Detection** and **Protection** is Fibratus' primary operating mode. However, you can access live kernel telemetry by running Fibratus in event forwarder mode as a `CLI` tool.
+**Detection** and **Protection** is Fibratus' primary operating mode. However, you can access live kernel telemetry by running Fibratus as a `CLI` tool.
 
 !> If Fibratus is already running as Windows Service, **stop** the service before running the CLI tool.
 
 To gain access to the live kernel telemetry, run the following command from an elevataed terminal.
 
 <Terminal>
-$ fibratus run "ps.name = 'svchost.exe'" --forward
+$ fibratus run "ps.name = 'svchost.exe'"
 
 </Terminal>
 
