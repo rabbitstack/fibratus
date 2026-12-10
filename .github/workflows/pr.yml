@@ -6,6 +6,8 @@ on:
       - master
     paths-ignore:
       - "docs/**"
+      - "AGENTS.md"
+      - "CLAUDE.md"
       
 concurrency:
   group: pr-${{ github.event.pull_request.number }}
