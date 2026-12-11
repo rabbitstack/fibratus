@@ -52,3 +52,37 @@ def publish(report: Report) -> None:
     if path:
         with open(path, "a", encoding="utf-8") as f:
             f.write(render_markdown(report))
+
+
+def render_health_text(results: list) -> str:
+    passed = sum(r.passed for r in results)
+    lines = [f"Health supervision: {passed} of {len(results)} scenarios passed"]
+    width = max((len(r.scenario.name) for r in results), default=0)
+    for r in results:
+        verdict = "PASSED" if r.passed else "FAILED"
+        lines.append(f"  {verdict:<8} {r.scenario.name:<{width}}  time={r.seconds:.0f}s  ({r.detail})")
+    return "\n".join(lines)
+
+
+def render_health_markdown(results: list) -> str:
+    passed = sum(r.passed for r in results)
+    lines = [
+        f"### Health supervision: {passed} of {len(results)} scenarios passed",
+        "",
+        "| Scenario | Result | Time | Details |",
+        "|----------|--------|------|---------|",
+    ]
+    for r in results:
+        icon = "✅ passed" if r.passed else "❌ failed"
+        detail = r.detail.replace("|", "\\|").replace("\n", " ")
+        lines.append(f"| {r.scenario.name} | {icon} | {r.seconds:.0f}s | {detail} |")
+    return "\n".join(lines) + "\n"
+
+
+def publish_health(results: list) -> None:
+    """Prints the health summary to the console and, on GitHub Actions, to the job summary page."""
+    log.info("\n%s", render_health_text(results))
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(render_health_markdown(results))

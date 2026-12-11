@@ -5,6 +5,7 @@ Each subcommand maps to one CI step so failures are easy to attribute:
     python test/run.py install --msi fibratus-0.0.0-amd64.msi
     python test/run.py check-service
     python test/run.py check-rules
+    python test/run.py check-health
     python test/run.py collect-diagnostics
 """
 
@@ -14,7 +15,7 @@ import os
 import sys
 from pathlib import Path
 
-from systest import SystemTestError, diagnostics, installer, scenarios, service, summary
+from systest import SystemTestError, diagnostics, health, installer, scenarios, service, summary
 from systest.config import (
     LOG_FILE,
     SERVICE_NAME,
@@ -47,6 +48,16 @@ def cmd_check_rules(args: argparse.Namespace) -> None:
         raise SystemTestError(f"{len(report.failed)} of {len(report.results)} rules didn't match: {names}")
 
 
+def cmd_check_health(args: argparse.Namespace) -> None:
+    selected = [health.SCENARIOS[key] for key in (args.only or health.SCENARIOS)]
+    ctx = health.Context(client=health.HealthClient(), host=health.Host(), log=LogReader(LOG_FILE))
+    results = health.run_all(selected, ctx)
+    summary.publish_health(results)
+    failed = [r.scenario.name for r in results if not r.passed]
+    if failed:
+        raise SystemTestError(f"{len(failed)} of {len(results)} health scenarios failed: {', '.join(failed)}")
+
+
 def cmd_collect_diagnostics(args: argparse.Namespace) -> None:
     diagnostics.collect(Path(args.output_dir))
 
@@ -66,6 +77,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("check-rules", help="fire the rules, await their alerts and summarize which matched")
     p.add_argument("--only", nargs="+", choices=sorted(scenarios.SCENARIOS), help="run only the given scenarios")
     p.set_defaults(func=cmd_check_rules)
+
+    p = sub.add_parser("check-health", help="tamper with the sensor and verify the health supervisor recovers it")
+    p.add_argument("--only", nargs="+", choices=list(health.SCENARIOS), help="run only the given scenarios")
+    p.set_defaults(func=cmd_check_health)
 
     p = sub.add_parser("collect-diagnostics", help="gather logs and screenshots for troubleshooting")
     p.add_argument("--output-dir", default="test-output")
