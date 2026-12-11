@@ -46,7 +46,7 @@ func startProbe(t *testing.T) (*Probe, *recorder) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires root")
 	}
-	p, err := New(context.Background(), ps.NewSnapshotter(), testConfig())
+	p, err := New(context.Background(), ps.NewSnapshotter(), testConfig(), nil)
 	require.NoError(t, err)
 	h := &recorder{}
 	p.AddEventHandler(h)

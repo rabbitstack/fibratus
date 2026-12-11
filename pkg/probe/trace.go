@@ -50,15 +50,20 @@ type Trace[T libetw.Trace] struct {
 
 	lastEvent health.MaxStamp   // newest event timestamp of this source (ns)
 	nextBeat  int64             // event-time deadline for the next beat. Callback goroutine only.
+	events    uint64            // records seen, published on every beat. Callback goroutine only.
 	flow      health.FlowConfig // zero when the session has no continuous flow
 	stopped   atomic.Bool       // ProcessTrace returned while the trace was not terminated
 	done      chan struct{}     // closed when the processing goroutine exits
 	mu        sync.Mutex        // serializes restart and shutdown
 
+	stats   *TraceStats          // the probe stats of this session
+	process libetw.EventCallback // handles every record of the session
+
 	Trace T
 
-	decoder  *event.ParamDecoder
-	pipeline *pipeline.Pipeline
+	decoder *event.ParamDecoder
+
+	probe *Probe
 
 	id pipeline.SourceID
 }
@@ -98,22 +103,42 @@ func WithInitFunc(fn func(*event.Event)) PubOption {
 }
 
 // newTrace wraps the trace, publishing its events to the pipeline as the given source.
-func newTrace[T libetw.Trace](t T, id pipeline.SourceID, wid health.WatchdogID, pipeline *pipeline.Pipeline) *Trace[T] {
-	tr := &Trace[T]{Trace: t, id: id, pipeline: pipeline, decoder: &event.ParamDecoder{}}
-	tr.InitHeartbeat(wid)
-	return tr
+//
+// Events the session loses are its pressure. Sustained losses mean the
+// processing can't keep up and degrade the watchdog. A lost real-time buffer
+// may have carried state events, so it degrades the watchdog at once.
+func newTrace[T libetw.Trace](t T, id pipeline.SourceID, watchdogID health.WatchdogID, probe *Probe) *Trace[T] {
+	trace := &Trace[T]{Trace: t, id: id, probe: probe, decoder: &event.ParamDecoder{}}
+	switch id {
+	case pipeline.SourceUser:
+		trace.stats = &probe.stats.UserSession
+	case pipeline.SourceKernel:
+		trace.stats = &probe.stats.KernelSession
+	}
+	trace.process = func(rec *etw.EventRecord) error { return probe.ProcessEvent(rec, trace) }
+	trace.InitHeartbeat(watchdogID, health.WithPressure(health.PressureConfig{
+		Counters: trace.stats.load,
+		Losses:   trace.stats.BuffersLost.Load,
+	}))
+	return trace
 }
 
-// Run starts the tracing session, opens it for consumption, and requests the state
-// capture from the providers.
-func (t *Trace[T]) Run() error {
+// Run starts the tracing session, opens it for consumption, requests the state
+// capture from the providers and starts the processing goroutine.
+func (t *Trace[T]) Run(wg *sync.WaitGroup, errs chan error) error {
 	if err := t.Trace.Start(); err != nil {
 		return err
 	}
 	if err := t.Trace.Open(); err != nil {
 		return err
 	}
-	return t.Trace.CaptureState()
+	if err := t.Trace.CaptureState(); err != nil {
+		return err
+	}
+
+	t.processLoop(wg, errs)
+
+	return nil
 }
 
 // shutdownWait bounds the wait for the processing goroutine to drain the
@@ -168,7 +193,7 @@ func (t *Trace[T]) Publish(rec *etw.EventRecord, options ...PubOption) error {
 		opt(&opts)
 	}
 
-	evt := t.pipeline.Acquire(t.id)
+	evt := t.probe.pipeline.Acquire(t.id)
 	if evt == nil {
 		return pipeline.ErrClosed
 	}
@@ -176,7 +201,7 @@ func (t *Trace[T]) Publish(rec *etw.EventRecord, options ...PubOption) error {
 	if opts.InitFunc != nil {
 		opts.InitFunc(evt)
 	} else if err := evt.Parse(rec, t.decoder); err != nil {
-		t.pipeline.Release(t.id, evt)
+		t.probe.pipeline.Release(t.id, evt)
 		return err
 	}
 
@@ -184,7 +209,7 @@ func (t *Trace[T]) Publish(rec *etw.EventRecord, options ...PubOption) error {
 		opts.MutateFunc(evt)
 	}
 
-	t.pipeline.Publish(t.id, evt)
+	t.probe.pipeline.Publish(t.id, evt)
 	return nil
 }
 
@@ -195,6 +220,7 @@ const beatInterval = health.Resolution
 // costs one comparison and touches the atomics once per beatInterval of event
 // time. The timestamp is stamped by ETW, not by the provider.
 func (t *Trace[T]) beat(ts uint64) {
+	t.events++
 	ns := filetime.Nanoseconds(ts)
 	if ns < t.nextBeat {
 		return
@@ -202,11 +228,31 @@ func (t *Trace[T]) beat(ts uint64) {
 	t.nextBeat = ns + beatInterval
 	t.Heartbeat()
 	t.lastEvent.Observe(ns)
+	t.stats.Events.Store(t.events)
 }
 
-// start spawns the goroutine that consumes the session and hands every record
-// to fn. The session must be running.
-func (t *Trace[T]) start(wg *sync.WaitGroup, fn libetw.EventCallback, errs chan error) {
+// statsLoop mirrors the session statistics into the probe stats until ctx
+// is done. The statistics channel outlives session restarts, so it is called
+// once and not on every Run.
+func (t *Trace[T]) statsLoop(ctx context.Context, wg *sync.WaitGroup) {
+	ch := t.Trace.Stats()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case stats := <-ch:
+				t.stats.store(stats)
+			}
+		}
+	}()
+}
+
+// processLoop spawns the goroutine that consumes the events and hands every record
+// to trace publisher. The session must be running.
+func (t *Trace[T]) processLoop(wg *sync.WaitGroup, errs chan error) {
 	t.stopped.Store(false)
 	t.nextBeat = 0
 	done := make(chan struct{})
@@ -220,14 +266,17 @@ func (t *Trace[T]) start(wg *sync.WaitGroup, fn libetw.EventCallback, errs chan 
 			if r := recover(); r != nil {
 				buf := make([]byte, 1<<20)
 				n := runtime.Stack(buf, true)
-				log.Fatalf("panic in trace processing goroutine: %v\n%s", r, buf[:n])
+				log.Fatalf("panic in trace %s processing goroutine: %v\n%s", t.Trace.Name(), r, buf[:n])
 			}
 		}()
+
 		log.Infof("starting trace [%s]", t.Trace.Name())
+
 		t.Trace.Process(func(rec *etw.EventRecord) error {
 			t.beat(rec.Header.Timestamp)
-			return fn(rec)
+			return t.process(rec)
 		}, errs)
+
 		if !t.IsTerminated() {
 			t.stopped.Store(true)
 		}
@@ -237,14 +286,13 @@ func (t *Trace[T]) start(wg *sync.WaitGroup, fn libetw.EventCallback, errs chan 
 // restart tears the session down, waits for the processing goroutine to exit,
 // and brings the session back. A callback wedged in the pipeline never lets the
 // goroutine exit. The wait then outlives ctx and the supervisor escalates.
-func (t *Trace[T]) restart(ctx context.Context, wg *sync.WaitGroup, fn libetw.EventCallback, errs chan error) error {
+func (t *Trace[T]) restart(ctx context.Context, wg *sync.WaitGroup, errs chan error) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.IsTerminated() {
 		return nil
 	}
 
-	// the session is usually gone already, so errors are expected
 	if err := t.shutdown(); err != nil {
 		if t.stopped.Load() {
 			// the session is already gone, so the teardown calls are expected to fail
@@ -263,17 +311,20 @@ func (t *Trace[T]) restart(ctx context.Context, wg *sync.WaitGroup, fn libetw.Ev
 	}
 
 	t.lastEvent.Reset()
-	if err := t.Run(); err != nil {
+	if err := t.Run(wg, errs); err != nil {
 		return err
 	}
-	t.start(wg, fn, errs)
 	return nil
 }
 
-// IsHealthy reports a stopped trace, then applies the event-flow rules.
+// IsHealthy reports a stopped trace, then the lost events, then applies
+// the event-flow rules.
 func (t *Trace[T]) IsHealthy(age int64) (health.HealthReason, bool) {
 	if t.stopped.Load() {
 		return health.ReasonSourceStopped, false
+	}
+	if reason, ok := t.Heartbeater.IsHealthy(age); !ok {
+		return reason, false
 	}
 	return t.flow.Check(age, t.lastEvent.Load(), time.Now())
 }

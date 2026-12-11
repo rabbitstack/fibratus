@@ -262,20 +262,19 @@ func (p *Probe) toKernelEventFlags(rs *config.RulesCompileResult) etw.EventTrace
 
 // Start starts both trace sessions and spawns the goroutines that process the
 // trace buffers, report runtime errors, run the pipeline, and feed the event
-// consumers. It doesn't block.
+// consumers. It also registers up the supervisor health watchdogs for user and
+// kernel traces.
 func (p *Probe) Start() error {
-	if err := p.userTrace.Run(); err != nil {
+	if err := p.userTrace.Run(&p.wg, p.errs); err != nil {
 		return err
 	}
 
-	if err := p.kernelTrace.Run(); err != nil {
+	if err := p.kernelTrace.Run(&p.wg, p.errs); err != nil {
 		return err
 	}
 
-	processUser := func(rec *etw.EventRecord) error { return p.ProcessEvent(rec, p.userTrace) }
-	processKernel := func(rec *etw.EventRecord) error { return p.ProcessEvent(rec, p.kernelTrace) }
-	p.userTrace.start(&p.wg, processUser, p.errs)
-	p.kernelTrace.start(&p.wg, processKernel, p.errs)
+	p.userTrace.statsLoop(p.ctx, &p.wg)
+	p.kernelTrace.statsLoop(p.ctx, &p.wg)
 
 	p.wg.Add(1)
 	go func() {
@@ -302,38 +301,39 @@ func (p *Probe) Start() error {
 		pc.Start(p.ctx, &p.wg)
 	}
 
-	// Both sessions emit a steady stream on a live host, so a silent one is wedged.
+	if p.supervisor == nil {
+		return nil
+	}
+
 	flow := health.FlowConfig{NoEventsTimeout: noEventsTimeout, EventDelayTimeout: eventDelay}
 	p.userTrace.flow, p.kernelTrace.flow = flow, flow
 
-	return p.supervise(p.ctx, p.pipeline, func(s *health.Supervisor) error {
-		deps := []health.WatchdogID{health.Pipeline}
-		err := s.Register(p.userTrace, health.Options{
-			Timeout:   sourceTimeout,
-			DependsOn: deps,
-			Restart: func(ctx context.Context) error {
-				return p.userTrace.restart(ctx, &p.wg, processUser, p.errs)
-			},
-		})
-		if err != nil {
-			return err
-		}
-		return s.Register(p.kernelTrace, health.Options{
-			Timeout:   sourceTimeout,
-			DependsOn: deps,
-			Restart: func(ctx context.Context) error {
-				return p.kernelTrace.restart(ctx, &p.wg, processKernel, p.errs)
-			},
-		})
+	err := p.supervisor.Register(p.userTrace, health.Options{
+		Timeout:   sourceTimeout,
+		DependsOn: []health.WatchdogID{health.Pipeline},
+		Restart: func(ctx context.Context) error {
+			return p.userTrace.restart(ctx, &p.wg, p.errs)
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	return p.supervisor.Register(p.kernelTrace, health.Options{
+		Timeout:   sourceTimeout,
+		DependsOn: []health.WatchdogID{health.Pipeline},
+		Restart: func(ctx context.Context) error {
+			return p.kernelTrace.restart(ctx, &p.wg, p.errs)
+		},
 	})
 }
 
 // Close flushes and stops the trace sessions, closes the pipeline, and waits for
 // all probe goroutines to terminate.
 func (p *Probe) Close() error {
+	// a restart racing the shutdown sees the traces terminated and backs off
 	p.userTrace.MarkTerminated()
 	p.kernelTrace.MarkTerminated()
-	p.stopSupervising()
 
 	// Flush and stop the user trace
 	if err := p.userTrace.Shutdown(); err != nil {
@@ -1169,8 +1169,11 @@ func (p *Probe) Handle(evt *event.Event) {
 	}
 }
 
-// New builds the new probe.
-func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config) (*Probe, error) {
+func (p *Probe) GetPipeline() *pipeline.Pipeline { return p.pipeline }
+
+// New builds the new probe. The probe registers its watchdogs with the given
+// supervisor on Start. The supervisor is optional.
+func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, supervisor *health.Supervisor) (*Probe, error) {
 	if psnap == nil {
 		return nil, errors.New("probe: process snapshotter is required")
 	}
@@ -1200,11 +1203,12 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config) (*Pro
 		regionProber: va.NewRegionProber(),
 
 		deviceStore: device.NewStore(),
+		supervisor:  supervisor,
 	}
 
 	pipeConfig := pipeline.DefaultConfig(2)
 	pipeConfig.Sink = p
-	pipeConfig.Health = p.healthOptions()
+	pipeConfig.Health = []health.Option{health.WithPressure(health.PressureConfig{Counters: p.consumerLoad})}
 
 	var err error
 	p.pipeline, err = pipeline.New(pipeConfig)
@@ -1212,8 +1216,8 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config) (*Pro
 		return nil, err
 	}
 
-	p.userTrace = newTrace(libetw.NewUserTrace(config), pipeline.SourceUser, health.UserTrace, p.pipeline)
-	p.kernelTrace = newTrace(libetw.NewKernelTrace(config), pipeline.SourceKernel, health.KernelTrace, p.pipeline)
+	p.userTrace = newTrace(libetw.NewUserTrace(config), pipeline.SourceUser, health.UserTrace, p)
+	p.kernelTrace = newTrace(libetw.NewKernelTrace(config), pipeline.SourceKernel, health.KernelTrace, p)
 
 	if config.EventSource.StackEnrichment {
 		p.linker = NewCallstackLinker(p)

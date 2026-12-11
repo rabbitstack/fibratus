@@ -42,6 +42,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/filter"
+	"github.com/rabbitstack/fibratus/pkg/health"
 	"github.com/rabbitstack/fibratus/pkg/pipeline"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
@@ -247,10 +248,6 @@ func (p *Probe) Start() error {
 		return errors.Join(fmt.Errorf("capturing process state: %w", err), p.Close())
 	}
 
-	if err := p.supervise(p.ctx, p.pipeline, nil); err != nil {
-		return errors.Join(err, p.Close())
-	}
-
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
@@ -303,7 +300,6 @@ func (p *Probe) startPipeline() {
 // more than once.
 func (p *Probe) Close() error {
 	p.closeOnce.Do(func() {
-		p.stopSupervising()
 		// no more records are produced and the ring buffer is drained
 		err := p.manager.Close()
 		p.sourceWG.Wait()
@@ -850,7 +846,12 @@ func (s *exitSet) add(k exitKey) bool {
 	return true
 }
 
-func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config) (*Probe, error) {
+// GetPipeline returns the pipeline, so the application can supervise it.
+func (p *Probe) GetPipeline() *pipeline.Pipeline { return p.pipeline }
+
+// New builds the new probe. The probe registers its watchdogs with the given
+// supervisor on Start. The supervisor is optional.
+func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, sup *health.Supervisor) (*Probe, error) {
 	if psnap == nil {
 		return nil, errors.New("probe: process snapshotter is required")
 	}
@@ -870,6 +871,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config) (*Pro
 		procRoot:   procRoot,
 		maxPending: maxPendingRecords,
 	}
+	p.supervisor = sup
 	p.manager = ebpf.NewManager(ebpf.RingBufferOptions{
 		ErrChan:       p.errs,
 		RecordHandler: p.ProcessEvent,
@@ -879,7 +881,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config) (*Pro
 	c.Lag = pipelineLag
 	c.Slack = pipelineSlack
 	c.Sink = p
-	c.Health = p.healthOptions()
+	c.Health = []health.Option{health.WithPressure(health.PressureConfig{Counters: p.consumerLoad})}
 	c.OnPanic = func(evt *event.Event, v any) {
 		log.Errorf("panic while handling event %s: %v\n%s", evt.Type, v, debug.Stack())
 	}

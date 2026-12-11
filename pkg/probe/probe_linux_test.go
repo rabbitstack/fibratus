@@ -95,7 +95,7 @@ const testPID uint32 = 5_000_000
 // eBPF manager that is never started, so Close is a no-op for the kernel.
 func newTestProbe(t *testing.T, cfg *config.Config) (*Probe, *feed) {
 	t.Helper()
-	p, err := New(context.Background(), ps.NewSnapshotter(), cfg)
+	p, err := New(context.Background(), ps.NewSnapshotter(), cfg, nil)
 	require.NoError(t, err)
 	p.procRoot = t.TempDir()
 	t.Cleanup(func() { assert.NoError(t, p.Close()) })
@@ -184,17 +184,17 @@ func find(t *testing.T, p *Probe, pid uint32) *pstypes.PS {
 }
 
 func TestNewRequiresDependencies(t *testing.T) {
-	_, err := New(context.Background(), nil, testConfig())
+	_, err := New(context.Background(), nil, testConfig(), nil)
 	require.Error(t, err)
-	_, err = New(context.Background(), ps.NewSnapshotter(), nil)
+	_, err = New(context.Background(), ps.NewSnapshotter(), nil, nil)
 	require.Error(t, err)
-	p, err := New(context.Background(), ps.NewSnapshotter(), testConfig())
+	p, err := New(context.Background(), ps.NewSnapshotter(), testConfig(), nil)
 	require.NoError(t, err)
 	require.NoError(t, p.Close())
 }
 
 func TestCloseIsIdempotent(t *testing.T) {
-	p, err := New(context.Background(), ps.NewSnapshotter(), testConfig())
+	p, err := New(context.Background(), ps.NewSnapshotter(), testConfig(), nil)
 	require.NoError(t, err)
 	require.NoError(t, p.Close())
 	require.NoError(t, p.Close())
@@ -204,7 +204,7 @@ func TestCloseIsIdempotent(t *testing.T) {
 // the probe is closed.
 func TestCloseRightAfterStartingPipeline(t *testing.T) {
 	for range 200 {
-		p, err := New(context.Background(), ps.NewSnapshotter(), testConfig())
+		p, err := New(context.Background(), ps.NewSnapshotter(), testConfig(), nil)
 		require.NoError(t, err)
 		p.startPipeline()
 		done := make(chan error)
