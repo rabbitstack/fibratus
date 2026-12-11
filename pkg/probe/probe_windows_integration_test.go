@@ -242,7 +242,7 @@ func startProbe(
 		handlers = setup(psnap)
 	}
 
-	p, err := New(context.Background(), psnap, cfg)
+	p, err := New(context.Background(), psnap, cfg, nil)
 	require.NoError(t, err)
 
 	collector := newEventCollector()

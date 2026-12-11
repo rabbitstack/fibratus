@@ -19,6 +19,8 @@
 package app
 
 import (
+	"context"
+	"expvar"
 	"os"
 	"sync"
 	"time"
@@ -35,13 +37,47 @@ const fatalShutdownTimeout = 15 * time.Second
 // recovery actions on Windows and Restart=on-failure on systemd restart us.
 const fatalExitCode = 1
 
-// setFatalExit makes the probe exit the process once a component can't be
-// recovered. shutdown is the graceful teardown of the application.
-func (a *App) setFatalExit(shutdown func() error) {
-	a.probe.SetFatalHandler(exitOnFatal(shutdown, os.Exit))
+// newSupervisor builds the supervisor of the sensor components. A component
+// that can't be recovered makes the process exit. shutdown is the graceful
+// teardown of the application.
+func newSupervisor(shutdown func() error) *health.Supervisor {
+	return health.NewSupervisor(health.Config{
+		Logger:  log.StandardLogger(),
+		OnFatal: exitOnFatal(shutdown, os.Exit),
+	})
 }
 
-// exitOnFatal returns the probe fatal handler. It runs on the supervisor
+// startSupervisor starts supervising the registered components and publishes
+// their reports. Call it once they are running.
+func (app *App) startSupervisor(ctx context.Context) {
+	if app.supervisor == nil {
+		return
+	}
+	app.publishHealthStats()
+	app.supervisor.Start(ctx)
+}
+
+// stopSupervisor stops the supervisor before the components are torn down, so an
+// intentional stop is never mistaken for a wedge.
+func (app *App) stopSupervisor() {
+	if app.supervisor != nil {
+		app.supervisor.Stop()
+	}
+}
+
+// publishHealthStats exposes the health reports of the supervisor.
+func (app *App) publishHealthStats() {
+	app.healthOnce.Do(func() {
+		expvar.Publish("health", expvar.Func(func() any {
+			if app.supervisor != nil {
+				return app.supervisor.Reports()
+			}
+			return nil
+		}))
+	})
+}
+
+// exitOnFatal returns the supervisor fatal handler. It runs on the supervisor
 // goroutine, so the shutdown runs aside. Otherwise closing the probe would
 // wait for the supervisor that is waiting for the handler.
 func exitOnFatal(shutdown func() error, exit func(int)) func(health.WatchdogID, string) {

@@ -19,7 +19,9 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"expvar"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -74,4 +76,25 @@ func TestExitOnFatalReturnsAtOnce(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("the handler blocked the supervisor on the shutdown")
 	}
+}
+
+func TestHealthLifecycle(t *testing.T) {
+	var shutdowns atomic.Int32
+	a := &App{supervisor: newSupervisor(func() error { shutdowns.Add(1); return nil })}
+	a.startSupervisor(context.Background())
+
+	v := expvar.Get("health")
+	require.NotNil(t, v, "the reports are published under the health variable")
+	assert.JSONEq(t, "[]", v.String())
+
+	a.stopSupervisor()
+	a.stopSupervisor() // Shutdown may run after a fatal exit already stopped it
+	assert.Zero(t, shutdowns.Load())
+}
+
+func TestUnsupervisedApp(t *testing.T) {
+	a := &App{}
+	a.startSupervisor(context.Background())
+	a.stopSupervisor()
+	assert.Empty(t, a.close(), "an app without a supervisor tears down cleanly")
 }

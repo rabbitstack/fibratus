@@ -23,6 +23,8 @@ import (
 	"expvar"
 	"sync"
 	"sync/atomic"
+
+	libetw "github.com/rabbitstack/fibratus/internal/etw"
 )
 
 // publishStats guards the one-time publication of the probe statistics.
@@ -48,6 +50,55 @@ type Stats struct {
 
 	Approver  ApproverStats
 	Callstack CallstackStats
+
+	KernelSession TraceStats
+	UserSession   TraceStats
+}
+
+// TraceStats represents trace statistics.
+type TraceStats struct {
+	Events         atomic.Uint64 // records delivered to the callback
+	EventsLost     atomic.Uint64
+	BuffersLost    atomic.Uint64
+	BuffersWritten atomic.Uint64
+	Buffers        atomic.Uint32
+	FreeBuffers    atomic.Uint32
+}
+
+// store records a statistics sample of the session.
+func (s *TraceStats) store(st libetw.Stats) {
+	s.EventsLost.Store(st.EventsLost)
+	s.BuffersLost.Store(st.BuffersLost)
+	s.BuffersWritten.Store(st.BuffersWritten)
+	s.Buffers.Store(st.NumberOfBuffers)
+	s.FreeBuffers.Store(st.FreeBuffers)
+}
+
+// load returns the events the session lost and the events it was offered,
+// delivered or lost. It feeds the pressure monitor of the trace watchdog.
+func (s *TraceStats) load() (lost, offered uint64) {
+	lost = s.EventsLost.Load()
+	return lost, lost + s.Events.Load()
+}
+
+type TraceStatsJSON struct {
+	Records        uint64 `json:"events"`
+	EventsLost     uint64 `json:"events.lost"`
+	BuffersLost    uint64 `json:"buffers.lost"`
+	BuffersWritten uint64 `json:"buffers.written"`
+	Buffers        uint32 `json:"buffers"`
+	FreeBuffers    uint32 `json:"buffers.free"`
+}
+
+func (s *TraceStats) snapshot() TraceStatsJSON {
+	return TraceStatsJSON{
+		Records:        s.Events.Load(),
+		EventsLost:     s.EventsLost.Load(),
+		BuffersLost:    s.BuffersLost.Load(),
+		BuffersWritten: s.BuffersWritten.Load(),
+		Buffers:        s.Buffers.Load(),
+		FreeBuffers:    s.FreeBuffers.Load(),
+	}
 }
 
 // MarshalJSON encodes a snapshot of the counters.
@@ -85,6 +136,11 @@ func (s *Stats) MarshalJSON() ([]byte, error) {
 			UnorderedEnqueued           uint64            `json:"unordered.enqueued"`
 			SurrogateProcessCompletions uint64            `json:"surrogate.completions"`
 		} `json:"callstack"`
+
+		Traces struct {
+			Kernel TraceStatsJSON `json:"kernel"`
+			User   TraceStatsJSON `json:"user"`
+		} `json:"traces"`
 	}{
 		MmapRundowns:            s.MmapRundowns.Load(),
 		FileRundowns:            s.FileRundowns.Load(),
@@ -129,6 +185,13 @@ func (s *Stats) MarshalJSON() ([]byte, error) {
 			UnorderedMatches:            s.Callstack.UnorderedMatches.Load(),
 			UnorderedEnqueued:           s.Callstack.UnorderedEnqueued.Load(),
 			SurrogateProcessCompletions: s.Callstack.SurrogateProcessCompletions.Load(),
+		},
+		Traces: struct {
+			Kernel TraceStatsJSON `json:"kernel"`
+			User   TraceStatsJSON `json:"user"`
+		}{
+			Kernel: s.KernelSession.snapshot(),
+			User:   s.UserSession.snapshot(),
 		},
 	})
 }

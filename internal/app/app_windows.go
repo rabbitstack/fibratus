@@ -111,6 +111,7 @@ func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
 
 	var engine *rules.Engine
 	var rs *config.RulesCompileResult
+
 	if cfg.Filters.Rules.Enabled {
 		engine = rules.NewEngine(psnap, cfg)
 		var err error
@@ -125,13 +126,14 @@ func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
 		log.Info("rule engine is disabled")
 	}
 
-	app, err := newApp(cfg, psnap, rs, sigs)
+	var s *Sensor
+	supervisor := newSupervisor(func() error { return s.Shutdown() })
+	app, err := newApp(cfg, psnap, rs, sigs, supervisor)
 	if err != nil {
 		return nil, err
 	}
 
-	s := &Sensor{App: app, engine: engine, hsnap: hsnap}
-	app.setFatalExit(s.Shutdown)
+	s = &Sensor{App: app, engine: engine, hsnap: hsnap}
 
 	return s, nil
 }
@@ -170,7 +172,12 @@ func (s *Sensor) Run() error {
 
 	s.server.Start()
 
-	return s.probe.Start()
+	if err := s.probe.Start(); err != nil {
+		return err
+	}
+	s.startSupervisor(context.Background())
+
+	return nil
 }
 
 // RunService runs the sensor under the control of the service control manager.
@@ -290,15 +297,12 @@ func NewCLI(cfg *config.Config, options ...Option) (*CLI, error) {
 	signature.InitStore()
 	fs.InitMetadataStore()
 
-	app, err := newApp(cfg, psnap, nil, sigs)
+	app, err := newApp(cfg, psnap, nil, sigs, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	c := &CLI{App: app, hsnap: hsnap}
-	app.setFatalExit(c.Shutdown)
-
-	return c, nil
+	return &CLI{App: app, hsnap: hsnap}, nil
 }
 
 // Run opens the event source to start consuming events. Depending on whether

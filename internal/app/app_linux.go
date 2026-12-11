@@ -79,13 +79,15 @@ func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
 		log.Info("rule engine is disabled")
 	}
 
-	app, err := newApp(cfg, psnap, rs, sigs)
+	// the fatal exit tears down the sensor built below
+	var s *Sensor
+	supervisor := newSupervisor(func() error { return s.Shutdown() })
+	app, err := newApp(cfg, psnap, rs, sigs, supervisor)
 	if err != nil {
 		return nil, err
 	}
 
-	s := &Sensor{App: app, engine: engine}
-	app.setFatalExit(s.Shutdown)
+	s = &Sensor{App: app, engine: engine}
 
 	return s, nil
 }
@@ -107,7 +109,12 @@ func (s *Sensor) Run() error {
 
 	s.server.Start()
 
-	return s.probe.Start()
+	if err := s.probe.Start(); err != nil {
+		return err
+	}
+	s.startSupervisor(context.Background())
+
+	return nil
 }
 
 // Shutdown is responsible for tearing down everything gracefully.
@@ -128,15 +135,12 @@ func NewCLI(cfg *config.Config, options ...Option) (*CLI, error) {
 	}
 	sigs := newOpts(options).sigs()
 
-	app, err := newApp(cfg, ps.NewSnapshotter(), nil, sigs)
+	app, err := newApp(cfg, ps.NewSnapshotter(), nil, sigs, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	c := &CLI{App: app}
-	app.setFatalExit(c.Shutdown)
-
-	return c, nil
+	return &CLI{App: app}, nil
 }
 
 // Run applies the filter given in the CLI argument and starts forwarding

@@ -112,7 +112,7 @@ func testConfig() *config.Config {
 // newTestProbe builds a probe whose trace sessions are never started.
 func newTestProbe(t *testing.T, cfg *config.Config, psnap ps.Snapshotter) *Probe {
 	t.Helper()
-	p, err := New(context.Background(), psnap, cfg)
+	p, err := New(context.Background(), psnap, cfg, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		p.pipeline.Close()

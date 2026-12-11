@@ -26,10 +26,12 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync"
 
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
 	"github.com/rabbitstack/fibratus/pkg/api"
 	"github.com/rabbitstack/fibratus/pkg/config"
+	"github.com/rabbitstack/fibratus/pkg/health"
 	"github.com/rabbitstack/fibratus/pkg/probe"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/util/signals"
@@ -48,6 +50,9 @@ type App struct {
 	server   *api.Server
 	instance io.Closer
 	signals  chan struct{}
+
+	supervisor *health.Supervisor
+	healthOnce sync.Once
 }
 
 // Option enables changing the behaviour of the application.
@@ -78,74 +83,82 @@ func (o opts) sigs() chan struct{} {
 
 // newApp builds the API server and the probe. The caller provides the process
 // snapshotter and the compiled rules, since both depend on the platform and the
-// flavour of the application.
-func newApp(cfg *config.Config, psnap ps.Snapshotter, rs *config.RulesCompileResult, sigs chan struct{}) (*App, error) {
+// flavour of the application. The supervisor is optional.
+func newApp(cfg *config.Config, psnap ps.Snapshotter, rs *config.RulesCompileResult, sigs chan struct{}, supervisor *health.Supervisor) (*App, error) {
 	server, err := api.NewServer(cfg)
 	if err != nil {
 		return nil, err
 	}
-	p, err := probe.New(context.Background(), psnap, cfg)
+	p, err := probe.New(context.Background(), psnap, cfg, supervisor)
 	if err != nil {
 		return nil, err
 	}
 	if err := p.Init(rs); err != nil {
 		return nil, err
 	}
-	return &App{config: cfg, probe: p, psnap: psnap, server: server, signals: sigs}, nil
+	if supervisor != nil {
+		if err := supervisor.Register(p.GetPipeline(), health.Options{Timeout: probe.PipelineTimeout}); err != nil {
+			return nil, err
+		}
+	}
+	return &App{config: cfg, probe: p, psnap: psnap, server: server, signals: sigs, supervisor: supervisor}, nil
 }
 
-// prepare takes the single instance lock and logs the startup banner.
-func (a *App) init() error {
+// init takes the single instance lock and logs the startup banner.
+func (app *App) init() error {
 	instance, err := singleInstance()
 	if err != nil {
 		return err
 	}
-	a.instance = instance
+	app.instance = instance
 
 	log.Infof("bootstrapping with pid %d. Version: %s", os.Getpid(), version.Get())
-	log.Infof("configuration options: %s", a.config.Print())
+	log.Infof("configuration options: %s", app.config.Print())
 
 	return nil
 }
 
 // Wait waits for the app to receive the termination signal.
-func (a *App) Wait() {
-	if a.signals != nil {
-		<-a.signals
+func (app *App) Wait() {
+	if app.signals != nil {
+		<-app.signals
 	}
 }
 
 // stop raises the termination signal if the signal handlers are installed.
-func (a *App) stop() {
-	if a.signals != nil {
-		a.signals <- struct{}{}
+func (app *App) stop() {
+	if app.signals != nil {
+		app.signals <- struct{}{}
 	}
 }
 
 // close releases the components shared by all applications. Closing the probe
 // flushes the remaining events to the consumers.
-func (a *App) close() []error {
+func (app *App) close() []error {
 	var errs []error
-	if a.probe != nil {
-		if err := a.probe.Close(); err != nil {
+
+	app.stopSupervisor()
+
+	if app.probe != nil {
+		if err := app.probe.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if a.psnap != nil {
-		if err := a.psnap.Close(); err != nil {
+	if app.psnap != nil {
+		if err := app.psnap.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if a.server != nil {
-		if err := a.server.Stop(context.Background()); err != nil {
+	if app.server != nil {
+		if err := app.server.Stop(context.Background()); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	if err := alertsender.ShutdownAll(); err != nil {
 		errs = append(errs, err)
 	}
-	if a.instance != nil {
-		if err := a.instance.Close(); err != nil {
+	if app.instance != nil {
+		if err := app.instance.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
