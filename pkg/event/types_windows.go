@@ -19,6 +19,8 @@
 package event
 
 import (
+	"bytes"
+
 	"github.com/rabbitstack/fibratus/pkg/sys/etw"
 	"github.com/rabbitstack/fibratus/pkg/util/colorizer"
 	"golang.org/x/sys/windows"
@@ -66,6 +68,15 @@ var (
 	RegistryKernelEventGUID = windows.GUID{Data1: 0x70eb4f03, Data2: 0xc1de, Data3: 0x4f73, Data4: [8]byte{0xa0, 0x51, 0x33, 0xd1, 0x3d, 0x54, 0x13, 0xbd}}
 	// StackWalkEventGUID represents the StackWalk event GUID
 	StackWalkEventGUID = windows.GUID{Data1: 0xdef2fe46, Data2: 0x7bd6, Data3: 0x4b80, Data4: [8]byte{0xbd, 0x94, 0xf5, 0x7f, 0xe2, 0x0d, 0x0c, 0xe3}}
+	// AttackSurfaceEventGUID represents the AttackSurfaceMonitor provider event GUID
+	AttackSurfaceEventGUID = windows.GUID{Data1: 0xc4e507b1, Data2: 0x7224, Data3: 0x4737, Data4: [8]byte{0xbd, 0xe0, 0xce, 0xd9, 0x28, 0x4e, 0x70, 0x73}}
+)
+
+// TraceLogging event names of the AttackSurfaceMonitor provider. All events share
+// the same event descriptor, so they can only be told apart by their name.
+var (
+	astDeviceCreated = []byte("Ast.DeviceCreated")
+	astIoctlCalled   = []byte("Ast.IoctlCalled")
 )
 
 const (
@@ -124,6 +135,8 @@ const (
 	VirtualAlloc
 	VirtualFree
 	CreateSymbolicLinkObject
+	CreateIoDevice
+	DeviceIoControl
 	MaxEvent // sentinel
 )
 
@@ -357,6 +370,14 @@ func TypeFromEventRecord(r *etw.EventRecord) Type {
 		case RegSetValueInternalID:
 			return RegSetValueInternal
 		}
+	case AttackSurfaceEventGUID.Data1:
+		name := r.TraceLoggingEventName()
+		switch {
+		case bytes.Equal(name, astIoctlCalled):
+			return DeviceIoControl
+		case bytes.Equal(name, astDeviceCreated):
+			return CreateIoDevice
+		}
 	}
 	return Unknown
 }
@@ -449,6 +470,8 @@ func (t Type) color() string {
 		return colorizer.SpanBold(colorizer.Magenta, t.String())
 	case CreateSymbolicLinkObject:
 		return colorizer.SpanBold(colorizer.Lavender, t.String())
+	case CreateIoDevice, DeviceIoControl:
+		return colorizer.SpanBold(colorizer.Coral, t.String())
 	default:
 		return colorizer.SpanBold(colorizer.White, t.String())
 	}
@@ -474,7 +497,7 @@ func (t Type) arrow() string {
 		clr = colorizer.Red
 	case CreateProcess, CreateFile, WriteFile, RenameFile, SetFileInformation,
 		RegCreateKey, RegSetValue, CreateThread, SetThreadContext, VirtualAlloc,
-		MapViewOfSection, Connect, Accept, Send:
+		MapViewOfSection, Connect, Accept, Send, CreateIoDevice, DeviceIoControl:
 		clr = colorizer.Amber
 	case ReadFile, EnumDirectory, LoadModule, RegOpenKey, RegQueryKey, RegQueryValue,
 		OpenProcess, OpenThread, Recv:

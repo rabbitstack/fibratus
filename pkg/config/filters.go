@@ -199,6 +199,7 @@ type RulesCompileResult struct {
 	HasVAMapEvents    bool
 	HasDNSEvents      bool
 	HasAuditAPIEvents bool
+	HasDeviceIOEvents bool
 	UsedEvents        []event.Type
 	NumberRules       int
 	Approvers         Approvers
@@ -282,6 +283,7 @@ func (r RulesCompileResult) String() string {
 		HasVAMapEvents: %t
 		HasAuditAPIEvents: %t
 		HasDNSEvents: %t
+		HasDeviceIOEvents: %t
 		Events: %s
 		Approvers: %s`,
 		r.HasProcEvents,
@@ -294,6 +296,7 @@ func (r RulesCompileResult) String() string {
 		r.HasVAMapEvents,
 		r.HasAuditAPIEvents,
 		r.HasDNSEvents,
+		r.HasDeviceIOEvents,
 		strings.Join(events, ", "),
 		r.Approvers,
 	)

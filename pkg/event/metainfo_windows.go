@@ -101,6 +101,9 @@ var table = [MaxEvent]Info{
 	VirtualFree:           {Name: "VirtualFree", Category: Memory, Source: SystemLogger, Description: "Releases or decommits a region of memory within the process virtual address space", Params: params.VirtualFreeDescriptor},
 
 	CreateSymbolicLinkObject: {Name: "CreateSymbolicLinkObject", Category: Object, Source: SecurityTelemetryLogger, Description: "Creates the symbolic link within the object manager directory", Params: params.CreateSymbolicLinkObjectDescriptor},
+
+	CreateIoDevice:  {Name: "CreateIoDevice", Category: Device, Source: SecurityTelemetryLogger, Description: "Creates the I/O device object", Params: params.CreateIoDeviceDescriptor},
+	DeviceIoControl: {Name: "DeviceIoControl", Category: Device, Source: SecurityTelemetryLogger, Description: "Sends the I/O control code to the device driver", Params: params.DeviceIoControlDescriptor},
 }
 
 // GetTypesInfo returns event types metadata excluding only-state events.

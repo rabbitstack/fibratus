@@ -25,8 +25,10 @@
 package probe
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -66,6 +68,9 @@ const (
 
 	// eventTimeout bounds the wait for the events produced by a test.
 	eventTimeout = 90 * time.Second
+
+	// nullDevice is the device object of the inbox Null driver.
+	nullDevice = `\Device\Null`
 )
 
 var (
@@ -422,6 +427,32 @@ func createFileTransacted(path string) error {
 	}
 	// the transaction is never committed, so no file is left behind
 	return windows.CloseHandle(h)
+}
+
+// sendIoctl sends a random I/O control code to the Null device and returns it. The
+// kernel reports a code only once per device object, so a fixed one would only be
+// reported by the first test run after boot.
+func sendIoctl(t *testing.T) uint32 {
+	t.Helper()
+	name, err := windows.NewNTUnicodeString(nullDevice)
+	require.NoError(t, err)
+	attrs := &windows.OBJECT_ATTRIBUTES{
+		Length:     uint32(unsafe.Sizeof(windows.OBJECT_ATTRIBUTES{})),
+		ObjectName: name,
+		Attributes: windows.OBJ_CASE_INSENSITIVE,
+	}
+	var h windows.Handle
+	var iosb windows.IO_STATUS_BLOCK
+	require.NoError(t, windows.NtCreateFile(&h, windows.GENERIC_READ|windows.SYNCHRONIZE, attrs, &iosb, nil,
+		0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_OPEN, windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0))
+	defer func() { _ = windows.CloseHandle(h) }()
+
+	// an unknown device type with a function from the vendor range
+	code := uint32(0x220000 | (0x800+rand.N(0x800))<<2)
+	var n uint32
+	// the driver rejects the request, which is reported nonetheless
+	_ = windows.DeviceIoControl(h, code, nil, 0, nil, 0, &n, nil)
+	return code
 }
 
 func TestProbeStartTraces(t *testing.T) {
@@ -995,6 +1026,57 @@ func TestProbeCallstackEnrichment(t *testing.T) {
 			match: func(e *event.Event) bool {
 				return ownEvent(e, event.OpenThread) && targetsCurrentProcess(e) &&
 					hasFrame(e, "kernelbase.dll!openthread")
+			},
+		},
+	})
+}
+
+// kernelHasDeviceEvents determines if the kernel is able to report device
+// events. Server editions carry the events, but never enable them at boot.
+func kernelHasDeviceEvents(t *testing.T) bool {
+	t.Helper()
+	const workstation = 1 // VER_NT_WORKSTATION
+	if windows.RtlGetVersion().ProductType != workstation {
+		return false
+	}
+	krnl, err := os.ReadFile(filepath.Join(os.Getenv("windir"), "System32", "ntoskrnl.exe"))
+	require.NoError(t, err)
+	return bytes.Contains(krnl, []byte("Ast.DeviceCreated")) && bytes.Contains(krnl, []byte("Ast.IoctlCalled"))
+}
+
+func TestProbeDeviceEvents(t *testing.T) {
+	requireElevated(t)
+	if !kernelHasDeviceEvents(t) {
+		t.Skip("the kernel doesn't report device events")
+	}
+	keepCurrentProcessEvents(t)
+
+	cfg := integrationConfig(func(c *config.Config) {
+		c.EventSource.EnableThreadEvents = true
+		c.EventSource.EnableModuleEvents = true
+		c.EventSource.EnableDeviceIOEvents = true
+		c.EventSource.StackEnrichment = true
+		c.SymbolizeKernelAddresses = true
+	})
+
+	_, collector := startProbe(t, cfg, nil, func(psnap ps.Snapshotter) []EventHandler {
+		return []EventHandler{newSymbolizer(t, cfg, psnap)}
+	})
+
+	// let the rundown seed the modules used in symbolization
+	time.Sleep(time.Second * 20)
+
+	var code uint32
+
+	runScenarios(t, collector, []scenario{
+		{
+			name: "device io control",
+			gen:  func(t *testing.T) { code = sendIoctl(t) },
+			match: func(e *event.Event) bool {
+				return e.Type == event.DeviceIoControl && e.CurrentPid() &&
+					e.GetParamAsString(params.DeviceName) == nullDevice &&
+					e.Params.GetUint32ByName(params.IoControlCode) == code &&
+					hasFrame(e, "kernelbase.dll!deviceiocontrol")
 			},
 		},
 	})

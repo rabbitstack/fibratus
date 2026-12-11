@@ -35,6 +35,8 @@ Stack enrichment is applied to the following event types:
 - `OpenProcess`
 - `OpenThread`
 - `CreateSymbolicLinkObject`
+- `CreateIoDevice`
+- `DeviceIoControl`
 - `SubmitThreadpoolWork`
 - `SubmitThreadpoolCallback`
 - `SetThreadpoolTimer`

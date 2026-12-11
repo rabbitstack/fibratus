@@ -126,6 +126,7 @@ These options are defined in the `eventsource` section of the configuration file
 * `enable-audit-api` collect kernel audit API calls
 * `enable-mem` collect memory events
 * `enable-dns` collect DNS telemetry
+* `enable-device-io` collect device object creation and I/O control telemetry
 * `enable-threadpool` collect thread pool telemetry
 
 Disabling unnecessary categories helps reduce both event volume and processing cost.

@@ -27,6 +27,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/windows"
 )
 
 func TestEnumDevices(t *testing.T) {
@@ -41,4 +42,20 @@ func TestEnumDevices(t *testing.T) {
 		}
 	}
 	assert.True(t, ntoskrnlFound)
+}
+
+func TestEnumDeviceObjects(t *testing.T) {
+	devs, err := EnumDeviceObjects()
+	require.NoError(t, err)
+	require.NotEmpty(t, devs)
+
+	var null *DeviceObject
+	for i, dev := range devs {
+		require.True(t, strings.HasPrefix(dev.Path, DeviceDirectory+`\`), dev.Path)
+		require.Equal(t, windows.UTF16ToString(dev.Tail), filepath.Base(dev.Path))
+		if dev.Path == `\Device\Null` {
+			null = &devs[i]
+		}
+	}
+	require.NotNil(t, null)
 }
