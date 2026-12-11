@@ -20,17 +20,25 @@ package probe
 
 import (
 	"context"
+	"expvar"
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/health"
+	"github.com/rabbitstack/fibratus/pkg/pipeline"
 	log "github.com/sirupsen/logrus"
 )
 
 const (
 	defaultConsumerChanSize = 50
+
+	// pipelineTimeout is how long the drainer may go without a round before
+	// the sink is considered wedged.
+	pipelineTimeout = time.Minute
 )
 
 // EventConsumer defines a probe event consumer that receives and processes
@@ -39,6 +47,7 @@ type EventConsumer struct {
 	consumer     EventConsumerHandler
 	eventCh      chan *event.Event
 	eventDropped atomic.Int64
+	eventSent    atomic.Uint64
 }
 
 // Start runs the consumer loop and handles incoming events.
@@ -68,6 +77,9 @@ type PlatformProbe struct {
 	eventConsumers [event.MaxEvent + 1][]*EventConsumer // listen specific events
 
 	config *config.Config
+
+	health  *health.Supervisor
+	onFatal func(health.WatchdogID, string)
 }
 
 // AddEventConsumer adds a new event consumer to the probe's consumers.
@@ -127,10 +139,81 @@ func (p *PlatformProbe) sendEventToConsumers(event *event.Event) error {
 	for _, pc := range p.eventConsumers[event.Type] {
 		select {
 		case pc.eventCh <- event.Clone():
+			pc.eventSent.Add(1)
 		default:
 			pc.eventDropped.Add(1)
 		}
 	}
 
 	return nil
+}
+
+// consumerLoad returns the cumulative number of events the consumers dropped
+// and were offered. It feeds the pressure monitor of the pipeline watchdog.
+func (p *PlatformProbe) consumerLoad() (dropped, offered uint64) {
+	for _, pc := range p.consumers {
+		d := uint64(pc.eventDropped.Load())
+		dropped += d
+		offered += d + pc.eventSent.Load()
+	}
+	return dropped, offered
+}
+
+// healthOptions configures the pipeline watchdog. Sustained consumer drops
+// degrade it. A restart doesn't cure a slow consumer, so it is only reported.
+func (p *PlatformProbe) healthOptions() []health.Option {
+	return []health.Option{health.WithPressure(health.PressureConfig{Counters: p.consumerLoad})}
+}
+
+// SetFatalHandler sets the function called once a watchdog fails for good. A
+// source that can't be brought back or a wedged pipeline ends up there. It
+// must be set before Start.
+func (p *PlatformProbe) SetFatalHandler(fn func(id health.WatchdogID, reason string)) {
+	p.onFatal = fn
+}
+
+// supervise registers the pipeline watchdog and the sources added by register,
+// and starts the supervisor. The pipeline is not restartable. A wedged sink
+// leaves the process state untrustworthy, so it fails and is reported.
+func (p *PlatformProbe) supervise(ctx context.Context, pl *pipeline.Pipeline, register func(*health.Supervisor) error) error {
+	s := health.NewSupervisor(health.Config{Logger: log.StandardLogger(), OnFatal: p.onFatal})
+	if err := s.Register(pl, health.Options{Timeout: pipelineTimeout}); err != nil {
+		return err
+	}
+	if register != nil {
+		if err := register(s); err != nil {
+			return err
+		}
+	}
+	publishHealth(s)
+	s.Start(ctx)
+	p.health = s
+	return nil
+}
+
+// stopSupervising stops the supervisor before the sources are shut down, so
+// an intentional stop is never mistaken for a wedge.
+func (p *PlatformProbe) stopSupervising() {
+	if p.health != nil {
+		p.health.Stop()
+	}
+}
+
+var (
+	healthOnce       sync.Once
+	healthSupervisor atomic.Pointer[health.Supervisor]
+)
+
+// publishHealth exposes the watchdog reports of the latest supervisor under
+// the health variable.
+func publishHealth(s *health.Supervisor) {
+	healthSupervisor.Store(s)
+	healthOnce.Do(func() {
+		expvar.Publish("health", expvar.Func(func() any {
+			if s := healthSupervisor.Load(); s != nil {
+				return s.Reports()
+			}
+			return nil
+		}))
+	})
 }
