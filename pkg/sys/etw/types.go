@@ -791,7 +791,9 @@ func (e *EventRecord) ConsumeUTF16String(offset uint16) string {
 // event buffer and holds exactly (BufferLen-offset)/2 elements. A trailing odd byte is ignored.
 func (e *EventRecord) ConsumeRawUTF16String(offset uint16) []uint16 {
 	b := e.buf()
-	if int(offset) >= len(b) {
+	// fewer than two bytes can't hold a code unit, so the
+	// length below would go negative and unsafe.Slice would panic
+	if int(offset)+2 > len(b) {
 		return nil
 	}
 	length := e.BufferLen - offset

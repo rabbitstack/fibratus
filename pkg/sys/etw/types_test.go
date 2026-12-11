@@ -287,6 +287,10 @@ func TestConsumeUTF16String(t *testing.T) {
 
 	assert.Nil(t, ev.ConsumeRawUTF16String(6))
 	assert.Nil(t, ev.ConsumeRawUTF16String(65535))
+	assert.NotPanics(t, func() {
+		assert.Nil(t, ev.ConsumeRawUTF16String(5), "a single byte is left")
+	})
+	assert.Equal(t, "", ev.ConsumeUTF16String(5))
 
 	raw := ev.ConsumeRawUTF16String(0)
 	assert.Equal(t, []uint16{'a', 'b'}, raw)
