@@ -128,6 +128,31 @@ func ControlTrace(handle TraceHandle, name string, guid windows.GUID, operation 
 	return nil
 }
 
+// maxSessionNameSize is the longest session or log file name, in characters.
+const maxSessionNameSize = 1024
+
+// queryProps is the properties block of a query. ETW writes the session and
+// log file names after the fixed part, so their room must be reserved.
+type queryProps struct {
+	EventTraceProperties
+	loggerName  [maxSessionNameSize]uint16
+	logFileName [maxSessionNameSize]uint16
+}
+
+// QueryTrace returns the current properties and statistics of the session,
+// such as the lost events and the free buffers. The counters are cumulative
+// since the session started.
+func QueryTrace(name string) (EventTraceProperties, error) {
+	var props queryProps
+	props.Wnode.BufferSize = uint32(unsafe.Sizeof(props))
+	props.LoggerNameOffset = uint32(unsafe.Offsetof(props.loggerName))
+	props.LogFileNameOffset = uint32(unsafe.Offsetof(props.logFileName))
+	if err := controlTrace(TraceHandle(0), name, &props.EventTraceProperties, Query); err != nil {
+		return EventTraceProperties{}, os.NewSyscallError("ControlTrace", err)
+	}
+	return props.EventTraceProperties, nil
+}
+
 // StopTrace stops the provided trace.
 func StopTrace(name string, guid windows.GUID) error {
 	return ControlTrace(TraceHandle(0), name, guid, Stop)

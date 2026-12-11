@@ -560,3 +560,8 @@ func FuzzReadCountedUTF16(f *testing.F) {
 		runtime.KeepAlive(backing)
 	})
 }
+
+func TestQueryTraceOfMissingSession(t *testing.T) {
+	_, err := QueryTrace("fibratus-no-such-session")
+	require.Error(t, err)
+}
