@@ -147,6 +147,13 @@ type trace struct {
 
 	// callback is callback function invoked on each ETW event
 	callback EventCallback
+
+	// eventCallback and bufferCallback are the native callback
+	// trampolines. The runtime never frees them and caps their
+	// number, so they are created once and reused when the session
+	// is reopened after a restart.
+	eventCallback  uintptr
+	bufferCallback uintptr
 }
 
 func (t *trace) Name() string            { return t.name }
@@ -163,9 +170,13 @@ func (t *trace) Flush() error {
 }
 
 func (t *trace) Open() error {
+	if t.eventCallback == 0 {
+		t.eventCallback = windows.NewCallback(t.processEventCallback)
+		t.bufferCallback = windows.NewCallback(t.bufferStatsCallback)
+	}
 	logfile := etw.NewEventTraceLogfile(t.name)
-	logfile.SetEventCallback(windows.NewCallback(t.processEventCallback))
-	logfile.SetBufferCallback(windows.NewCallback(t.bufferStatsCallback))
+	logfile.SetEventCallback(t.eventCallback)
+	logfile.SetBufferCallback(t.bufferCallback)
 	logfile.SetModes(etw.ProcessTraceModeRealtime | etw.ProcessTraceModeEventRecord)
 
 	t.traceHandle = etw.OpenTrace(logfile)
@@ -184,7 +195,11 @@ func (t *trace) Process(callback EventCallback, errs chan error) {
 	}
 	t.errs = errs
 	t.callback = callback
-	t.errs <- etw.ProcessTrace(t.traceHandle)
+	// the reader of errs may be gone at shutdown, so never block the exit
+	select {
+	case t.errs <- etw.ProcessTrace(t.traceHandle):
+	default:
+	}
 }
 
 func (t *trace) Close() error {
@@ -401,6 +416,9 @@ func (t *KernelTrace) Start() error {
 func (t *KernelTrace) SetKernelEventFlags(flags etw.EventTraceFlags) {
 	t.kernelEventFlags = flags
 }
+
+// KernelEventFlags returns the flags the session is started with.
+func (t *KernelTrace) KernelEventFlags() etw.EventTraceFlags { return t.kernelEventFlags }
 
 func (*KernelTrace) CaptureState() error { return nil }
 
