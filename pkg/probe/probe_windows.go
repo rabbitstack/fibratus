@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -37,6 +36,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/filter"
 	"github.com/rabbitstack/fibratus/pkg/fs"
+	"github.com/rabbitstack/fibratus/pkg/health"
 	"github.com/rabbitstack/fibratus/pkg/pipeline"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/sys"
@@ -59,6 +59,18 @@ import (
 
 // maxEnqueuedIORequests defines the maximum inflight I/O requests
 const maxEnqueuedIORequests = 200
+
+const (
+	// sourceTimeout is how long a session with continuous flow may go
+	// without a record before it is restarted.
+	sourceTimeout = 3 * time.Minute
+	// noEventsTimeout is how long a session with continuous flow may
+	// go without a record before it is reported unhealthy.
+	noEventsTimeout = time.Minute
+	// eventDelay bounds the age of the newest event. An older one
+	// means the processing is behind.
+	eventDelay = 30 * time.Second
+)
 
 // Probe is the Windows event source. It consumes the records of the NT Kernel
 // Logger and the security telemetry ETW sessions, maintains the state required to
@@ -260,33 +272,10 @@ func (p *Probe) Start() error {
 		return err
 	}
 
-	handlePanic := func() {
-		if r := recover(); r != nil {
-			buf := make([]byte, 1<<20)
-			n := runtime.Stack(buf, true)
-			log.Fatalf("panic in trace processing goroutine: %v\n%s", r, buf[:n])
-		}
-	}
-
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
-		defer handlePanic()
-		log.Infof("starting trace [%s]", p.userTrace.Trace.Name())
-		p.userTrace.Trace.Process(func(rec *etw.EventRecord) error {
-			return p.ProcessEvent(rec, p.userTrace)
-		}, p.errs)
-	}()
-
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
-		defer handlePanic()
-		log.Infof("starting trace [%s]", p.kernelTrace.Trace.Name())
-		p.kernelTrace.Trace.Process(func(rec *etw.EventRecord) error {
-			return p.ProcessEvent(rec, p.kernelTrace)
-		}, p.errs)
-	}()
+	processUser := func(rec *etw.EventRecord) error { return p.ProcessEvent(rec, p.userTrace) }
+	processKernel := func(rec *etw.EventRecord) error { return p.ProcessEvent(rec, p.kernelTrace) }
+	p.userTrace.start(&p.wg, processUser, p.errs)
+	p.kernelTrace.start(&p.wg, processKernel, p.errs)
 
 	p.wg.Add(1)
 	go func() {
@@ -296,7 +285,7 @@ func (p *Probe) Start() error {
 			case <-p.ctx.Done():
 				return
 			case err := <-p.errs:
-				if err != nil && !errors.Is(err, filter.ErrEventFilteredOut) {
+				if err != nil && !errors.Is(err, filter.ErrEventFilteredOut) && !errors.Is(err, pipeline.ErrClosed) {
 					log.Errorf("probe runtime error: %v", err)
 				}
 			}
@@ -313,12 +302,39 @@ func (p *Probe) Start() error {
 		pc.Start(p.ctx, &p.wg)
 	}
 
-	return nil
+	// Both sessions emit a steady stream on a live host, so a silent one is wedged.
+	flow := health.FlowConfig{NoEventsTimeout: noEventsTimeout, EventDelayTimeout: eventDelay}
+	p.userTrace.flow, p.kernelTrace.flow = flow, flow
+
+	return p.supervise(p.ctx, p.pipeline, func(s *health.Supervisor) error {
+		deps := []health.WatchdogID{health.Pipeline}
+		err := s.Register(p.userTrace, health.Options{
+			Timeout:   sourceTimeout,
+			DependsOn: deps,
+			Restart: func(ctx context.Context) error {
+				return p.userTrace.restart(ctx, &p.wg, processUser, p.errs)
+			},
+		})
+		if err != nil {
+			return err
+		}
+		return s.Register(p.kernelTrace, health.Options{
+			Timeout:   sourceTimeout,
+			DependsOn: deps,
+			Restart: func(ctx context.Context) error {
+				return p.kernelTrace.restart(ctx, &p.wg, processKernel, p.errs)
+			},
+		})
+	})
 }
 
 // Close flushes and stops the trace sessions, closes the pipeline, and waits for
 // all probe goroutines to terminate.
 func (p *Probe) Close() error {
+	p.userTrace.MarkTerminated()
+	p.kernelTrace.MarkTerminated()
+	p.stopSupervising()
+
 	// Flush and stop the user trace
 	if err := p.userTrace.Shutdown(); err != nil {
 		return err
@@ -1188,6 +1204,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config) (*Pro
 
 	pipeConfig := pipeline.DefaultConfig(2)
 	pipeConfig.Sink = p
+	pipeConfig.Health = p.healthOptions()
 
 	var err error
 	p.pipeline, err = pipeline.New(pipeConfig)
@@ -1195,8 +1212,8 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config) (*Pro
 		return nil, err
 	}
 
-	p.userTrace = newTrace(libetw.NewUserTrace(config), pipeline.SourceUser, p.pipeline)
-	p.kernelTrace = newTrace(libetw.NewKernelTrace(config), pipeline.SourceKernel, p.pipeline)
+	p.userTrace = newTrace(libetw.NewUserTrace(config), pipeline.SourceUser, health.UserTrace, p.pipeline)
+	p.kernelTrace = newTrace(libetw.NewKernelTrace(config), pipeline.SourceKernel, health.KernelTrace, p.pipeline)
 
 	if config.EventSource.StackEnrichment {
 		p.linker = NewCallstackLinker(p)

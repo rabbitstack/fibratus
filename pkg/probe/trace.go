@@ -21,19 +21,40 @@
 package probe
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	libetw "github.com/rabbitstack/fibratus/internal/etw"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/health"
 	"github.com/rabbitstack/fibratus/pkg/pipeline"
 	"github.com/rabbitstack/fibratus/pkg/sys/etw"
+	"github.com/rabbitstack/fibratus/pkg/util/filetime"
+	log "github.com/sirupsen/logrus"
 )
 
 // Trace is a probe's wrapper around the native ETW trace API with
 // an extra state and operations for decoding and publishing events
 // to the pipeline.
+//
+// Trace is also the health watchdog of its session. The processing
+// goroutine beats on the event time of the records, and the session
+// is restarted when it stops or, with continuous flow, goes silent.
 type Trace[T libetw.Trace] struct {
+	health.Heartbeater
+
+	lastEvent health.MaxStamp   // newest event timestamp of this source (ns)
+	nextBeat  int64             // event-time deadline for the next beat. Callback goroutine only.
+	flow      health.FlowConfig // zero when the session has no continuous flow
+	stopped   atomic.Bool       // ProcessTrace returned while the trace was not terminated
+	done      chan struct{}     // closed when the processing goroutine exits
+	mu        sync.Mutex        // serializes restart and shutdown
+
 	Trace T
 
 	decoder  *event.ParamDecoder
@@ -77,8 +98,10 @@ func WithInitFunc(fn func(*event.Event)) PubOption {
 }
 
 // newTrace wraps the trace, publishing its events to the pipeline as the given source.
-func newTrace[T libetw.Trace](t T, id pipeline.SourceID, pipeline *pipeline.Pipeline) *Trace[T] {
-	return &Trace[T]{Trace: t, id: id, pipeline: pipeline, decoder: &event.ParamDecoder{}}
+func newTrace[T libetw.Trace](t T, id pipeline.SourceID, wid health.WatchdogID, pipeline *pipeline.Pipeline) *Trace[T] {
+	tr := &Trace[T]{Trace: t, id: id, pipeline: pipeline, decoder: &event.ParamDecoder{}}
+	tr.InitHeartbeat(wid)
+	return tr
 }
 
 // Run starts the tracing session, opens it for consumption, and requests the state
@@ -93,9 +116,30 @@ func (t *Trace[T]) Run() error {
 	return t.Trace.CaptureState()
 }
 
-// Shutdown flushes, closes, and stops the tracing session. All three operations
-// are attempted and their errors are joined.
+// shutdownWait bounds the wait for the processing goroutine to drain the
+// records the session still had buffered when it was stopped.
+const shutdownWait = 5 * time.Second
+
+// Shutdown marks the trace terminated, then flushes, closes, and stops the
+// tracing session. All three operations are attempted and their errors are joined.
+// It returns after the processing goroutine has exited, so no record is published
+// once the caller closes the pipeline. A callback wedged past shutdownWait is left behind.
 func (t *Trace[T]) Shutdown() error {
+	t.MarkTerminated()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	err := t.shutdown()
+	if t.done != nil {
+		select {
+		case <-t.done:
+		case <-time.After(shutdownWait):
+			err = errors.Join(err, fmt.Errorf("trace [%s] processing did not stop within %s", t.Trace.Name(), shutdownWait))
+		}
+	}
+	return err
+}
+
+func (t *Trace[T]) shutdown() error {
 	var errs []error
 
 	if err := t.Trace.Flush(); err != nil {
@@ -142,4 +186,106 @@ func (t *Trace[T]) Publish(rec *etw.EventRecord, options ...PubOption) error {
 
 	t.pipeline.Publish(t.id, evt)
 	return nil
+}
+
+// beatInterval is how much event time passes between two beats of a session.
+const beatInterval = health.Resolution
+
+// beat records the liveness of the session. It runs for every record, so it
+// costs one comparison and touches the atomics once per beatInterval of event
+// time. The timestamp is stamped by ETW, not by the provider.
+func (t *Trace[T]) beat(ts uint64) {
+	ns := filetime.Nanoseconds(ts)
+	if ns < t.nextBeat {
+		return
+	}
+	t.nextBeat = ns + beatInterval
+	t.Heartbeat()
+	t.lastEvent.Observe(ns)
+}
+
+// start spawns the goroutine that consumes the session and hands every record
+// to fn. The session must be running.
+func (t *Trace[T]) start(wg *sync.WaitGroup, fn libetw.EventCallback, errs chan error) {
+	t.stopped.Store(false)
+	t.nextBeat = 0
+	done := make(chan struct{})
+	t.done = done
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(done)
+		defer func() {
+			if r := recover(); r != nil {
+				buf := make([]byte, 1<<20)
+				n := runtime.Stack(buf, true)
+				log.Fatalf("panic in trace processing goroutine: %v\n%s", r, buf[:n])
+			}
+		}()
+		log.Infof("starting trace [%s]", t.Trace.Name())
+		t.Trace.Process(func(rec *etw.EventRecord) error {
+			t.beat(rec.Header.Timestamp)
+			return fn(rec)
+		}, errs)
+		if !t.IsTerminated() {
+			t.stopped.Store(true)
+		}
+	}()
+}
+
+// restart tears the session down, waits for the processing goroutine to exit,
+// and brings the session back. A callback wedged in the pipeline never lets the
+// goroutine exit. The wait then outlives ctx and the supervisor escalates.
+func (t *Trace[T]) restart(ctx context.Context, wg *sync.WaitGroup, fn libetw.EventCallback, errs chan error) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.IsTerminated() {
+		return nil
+	}
+
+	// the session is usually gone already, so errors are expected
+	if err := t.shutdown(); err != nil {
+		if t.stopped.Load() {
+			// the session is already gone, so the teardown calls are expected to fail
+			log.Debugf("trace [%s] was stopped externally: %v", t.Trace.Name(), err)
+		} else {
+			log.Warnf("restarting trace [%s]: %v", t.Trace.Name(), err)
+		}
+	}
+	select {
+	case <-t.done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil || t.IsTerminated() {
+		return err
+	}
+
+	t.lastEvent.Reset()
+	if err := t.Run(); err != nil {
+		return err
+	}
+	t.start(wg, fn, errs)
+	return nil
+}
+
+// IsHealthy reports a stopped trace, then applies the event-flow rules.
+func (t *Trace[T]) IsHealthy(age int64) (health.HealthReason, bool) {
+	if t.stopped.Load() {
+		return health.ReasonSourceStopped, false
+	}
+	return t.flow.Check(age, t.lastEvent.Load(), time.Now())
+}
+
+// IsTimedout is true at once for a stopped session. A threat actor that stops
+// the session must not get the whole heartbeat timeout for free.
+func (t *Trace[T]) IsTimedout(lastHeartbeat, timeout, age int64) bool {
+	return t.stopped.Load() || t.Heartbeater.IsTimedout(lastHeartbeat, timeout, age)
+}
+
+// IsTimeoutEnabled is false for a running session without continuous flow.
+// A quiet host is otherwise indistinguishable from a wedged session.
+func (t *Trace[T]) IsTimeoutEnabled() bool {
+	return t.stopped.Load() || t.flow.NoEventsTimeout > 0
 }

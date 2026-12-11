@@ -247,6 +247,10 @@ func (p *Probe) Start() error {
 		return errors.Join(fmt.Errorf("capturing process state: %w", err), p.Close())
 	}
 
+	if err := p.supervise(p.ctx, p.pipeline, nil); err != nil {
+		return errors.Join(err, p.Close())
+	}
+
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
@@ -299,6 +303,7 @@ func (p *Probe) startPipeline() {
 // more than once.
 func (p *Probe) Close() error {
 	p.closeOnce.Do(func() {
+		p.stopSupervising()
 		// no more records are produced and the ring buffer is drained
 		err := p.manager.Close()
 		p.sourceWG.Wait()
@@ -874,6 +879,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config) (*Pro
 	c.Lag = pipelineLag
 	c.Slack = pipelineSlack
 	c.Sink = p
+	c.Health = p.healthOptions()
 	c.OnPanic = func(evt *event.Event, v any) {
 		log.Errorf("panic while handling event %s: %v\n%s", evt.Type, v, debug.Stack())
 	}
