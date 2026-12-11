@@ -84,7 +84,10 @@ func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
 		return nil, err
 	}
 
-	return &Sensor{App: app, engine: engine}, nil
+	s := &Sensor{App: app, engine: engine}
+	app.setFatalExit(s.Shutdown)
+
+	return s, nil
 }
 
 // Run registers the rule engine and starts the probe.
@@ -130,7 +133,10 @@ func NewCLI(cfg *config.Config, options ...Option) (*CLI, error) {
 		return nil, err
 	}
 
-	return &CLI{App: app}, nil
+	c := &CLI{App: app}
+	app.setFatalExit(c.Shutdown)
+
+	return c, nil
 }
 
 // Run applies the filter given in the CLI argument and starts forwarding

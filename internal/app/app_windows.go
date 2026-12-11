@@ -130,7 +130,10 @@ func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
 		return nil, err
 	}
 
-	return &Sensor{App: app, engine: engine, hsnap: hsnap}, nil
+	s := &Sensor{App: app, engine: engine, hsnap: hsnap}
+	app.setFatalExit(s.Shutdown)
+
+	return s, nil
 }
 
 // Run registers the event handlers and consumers, and starts the probe.
@@ -292,7 +295,10 @@ func NewCLI(cfg *config.Config, options ...Option) (*CLI, error) {
 		return nil, err
 	}
 
-	return &CLI{App: app, hsnap: hsnap}, nil
+	c := &CLI{App: app, hsnap: hsnap}
+	app.setFatalExit(c.Shutdown)
+
+	return c, nil
 }
 
 // Run opens the event source to start consuming events. Depending on whether
