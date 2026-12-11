@@ -42,10 +42,16 @@ type fakeTrace struct {
 	mu     sync.Mutex
 	quit   chan struct{}
 	starts atomic.Int32
+	stats  chan libetw.Stats
 }
 
 func newFakeTrace() *fakeTrace {
-	return &fakeTrace{recs: make(chan *etw.EventRecord), acks: make(chan struct{}), quit: make(chan struct{})}
+	return &fakeTrace{
+		recs:  make(chan *etw.EventRecord),
+		acks:  make(chan struct{}),
+		quit:  make(chan struct{}),
+		stats: make(chan libetw.Stats, 1),
+	}
 }
 
 func (f *fakeTrace) Start() error {
@@ -91,11 +97,12 @@ func (f *fakeTrace) Process(cb libetw.EventCallback, errs chan error) {
 	}
 }
 
-func (*fakeTrace) CaptureState() error     { return nil }
-func (*fakeTrace) IsStarted() bool         { return true }
-func (*fakeTrace) IsRunning() bool         { return true }
-func (*fakeTrace) Name() string            { return "fake" }
-func (*fakeTrace) Handle() etw.TraceHandle { return 0 }
+func (*fakeTrace) CaptureState() error          { return nil }
+func (*fakeTrace) IsStarted() bool              { return true }
+func (*fakeTrace) IsRunning() bool              { return true }
+func (*fakeTrace) Name() string                 { return "fake" }
+func (*fakeTrace) Handle() etw.TraceHandle      { return 0 }
+func (f *fakeTrace) Stats() <-chan libetw.Stats { return f.stats }
 
 // send delivers a record and returns once the callback has handled it.
 func (f *fakeTrace) send(ns int64) {

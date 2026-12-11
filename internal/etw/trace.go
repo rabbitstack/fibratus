@@ -111,6 +111,9 @@ type Trace interface {
 	Name() string
 	// Handle returns the trace control handle.
 	Handle() etw.TraceHandle
+
+	// Stats returns the channel that receives the session statistics.
+	Stats() <-chan Stats
 }
 
 // trace encaplusates the main building blocks and operations
@@ -154,6 +157,17 @@ type trace struct {
 	// is reopened after a restart.
 	eventCallback  uintptr
 	bufferCallback uintptr
+
+	// stats receives the latest statistics sample
+	stats  chan Stats
+	sample StatsSample
+
+	statsQuit chan struct{}
+	statsDone chan struct{}
+}
+
+func newTraceBase(name string, guid windows.GUID, config *config.Config) trace {
+	return trace{name: name, guid: guid, config: config, stats: make(chan Stats, 1)}
 }
 
 func (t *trace) Name() string            { return t.name }
@@ -162,6 +176,7 @@ func (t *trace) IsStarted() bool         { return t.controlHandle.IsValid() }
 func (t *trace) IsRunning() bool         { return etw.ControlTrace(0, t.name, t.guid, etw.Query) == nil }
 
 func (t *trace) Stop() error {
+	t.stopStats()
 	return etw.StopTrace(t.name, t.guid)
 }
 
@@ -299,7 +314,7 @@ func WithEventFilterDescriptors(descriptors ...etw.EventFilterDescriptor) Option
 
 // NewKernelTrace creates a new NT Kernel Logger trace.
 func NewKernelTrace(config *config.Config) *KernelTrace {
-	t := &KernelTrace{trace: trace{guid: etw.KernelTraceControlGUID, name: etw.KernelLoggerSession, config: config}, stackExtensions: NewStackExtensions(config.EventSource)}
+	t := &KernelTrace{trace: newTraceBase(etw.KernelLoggerSession, etw.KernelTraceControlGUID, config), stackExtensions: NewStackExtensions(config.EventSource)}
 
 	t.stackExtensions.EnableProcessCallstack()
 	t.stackExtensions.EnableRegistryCallstack()
@@ -315,7 +330,7 @@ func NewKernelTrace(config *config.Config) *KernelTrace {
 // The providers to be run inside the session can be given in the last argument
 // or added by the AddProvider method.
 func NewUserTrace(config *config.Config, providers ...ProviderInfo) *UserTrace {
-	t := &UserTrace{trace: trace{name: etw.SecurityTelemetrySession, config: config}, Providers: make([]ProviderInfo, 0)}
+	t := &UserTrace{trace: newTraceBase(etw.SecurityTelemetrySession, windows.GUID{}, config), Providers: make([]ProviderInfo, 0)}
 	t.Providers = providers
 	return t
 }
@@ -344,7 +359,16 @@ func (t *UserTrace) AddProvider(guid windows.GUID, options ...Option) {
 // HasProviders determines if this trace contains providers.
 func (t *UserTrace) HasProviders() bool { return len(t.Providers) > 0 }
 
+// Start starts the session and its statistics sampler.
 func (t *KernelTrace) Start() error {
+	if err := t.start(); err != nil {
+		return err
+	}
+	t.startStats()
+	return nil
+}
+
+func (t *KernelTrace) start() error {
 	if len(t.name) > maxLoggerNameSize {
 		return fmt.Errorf("trace name [%s] is too long", t.name)
 	}
@@ -422,7 +446,16 @@ func (t *KernelTrace) KernelEventFlags() etw.EventTraceFlags { return t.kernelEv
 
 func (*KernelTrace) CaptureState() error { return nil }
 
+// Start starts the session and its statistics sampler.
 func (t *UserTrace) Start() error {
+	if err := t.start(); err != nil {
+		return err
+	}
+	t.startStats()
+	return nil
+}
+
+func (t *UserTrace) start() error {
 	if len(t.name) > maxLoggerNameSize {
 		return fmt.Errorf("trace name [%s] is too long", t.name)
 	}
