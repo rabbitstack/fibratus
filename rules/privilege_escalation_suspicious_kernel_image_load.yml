@@ -1,0 +1,30 @@
+name: Suspicious kernel image load
+id: 1aed24f1-073e-48c1-9e1e-386e83a65caf
+version: 1.0.0
+description: |
+  Identifies an unsigned or untrusted process loading the Windows kernel image (ntoskrnl.exe
+  or its variants) into its address space. Kernel exploits commonly map the kernel image in
+  user space to resolve the offsets of the kernel structures, routines and objects that vary
+  per OS build, and then use them to craft the exploitation primitives.
+labels:
+  tactic.id: TA0004
+  tactic.name: Privilege Escalation
+  tactic.ref: https://attack.mitre.org/tactics/TA0004/
+  technique.id: T1068
+  technique.name: Exploitation for Privilege Escalation
+  technique.ref: https://attack.mitre.org/techniques/T1068/
+
+condition: >
+  load_module and
+  module.name iin ('ntoskrnl.exe', 'ntkrnlmp.exe', 'ntkrnlpa.exe', 'ntkrla57.exe') and
+  (ps.signature.exists = false or ps.signature.trusted = false) and
+  ps.exe not imatches
+      (
+        '?:\\Program Files\\Puppet Labs\\Puppet\\*\\bin\\ruby.exe',
+        '?:\\Program Files\\Puppet Labs\\Puppet\\puppet\\bin\\facter.exe',
+        '?:\\Windows\\SystemApps\\MicrosoftWindows.Client.*\\SearchHost.exe'
+      )
+
+severity: high
+
+min-engine-version: 3.0.0
