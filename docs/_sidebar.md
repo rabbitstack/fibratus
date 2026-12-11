@@ -17,6 +17,7 @@
     * [Network](telemetry/events/network.md)
     * [Handle](telemetry/events/handle.md)
     * [Object](telemetry/events/object.md)
+    * [Device](telemetry/events/device.md)
   * [Callstacks](telemetry/callstacks.md)
   * [Evasions](telemetry/evasions.md)
   * [Filtering](telemetry/filtering.md)

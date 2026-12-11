@@ -1594,3 +1594,63 @@ func initEventRecord(opcode uint8, id uint16, buf []byte, opts ...option) *etw.E
 		Buffer:    uintptr(unsafe.Pointer(&buf[0])),
 	}
 }
+
+func countedUTF16(s string) []byte {
+	u := utf16.Encode([]rune(s))
+	return buildBuf(uint16(len(u)*2), u)
+}
+
+func TestCursorCountedUTF16(t *testing.T) {
+	t.Run("length prefixed", func(t *testing.T) {
+		c := newTestCursor(buildBuf(countedUTF16(`\Device\Null`), uint8(1)))
+		assert.Equal(t, `\Device\Null`, c.CountedUTF16())
+		assert.Equal(t, uint8(1), c.U8())
+		assert.NoError(t, c.Err())
+	})
+	t.Run("zero length", func(t *testing.T) {
+		c := newTestCursor(buildBuf(uint16(0), uint32(7)))
+		assert.Equal(t, "", c.CountedUTF16())
+		assert.Equal(t, uint32(7), c.U32())
+		assert.NoError(t, c.Err())
+	})
+	t.Run("length exceeds buffer", func(t *testing.T) {
+		c := newTestCursor(buildBuf(uint16(40), []byte{'A', 0}))
+		assert.Equal(t, "", c.CountedUTF16())
+		assert.ErrorIs(t, c.Err(), ErrShortBuffer)
+	})
+}
+
+func TestDecodeDeviceEvents(t *testing.T) {
+	const devObject = uint64(0xffffd50f3a7ec2f0)
+
+	t.Run("CreateIoDevice", func(t *testing.T) {
+		buf := buildBuf(uint64(0x80000000), countedUTF16(`\Device\HarddiskVolumeShadowCopy3`), uint32(0x07), uint32(0x100), devObject)
+		r := initEventRecord(0, 0, buf, withProviderID(AttackSurfaceEventGUID))
+		e := &Event{Type: CreateIoDevice, Params: NewParams(CreateIoDevice)}
+		require.NoError(t, DecodeParams(r, e))
+
+		assert.Equal(t, `\Device\HarddiskVolumeShadowCopy3`, e.GetParamAsString(params.DeviceName))
+		assert.Equal(t, "DISK", e.GetParamAsString(params.DeviceType))
+		assert.Equal(t, "DEVICE_SECURE_OPEN", e.GetParamAsString(params.DeviceCharacteristics))
+		assert.Equal(t, devObject, e.Params.GetUint64ByName(params.DeviceObject))
+	})
+
+	t.Run("CreateIoDevice truncated", func(t *testing.T) {
+		buf := buildBuf(uint64(0x80000000), uint16(64), []byte{'A', 0})
+		r := initEventRecord(0, 0, buf, withProviderID(AttackSurfaceEventGUID))
+		e := &Event{Type: CreateIoDevice, Params: NewParams(CreateIoDevice)}
+		assert.ErrorIs(t, DecodeParams(r, e), ErrShortBuffer)
+	})
+
+	t.Run("DeviceIoControl", func(t *testing.T) {
+		buf := buildBuf(uint64(0x80000000), devObject, uint32(0x2d1400), uint64(7454799432968230557), uint32(50))
+		r := initEventRecord(0, 0, buf, withProviderID(AttackSurfaceEventGUID))
+		e := &Event{Type: DeviceIoControl, Params: NewParams(DeviceIoControl)}
+		require.NoError(t, DecodeParams(r, e))
+
+		assert.Equal(t, devObject, e.Params.GetUint64ByName(params.DeviceObject))
+		assert.Equal(t, uint32(0x2d1400), e.Params.GetUint32ByName(params.IoControlCode))
+		// resolved by the probe from the tail hash
+		assert.False(t, e.Params.Contains(params.DeviceName))
+	})
+}

@@ -359,6 +359,9 @@
         "enable-dns": {
           "type": "boolean"
         },
+        "enable-device-io": {
+          "type": "boolean"
+        },
         "stack-enrichment": {
           "type": "boolean"
         },

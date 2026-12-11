@@ -19,9 +19,12 @@
 package event
 
 import (
+	"runtime"
 	"testing"
+	"unsafe"
 
 	"github.com/rabbitstack/fibratus/pkg/sys/etw"
+	"github.com/stretchr/testify/assert"
 	"golang.org/x/sys/windows"
 )
 
@@ -458,6 +461,36 @@ func TestNewTypeFromEventRecord(t *testing.T) {
 			if got != tt.want {
 				t.Fatalf("TypeFromEventRecord() = %v, want %v", got, tt.want)
 			}
+		})
+	}
+}
+
+func TestTypeFromTraceLoggingRecord(t *testing.T) {
+	tests := []struct {
+		schema string
+		want   Type
+	}{
+		{"\x6c\x00\xaa\x00Ast.IoctlCalled\x00", DeviceIoControl},
+		{"\x68\x00\xaa\x00Ast.DeviceCreated\x00", CreateIoDevice},
+		{"\x58\x00\xaa\x00Ast.DeviceSDDLChanged\x00", Unknown},
+		{"\x58\x00\xaa\x00Ast.Ioctl", Unknown},
+		{"", Unknown},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.want.String()+tt.schema, func(t *testing.T) {
+			schema := []byte(tt.schema)
+			item := &etw.EventHeaderExtendedDataItem{ExtType: etw.EventHeaderExtTypeEventSchemaTL, DataSize: uint16(len(schema))}
+			if len(schema) > 0 {
+				item.DataPtr = uint64(uintptr(unsafe.Pointer(&schema[0])))
+			}
+			r := &etw.EventRecord{
+				Header:            etw.EventHeader{ProviderID: AttackSurfaceEventGUID},
+				ExtendedDataCount: 1,
+				ExtendedData:      item,
+			}
+			assert.Equal(t, tt.want, TypeFromEventRecord(r))
+			runtime.KeepAlive(schema)
 		})
 	}
 }

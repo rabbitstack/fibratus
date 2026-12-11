@@ -37,6 +37,9 @@ type Stats struct {
 	FileObjectsUnresolved atomic.Uint64
 
 	KCBUnresolved           atomic.Uint64
+	IODevicesUnresolved     atomic.Uint64
+	IODevicesLoadFailures   atomic.Uint32
+	IODevicesLoaded         atomic.Uint32
 	RegistryDataCompletions atomic.Uint64
 	RegistryDataReads       atomic.Uint64
 
@@ -56,6 +59,9 @@ func (s *Stats) MarshalJSON() ([]byte, error) {
 
 		FileObjectsUnresolved   uint64 `json:"file.objects.unresolved"`
 		KCBUnresolved           uint64 `json:"kcb.unresolved"`
+		IODevicesUnresolved     uint64 `json:"device.names.unresolved"`
+		IODevicesLoadFailures   uint32 `json:"device.load.failures"`
+		IODevicesLoaded         uint32 `json:"device.loaded"`
 		RegistryDataCompletions uint64 `json:"registry.data.completions"`
 		RegistryDataReads       uint64 `json:"registry.data.reads"`
 
@@ -84,6 +90,9 @@ func (s *Stats) MarshalJSON() ([]byte, error) {
 		FileRundowns:            s.FileRundowns.Load(),
 		KCBRundowns:             s.KCBRundowns.Load(),
 		KCBUnresolved:           s.KCBUnresolved.Load(),
+		IODevicesUnresolved:     s.IODevicesUnresolved.Load(),
+		IODevicesLoadFailures:   s.IODevicesLoadFailures.Load(),
+		IODevicesLoaded:         s.IODevicesLoaded.Load(),
 		FileObjectsUnresolved:   s.FileObjectsUnresolved.Load(),
 		RegistryDataCompletions: s.RegistryDataCompletions.Load(),
 		RegistryDataReads:       s.RegistryDataReads.Load(),

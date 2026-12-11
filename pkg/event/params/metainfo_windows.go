@@ -57,9 +57,10 @@ const (
 	WireIP
 	WirePort
 	WireFileTime
-	WireAddrs   // call stack return addresses
-	WireU32Bits // one uint32 that encodes several parameters
-	WireU64Bits // one uint64 that encodes several parameters
+	WireAddrs        // call stack return addresses
+	WireU32Bits      // one uint32 that encodes several parameters
+	WireU64Bits      // one uint64 that encodes several parameters
+	WireCountedUTF16 // uint16 byte length prefix + UTF-16 string without null terminator
 )
 
 // ShiftDir describes the bit shift direction.
@@ -838,6 +839,49 @@ var CreateSymbolicLinkObjectDescriptor = []ParamInfo{
 	{Name: LinkTarget, Type: String, WireFormat: WireUTF16},
 	{Name: DesiredAccess, Type: Flags32, WireFormat: WireU32, Flags: AccessMaskFlags},
 	{Name: NTStatus, Type: Status, WireFormat: WireU32},
+	{Name: Callstack, Type: Slice, FromRecord: func(rec *etw.EventRecord) Value {
+		return Addresses(rec.Callstack())
+	}},
+}
+
+// CreateIoDeviceDescriptor is the parameters schema for the Ast.DeviceCreated TraceLogging event
+// published by the AttackSurfaceMonitor kernel provider when the device object is created.
+// The event metadata defines the binary layout
+//
+//	UInt64        PartA_PrivTags
+//	CountedString DeviceName
+//	UInt32        DeviceType
+//	UInt32        DeviceCharacteristics
+//	HexInt64      DeviceObject
+var CreateIoDeviceDescriptor = []ParamInfo{
+	{WireFormat: WireSkip, Size: 8},
+	{Name: DeviceName, Type: String, WireFormat: WireCountedUTF16},
+	{Name: DeviceType, Type: Enum, WireFormat: WireU32, Enum: DeviceTypes},
+	{Name: DeviceCharacteristics, Type: Flags32, WireFormat: WireU32, Flags: DeviceCharacteristicsFlags},
+	{Name: DeviceObject, Type: Address, WireFormat: WireU64},
+	{Name: Callstack, Type: Slice, FromRecord: func(rec *etw.EventRecord) Value {
+		return Addresses(rec.Callstack())
+	}},
+}
+
+// DeviceIoControlDescriptor is the parameters schema for the Ast.IoctlCalled TraceLogging event
+// published by the AttackSurfaceMonitor kernel provider when the I/O control request is sent to
+// the device driver. The event metadata defines the binary layout
+//
+//	UInt64   PartA_PrivTags
+//	HexInt64 DeviceObject
+//	UInt32   IoControlCode
+//	UInt64   DeviceNameTailHash
+//	UInt32   DeviceNameLength
+//
+// The device name is resolved from the tail hash and the name length.
+var DeviceIoControlDescriptor = []ParamInfo{
+	{WireFormat: WireSkip, Size: 8},
+	{Name: DeviceObject, Type: Address, WireFormat: WireU64},
+	{Name: IoControlCode, Type: Uint32, WireFormat: WireU32},
+	{WireFormat: WireSkip, Size: 8},
+	{WireFormat: WireSkip, Size: 4},
+	{Name: DeviceName, Type: String},
 	{Name: Callstack, Type: Slice, FromRecord: func(rec *etw.EventRecord) Value {
 		return Addresses(rec.Callstack())
 	}},

@@ -19,12 +19,14 @@
 package etw
 
 import (
+	"encoding/binary"
 	"runtime"
 	"testing"
 	"unsafe"
 
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
 )
 
@@ -447,4 +449,110 @@ func TestClassicEventIDIsEmpty(t *testing.T) {
 	assert.Equal(t, false, NewClassicEventID(guid, 1).IsEmpty())
 	// a GUID that is zero except for the trailing bytes is still a GUID
 	assert.Equal(t, false, ClassicEventID{GUID: windows.GUID{Data4: [8]byte{0, 0, 0, 0, 0, 0, 0, 1}}, Type: 1}.IsEmpty())
+}
+
+func TestReadCountedUTF16(t *testing.T) {
+	var tests = []struct {
+		name    string
+		payload []byte
+		offset  uint16
+		want    string
+		next    uint16
+	}{
+		{"string", []byte{0x06, 0x00, 'N', 0, 'u', 0, 'l', 0, 0xAA}, 0, "Nul", 8},
+		{"at offset", []byte{0xAA, 0x04, 0x00, 'O', 0, 'K', 0}, 1, "OK", 7},
+		{"empty", []byte{0x00, 0x00, 0xAA}, 0, "", 2},
+		{"odd length ignores the trailing byte", []byte{0x03, 0x00, 'A', 0, 'B'}, 0, "A", 5},
+		{"length exceeds buffer", []byte{0x10, 0x00, 'A', 0}, 0, "", 4},
+		{"missing length", []byte{0x02}, 0, "", 1},
+		{"offset out of range", []byte{0x02, 0x00}, 10, "", 2},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev, backing := newRecord(tt.payload)
+			s, next := ev.ReadCountedUTF16(tt.offset)
+			assert.Equal(t, tt.want, windows.UTF16ToString(s))
+			assert.Equal(t, tt.next, next)
+			runtime.KeepAlive(backing)
+		})
+	}
+}
+
+// ioctlCalledSchema is the prefix of the TraceLogging metadata of the Ast.IoctlCalled
+// event as found in ntoskrnl.exe. It starts with the metadata size and the event tags.
+var ioctlCalledSchema = []byte("\x6c\x00\xaa\x00Ast.IoctlCalled\x00PartA_PrivTags\x00\x0a")
+
+func newTraceLoggingRecord(schema []byte) *EventRecord {
+	item := &EventHeaderExtendedDataItem{ExtType: EventHeaderExtTypeEventSchemaTL, DataSize: uint16(len(schema))}
+	if len(schema) > 0 {
+		item.DataPtr = uint64(uintptr(unsafe.Pointer(&schema[0])))
+	}
+	return &EventRecord{ExtendedDataCount: 1, ExtendedData: item}
+}
+
+func TestTraceLoggingEventName(t *testing.T) {
+	var tests = []struct {
+		name   string
+		schema []byte
+		want   string
+	}{
+		{"chained tags", ioctlCalledSchema, "Ast.IoctlCalled"},
+		{"single tag", []byte("\x20\x00\x00Ast.DeviceCreated\x00"), "Ast.DeviceCreated"},
+		{"unterminated name", []byte("\x20\x00\x00Ast.Device"), ""},
+		{"tags run to the end", []byte{0x20, 0x00, 0x80, 0x80}, ""},
+		{"truncated", []byte{0x20}, ""},
+		{"empty", nil, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev := newTraceLoggingRecord(tt.schema)
+			assert.Equal(t, tt.want, string(ev.TraceLoggingEventName()))
+			runtime.KeepAlive(tt.schema)
+		})
+	}
+
+	// records without the schema item have no name
+	assert.Nil(t, (&EventRecord{}).TraceLoggingEventName())
+	stack := &EventHeaderExtendedDataItem{ExtType: EventHeaderExtTypeStackTrace64, DataSize: 8, DataPtr: 1}
+	assert.Nil(t, (&EventRecord{ExtendedDataCount: 1, ExtendedData: stack}).TraceLoggingEventName())
+}
+
+func FuzzTraceLoggingEventName(f *testing.F) {
+	f.Add(ioctlCalledSchema)
+	f.Add([]byte{0x20, 0x00, 0x80, 0x80})
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, schema []byte) {
+		ev := newTraceLoggingRecord(schema)
+		name := ev.TraceLoggingEventName()
+		if name != nil {
+			assert.NotContains(t, string(name), "\x00")
+			assert.LessOrEqual(t, len(name), len(schema))
+		}
+		runtime.KeepAlive(schema)
+	})
+}
+
+func FuzzReadCountedUTF16(f *testing.F) {
+	f.Add([]byte{0x06, 0x00, 'N', 0, 'u', 0, 'l', 0}, uint16(0))
+	f.Add([]byte{0xFF, 0xFF, 'A', 0}, uint16(0))
+	f.Add([]byte{0x02}, uint16(1))
+	f.Fuzz(func(t *testing.T, payload []byte, offset uint16) {
+		if len(payload) == 0 {
+			return
+		}
+		ev, backing := newRecord(payload)
+		s, next := ev.ReadCountedUTF16(offset)
+		assert.LessOrEqual(t, int(next), len(payload))
+		if len(s) > 0 {
+			// the units must come from the payload right after the length prefix
+			start := int(offset) + 2
+			require.LessOrEqual(t, start+len(s)*2, len(payload), "read past the payload")
+			for i, c := range s {
+				assert.Equal(t, binary.LittleEndian.Uint16(payload[start+2*i:]), c)
+			}
+		}
+		runtime.KeepAlive(backing)
+	})
 }

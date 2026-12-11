@@ -63,6 +63,9 @@ func updatePlatformCompileResult(rs *config.RulesCompileResult, typ event.Type) 
 		typ == event.CreateSymbolicLinkObject {
 		rs.HasAuditAPIEvents = true
 	}
+	if typ == event.CreateIoDevice || typ == event.DeviceIoControl {
+		rs.HasDeviceIOEvents = true
+	}
 }
 
 func (c *compiler) containsEventTypes(root ql.Node, types ...event.Type) bool {

@@ -206,6 +206,9 @@ const (
 	// TraceLevelInformation is the value that indicates the maximum
 	// level of events that the provider is susceptible to write.
 	TraceLevelInformation = 4
+	// TraceLevelVerbose enables all events including the detailed
+	// diagnostic events.
+	TraceLevelVerbose = 5
 	// ControlCodeEnableProvider updates the session configuration so
 	// that the session receives the requested events from the provider.
 	ControlCodeEnableProvider = 1
@@ -236,6 +239,9 @@ func CaptureProviderState(guid windows.GUID, handle TraceHandle) error {
 type EnableTraceOpts struct {
 	// WithStacktrace indicates call stack trace is added to the extended data of events.
 	WithStacktrace bool
+	// Level is the maximum level of events the provider writes. The zero
+	// value defaults to the informational level.
+	Level uint8
 	// EventFilterDescriptors defines the filter data that a session passes to the provider's
 	// enable callback function.
 	EventFilterDescriptors []EventFilterDescriptor
@@ -258,7 +264,12 @@ func EnableTraceWithOpts(guid windows.GUID, handle TraceHandle, keywords uint64,
 		params.FilterDescCount = uint32(len(opts.EventFilterDescriptors))
 	}
 
-	err := enableTraceEx2(handle, &guid, ControlCodeEnableProvider, TraceLevelInformation, keywords, 0, 0, params)
+	level := opts.Level
+	if level == 0 {
+		level = TraceLevelInformation
+	}
+
+	err := enableTraceEx2(handle, &guid, ControlCodeEnableProvider, level, keywords, 0, 0, params)
 	if err != nil {
 		return os.NewSyscallError("EnableTraceEx2", err)
 	}

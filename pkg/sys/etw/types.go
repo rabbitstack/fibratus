@@ -50,6 +50,10 @@ var WindowsKernelProcessGUID = windows.GUID{Data1: 0x22fb2cd6, Data2: 0x0e7b, Da
 // WindowsKernelRegistryGUID represents the GUID for the Microsoft Windows Kernel Registry provider
 var WindowsKernelRegistryGUID = windows.GUID{Data1: 0x70eb4f03, Data2: 0xc1de, Data3: 0x4f73, Data4: [8]byte{0xa0, 0x51, 0x33, 0xd1, 0x3d, 0x54, 0x13, 0xbd}}
 
+// AttackSurfaceMonitorGUID represents the GUID for the undocumented AttackSurfaceMonitor TraceLogging
+// provider emitted by the kernel
+var AttackSurfaceMonitorGUID = windows.GUID{Data1: 0xc4e507b1, Data2: 0x7224, Data3: 0x4737, Data4: [8]byte{0xbd, 0xe0, 0xce, 0xd9, 0x28, 0x4e, 0x70, 0x73}}
+
 const (
 	// TraceStackTracingInfo controls call stack tracing for kernel events
 	TraceStackTracingInfo = uint8(3)
@@ -66,12 +70,18 @@ const ImageKeyword = 0x40
 // SetValueKeyword enables registry key value set events for Microsoft Windows Kernel Registry provider
 const SetValueKeyword = 0x100
 
+// AttackSurfaceKeyword enables device creation and I/O control events for the AttackSurfaceMonitor provider.
+// The events are written at the verbose level.
+const AttackSurfaceKeyword = 0x200000000000
+
 // CaptureRegistryValue is the undocumented ETW feature to enable captured data in RegSetValue events
 var CaptureRegistryValue = 0x2
 
 const (
 	// EventHeaderExtTypeStackTrace64 indicates that the extended data contains the call stack if the event is captured on a 64-bit host
 	EventHeaderExtTypeStackTrace64 uint16 = 0x0006
+	// EventHeaderExtTypeEventSchemaTL indicates that the extended data contains the TraceLogging event metadata
+	EventHeaderExtTypeEventSchemaTL uint16 = 0x000B
 )
 
 const (
@@ -797,6 +807,56 @@ func (e *EventRecord) ConsumeRawUTF16String(offset uint16) []uint16 {
 	length := e.BufferLen - offset
 	ptr := (*uint16)(unsafe.Pointer(e.Buffer + uintptr(offset)))
 	return unsafe.Slice(ptr, length/2-1)
+}
+
+// ReadCountedUTF16 reads the TraceLogging counted string at the given offset. The
+// string is prefixed by the uint16 byte length of the UTF-16 data that follows, and
+// it is not null-terminated. Returns the UTF-16 code units that alias the event buffer
+// and the offset right after the string. When the string doesn't fit in the buffer,
+// nil and the end of the buffer are returned.
+func (e *EventRecord) ReadCountedUTF16(offset uint16) ([]uint16, uint16) {
+	b := e.buf()
+	if int(offset)+2 > len(b) {
+		return nil, e.end()
+	}
+	n := int(binary.LittleEndian.Uint16(b[offset:]))
+	start := int(offset) + 2
+	if start+n > len(b) {
+		return nil, e.end()
+	}
+	next := uint16(start + n)
+	if n < 2 {
+		return nil, next
+	}
+	return unsafe.Slice((*uint16)(unsafe.Pointer(&b[start])), n/2), next
+}
+
+// TraceLoggingEventName returns the event name carried by the TraceLogging schema in
+// the extended data. The schema starts with the uint16 metadata size followed by the
+// event tags, where each tag byte with the high bit set is followed by another one.
+// The null-terminated event name comes next. The returned slice aliases the extended
+// data item. It is nil if the record has no TraceLogging schema or it is malformed.
+func (e *EventRecord) TraceLoggingEventName() []byte {
+	for _, item := range e.extendedData() {
+		if item.ExtType != EventHeaderExtTypeEventSchemaTL || item.DataPtr == 0 {
+			continue
+		}
+		b := unsafe.Slice((*byte)(unsafe.Pointer(uintptr(item.DataPtr))), int(item.DataSize))
+		i := 2
+		for i < len(b) && b[i]&0x80 != 0 {
+			i++
+		}
+		i++ // last tag byte
+		if i >= len(b) {
+			return nil
+		}
+		n := bytes.IndexByte(b[i:], 0)
+		if n < 0 {
+			return nil
+		}
+		return b[i : i+n]
+	}
+	return nil
 }
 
 // ReadSID reads the security identifier from the event buffer. Returns nil

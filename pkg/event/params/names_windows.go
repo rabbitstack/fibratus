@@ -121,4 +121,14 @@ const (
 	LinkSource = "source"
 	// LinkTarget identifies the parameter that represents the target symbolic link object or other kernel object
 	LinkTarget = "target"
+	// DeviceName is the fully qualified name of the device object.
+	DeviceName = "device_name"
+	// DeviceType is the type of the device object.
+	DeviceType = "device_type"
+	// DeviceCharacteristics represents the device object characteristics.
+	DeviceCharacteristics = "device_characteristics"
+	// DeviceObject is the address of the device object in the kernel.
+	DeviceObject = "device_object"
+	// IoControlCode is the I/O control code sent to the device driver.
+	IoControlCode = "ioctl_code"
 )
