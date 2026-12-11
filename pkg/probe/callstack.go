@@ -21,6 +21,7 @@
 package probe
 
 import (
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	"github.com/rabbitstack/fibratus/pkg/filter"
 	"github.com/rabbitstack/fibratus/pkg/util/filetime"
 	"github.com/rabbitstack/fibratus/pkg/util/periodical"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
@@ -228,7 +230,7 @@ func (l *CallstackLinker) evictExpired() {
 }
 
 func (l *CallstackLinker) dispatchEvent(evt *event.Event) {
-	if err := l.probe.dispatchEvent(evt); err != nil {
+	if err := l.probe.dispatchEvent(evt); err != nil && !errors.Is(err, filter.ErrEventFilteredOut) {
 		log.Warnf("callstack linker dispatch: %v", err)
 	}
 }
