@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/health"
 )
 
 // ErrClosed is returned by Acquire/Publish after Close.
@@ -99,6 +100,10 @@ type Config struct {
 	// Clock returns the current time in the same domain as Event.Timestamp
 	// (UnixNano). Defaults to time.Now.
 	Clock func() int64
+
+	// Health configures the pipeline watchdog, for example with the
+	// pressure monitor of the sink's consumers.
+	Health []health.Option
 }
 
 // DefaultConfig returns a configuration to start tuning from.
@@ -137,7 +142,13 @@ func (c *Config) validate() error {
 }
 
 // Pipeline owns the pool, the reorderer and the flusher.
+//
+// It is the health.Pipeline watchdog. The drain-flag holder beats once per
+// round, and the flusher drives a round every FlushInterval even when idle.
+// A sink that never returns keeps the flag and so stops the heartbeat.
 type Pipeline struct {
+	health.Heartbeater
+
 	cfg     Config
 	clock   func() int64
 	sink    Sink
@@ -191,6 +202,7 @@ func New(cfg Config) (*Pipeline, error) {
 	p.maxPending = int64(cfg.MaxPending)
 	p.ro = NewReorderer(cfg.Sources, int64(cfg.Slack), int64(cfg.Lag), cfg.MaxPending)
 	p.ro.SetLateHook(cfg.OnLate)
+	p.InitHeartbeat(health.Pipeline, cfg.Health...)
 	return p, nil
 }
 
@@ -206,6 +218,7 @@ func (p *Pipeline) Start() {
 // Close waits for it, so run it with a timeout.
 func (p *Pipeline) Close() {
 	p.closeOnce.Do(func() {
+		p.MarkTerminated()
 		p.closed.Store(true)
 		p.mu.Lock()
 		p.cond.Broadcast() // wake callbacks blocked in Acquire
@@ -302,6 +315,7 @@ func (p *Pipeline) drain() {
 // and drain goes round again. Only the drain-flag holder may call it.
 func (p *Pipeline) run(all bool) uint64 {
 	for {
+		p.Heartbeat()
 		seq := p.added.Load()
 		n := p.pop(all)
 		for i := 0; i < n; i++ {

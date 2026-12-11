@@ -29,6 +29,9 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/callstack"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/health"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // collector is a Sink that records what it sees and fails the test if Handle
@@ -531,4 +534,28 @@ func TestOnLateHookIsWired(t *testing.T) {
 	if p.Stats().Reorder.Late != 1 {
 		t.Fatalf("Late = %d", p.Stats().Reorder.Late)
 	}
+}
+
+func TestHeartbeatStopsWhileSinkIsWedged(t *testing.T) {
+	sink := newBlockedSink()
+	p := newTestPipeline(t, 1, sink, func(cfg *Config) { cfg.Lag = time.Millisecond })
+	require.Equal(t, health.Pipeline, p.WatchdogID())
+	go p.Start()
+
+	// the flusher keeps an idle pipeline beating
+	waitFor(t, "the first heartbeat", p.IsStarted)
+	first := p.LastHeartbeat()
+	waitFor(t, "an idle heartbeat", func() bool { return p.LastHeartbeat() != first })
+
+	go put(t, p, 0, 1, 0)
+	<-sink.entered
+	wedged := p.LastHeartbeat()
+	time.Sleep(100 * time.Millisecond) // ten ticks of the coarse clock
+	assert.Equal(t, wedged, p.LastHeartbeat(), "a wedged sink must stop the heartbeat")
+
+	close(sink.release)
+	waitFor(t, "the heartbeat to resume", func() bool { return p.LastHeartbeat() != wedged })
+
+	p.Close()
+	assert.True(t, p.IsTerminated())
 }
