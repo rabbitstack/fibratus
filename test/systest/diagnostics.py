@@ -1,5 +1,6 @@
 """Gathers the evidence needed to debug a failed system test run."""
 
+import json
 import logging
 import shutil
 import subprocess
@@ -7,6 +8,7 @@ from pathlib import Path
 
 from . import ui
 from .config import INSTALL_DIR
+from .health import HealthClient
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +34,14 @@ def collect(output: Path) -> None:
         shutil.copy(msi_log, output / msi_log.name)
 
     _capture(output, "processes.txt", ["tasklist.exe", "/V"])
+    _capture(output, "etw-sessions.txt", ["logman.exe", "query", "-ets"])
+    _capture(output, "service.txt", ["sc.exe", "queryex", "Fibratus"])
+
+    # the health reports and the ETW session statistics
+    try:
+        (output / "vars.json").write_text(json.dumps(HealthClient().variables(), indent=2), encoding="utf-8")
+    except (OSError, ValueError) as e:
+        log.warning("unable to capture the sensor expvars: %s", e)
 
     # shows whether the Run dialog really made it to the screen
     ui.screenshot(output / "desktop.png")

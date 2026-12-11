@@ -28,3 +28,20 @@ ALERT_TIMEOUT = 30.0
 # Title of the Run dialog box. Assumes the English locale, which is what
 # the hosted runners use.
 RUN_DIALOG_TITLE = "Run"
+
+# The sensor serves the expvar metrics on the API transport, which is TCP on
+# localhost by default on Windows
+STATS_URL = "http://localhost:8482/debug/vars"
+
+# ETW sessions the sensor consumes. Stopping them is what an attacker does to
+# blind the sensor.
+KERNEL_SESSION = "NT Kernel Logger"
+USER_SESSION = "Security Telemetry Logger"
+
+# How long the supervisor may take to notice a stopped session, restart it and,
+# after the 30s grace period, judge it healthy again
+HEALTH_TIMEOUT = 120.0
+
+# How long persistent tampering may take to exhaust the restart budget (5
+# restarts, each past a 30s grace period), plus the 60s service recovery delay
+FATAL_EXIT_TIMEOUT = 600.0

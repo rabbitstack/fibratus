@@ -180,6 +180,11 @@ jobs:
         shell: bash
         run: |
           test-runner check-rules
+      - name: Verify health supervision
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          test-runner check-health
       - name: Collect diagnostics
         shell: bash
         run: |
