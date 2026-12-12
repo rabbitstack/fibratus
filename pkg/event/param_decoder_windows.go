@@ -26,6 +26,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/sys/etw"
 	"github.com/rabbitstack/fibratus/pkg/util/filetime"
+	"github.com/rabbitstack/fibratus/pkg/util/utf16"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"golang.org/x/sys/windows"
 )
@@ -183,6 +184,18 @@ func (c *Cursor) NTUnicode() string {
 	return c.advanceTo(next, s)
 }
 
+// CountedUTF16 reads a UTF-16 string prefixed by its uint16 byte length.
+func (c *Cursor) CountedUTF16() string {
+	off := c.off
+	n := c.U16()
+	if !c.need(n) {
+		return ""
+	}
+	units, _ := c.r.ReadCountedUTF16(off)
+	c.off += n
+	return utf16.Decode(units)
+}
+
 // SID reads a variable length SID (TOKEN_USER prefixed when tokenUser is true).
 func (c *Cursor) SID(tokenUser bool) []byte {
 	if !c.need(1) {
@@ -325,6 +338,8 @@ func (d *ParamDecoder) Decode(r *etw.EventRecord, e *Event) error {
 			e.Params.Set(i, params.Str(d.cur.UTF16Trailer()))
 		case params.WireNTUnicode:
 			e.Params.Set(i, params.Str(d.cur.NTUnicode()))
+		case params.WireCountedUTF16:
+			e.Params.Set(i, params.Str(d.cur.CountedUTF16()))
 		case params.WireSID, params.WireWbemSID:
 			e.Params.Set(i, params.Bin(d.cur.SID(p.WireFormat == params.WireWbemSID)))
 		case params.WireBytes:

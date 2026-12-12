@@ -34,6 +34,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	libetw "github.com/rabbitstack/fibratus/internal/etw"
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
@@ -45,6 +46,7 @@ import (
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/sys/etw"
+	"github.com/rabbitstack/fibratus/pkg/util/device"
 	"github.com/rabbitstack/fibratus/pkg/util/ports"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	yara "github.com/rabbitstack/fibratus/pkg/yara/config"
@@ -318,6 +320,18 @@ func TestInitProviders(t *testing.T) {
 			rs:   &config.RulesCompileResult{HasAuditAPIEvents: true},
 			want: []windows.GUID{etw.WindowsKernelProcessGUID, etw.KernelAuditAPICallsGUID},
 		},
+		{
+			name: "device provider from config",
+			config: func(c *config.Config) {
+				c.EventSource.EnableDeviceIOEvents = true
+			},
+			want: []windows.GUID{etw.WindowsKernelProcessGUID, etw.AttackSurfaceMonitorGUID},
+		},
+		{
+			name: "device provider from rules",
+			rs:   &config.RulesCompileResult{HasDeviceIOEvents: true},
+			want: []windows.GUID{etw.WindowsKernelProcessGUID, etw.AttackSurfaceMonitorGUID},
+		},
 	}
 
 	for _, tt := range tests {
@@ -347,6 +361,43 @@ func TestInitAuditAPICallstacks(t *testing.T) {
 			p := newTestProbe(t, cfg, new(ps.SnapshotterMock))
 			require.NoError(t, p.Init(nil))
 			assert.Equal(t, enrich, userProviders(p)[etw.KernelAuditAPICallsGUID])
+		})
+	}
+}
+
+func TestNewLoadsDevicesInBackground(t *testing.T) {
+	p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+	// New returns before the load completes, and the store fills up eventually
+	require.Eventually(t, func() bool {
+		return p.stats.IODevicesLoaded.Load() > 0
+	}, 10*time.Second, 50*time.Millisecond)
+	assert.Equal(t, uint32(p.deviceStore.Len()), p.stats.IODevicesLoaded.Load())
+	assert.Zero(t, p.stats.IODevicesLoadFailures.Load())
+
+	// the load goroutine is owned by the probe
+	p.cancelFunc()
+	p.wg.Wait()
+}
+
+func TestInitDeviceProvider(t *testing.T) {
+	for _, enrich := range []bool{true, false} {
+		t.Run(fmt.Sprintf("stack enrichment %t", enrich), func(t *testing.T) {
+			cfg := testConfig()
+			cfg.EventSource.StackEnrichment = enrich
+			p := newTestProbe(t, cfg, new(ps.SnapshotterMock))
+			require.NoError(t, p.Init(&config.RulesCompileResult{HasDeviceIOEvents: true}))
+			require.NotNil(t, p.deviceStore)
+
+			var provider *libetw.ProviderInfo
+			for i := range p.userTrace.Trace.Providers {
+				if p.userTrace.Trace.Providers[i].GUID == etw.AttackSurfaceMonitorGUID {
+					provider = &p.userTrace.Trace.Providers[i]
+				}
+			}
+			require.NotNil(t, provider)
+			assert.Equal(t, uint64(etw.AttackSurfaceKeyword), provider.Keywords)
+			assert.Equal(t, uint8(etw.TraceLevelVerbose), provider.Level)
+			assert.Equal(t, enrich, provider.EnableStacks)
 		})
 	}
 }
@@ -1265,4 +1316,56 @@ func TestResolvePortName(t *testing.T) {
 			assert.Equal(t, tt.want[1], e.GetParamAsString(params.NetDportName))
 		})
 	}
+}
+
+const (
+	shadowCopyDevice = `\Device\HarddiskVolumeShadowCopy3`
+	// shadowCopyHash is the tail hash reported by Ast.IoctlCalled for the shadow copy device
+	shadowCopyHash = uint64(7454799432968230557)
+)
+
+// deviceRecord builds the AttackSurfaceMonitor record whose TraceLogging
+// schema carries the given event name.
+func deviceRecord(t *testing.T, name string, buf []byte) *etw.EventRecord {
+	t.Helper()
+	r := newRecord(t, event.AttackSurfaceEventGUID, 0, 0, buf)
+	schema := append([]byte{0x20, 0x00, 0x00}, name+"\x00"...)
+	r.ExtendedDataCount = 1
+	r.ExtendedData = &etw.EventHeaderExtendedDataItem{
+		ExtType:  etw.EventHeaderExtTypeEventSchemaTL,
+		DataSize: uint16(len(schema)),
+		DataPtr:  uint64(uintptr(unsafe.Pointer(&schema[0]))),
+	}
+	t.Cleanup(func() { runtime.KeepAlive(schema) })
+	return r
+}
+
+func TestProcessEventDeviceIoControl(t *testing.T) {
+	const devObject = uint64(0xffffd50f3a7ec2f0)
+
+	p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+	p.deviceStore = device.NewStore()
+	pub := &fakePublisher{t: t}
+
+	// the I/O control request to an unknown device has no name
+	ioctl := le(uint64(0x80000000), devObject, uint32(0x2d1400), shadowCopyHash, uint32(50))
+	require.NoError(t, p.ProcessEvent(deviceRecord(t, "Ast.IoctlCalled", ioctl), pub))
+	require.Len(t, pub.events, 1)
+	assert.Equal(t, event.DeviceIoControl, pub.events[0].Type)
+	assert.False(t, pub.events[0].Params.Contains(params.DeviceName))
+	assert.Equal(t, uint64(1), p.stats.IODevicesUnresolved.Load())
+
+	// the created device is registered and published
+	name := utf16.Encode([]rune(shadowCopyDevice))
+	created := le(uint64(0x80000000), uint16(len(name)*2), name, uint32(0x07), uint32(0x100), devObject)
+	require.NoError(t, p.ProcessEvent(deviceRecord(t, "Ast.DeviceCreated", created), pub))
+	require.Len(t, pub.events, 2)
+	assert.Equal(t, event.CreateIoDevice, pub.events[1].Type)
+	assert.Equal(t, shadowCopyDevice, pub.events[1].GetParamAsString(params.DeviceName))
+
+	require.NoError(t, p.ProcessEvent(deviceRecord(t, "Ast.IoctlCalled", ioctl), pub))
+	require.Len(t, pub.events, 3)
+	assert.Equal(t, shadowCopyDevice, pub.events[2].GetParamAsString(params.DeviceName))
+	assert.Equal(t, uint32(0x2d1400), pub.events[2].Params.GetUint32ByName(params.IoControlCode))
+	assert.Equal(t, devObject, pub.events[2].Params.GetUint64ByName(params.DeviceObject))
 }

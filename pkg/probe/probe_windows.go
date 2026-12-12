@@ -42,6 +42,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/sys/etw"
 	"github.com/rabbitstack/fibratus/pkg/util/cmdline"
+	"github.com/rabbitstack/fibratus/pkg/util/device"
 	"github.com/rabbitstack/fibratus/pkg/util/key"
 	"github.com/rabbitstack/fibratus/pkg/util/ntstatus"
 	"github.com/rabbitstack/fibratus/pkg/util/pair"
@@ -77,6 +78,9 @@ type Probe struct {
 	fcbPathResolver  *expirable.LRU[uint64, FileInfo] // maps FCB (File Control Block) pointer to file info
 
 	kcbPathResolver map[uint64]string // maps KCB (Key Control Block) pointer to registry path
+
+	// deviceStore resolves device object names for I/O control events
+	deviceStore *device.Store
 
 	filePathStringCache *stringcache.StringCache
 	kcbPathStringCache  *stringcache.StringCache
@@ -130,6 +134,7 @@ func (p *Probe) Init(rs *config.RulesCompileResult) error {
 	var enableDNS bool
 	var enableRegistry bool
 	var enableAuditAPI bool
+	var enableDeviceIO bool
 
 	p.rs = rs
 	if rs != nil {
@@ -143,10 +148,12 @@ func (p *Probe) Init(rs *config.RulesCompileResult) error {
 		enableDNS = rs.HasDNSEvents
 		enableRegistry = rs.HasRegistryEvents
 		enableAuditAPI = rs.HasAuditAPIEvents
+		enableDeviceIO = rs.HasDeviceIOEvents
 	} else {
 		enableDNS = p.config.EventSource.EnableDNSEvents
 		enableRegistry = p.config.EventSource.EnableRegistryEvents
 		enableAuditAPI = p.config.EventSource.EnableAuditAPIEvents
+		enableDeviceIO = p.config.EventSource.EnableDeviceIOEvents
 	}
 
 	// Windows Kernel Process session permits enriching event state with
@@ -172,6 +179,10 @@ func (p *Probe) Init(rs *config.RulesCompileResult) error {
 
 	if enableAuditAPI {
 		p.userTrace.Trace.AddProvider(etw.KernelAuditAPICallsGUID, libetw.WithCallstack(p.config.EventSource.StackEnrichment))
+	}
+
+	if enableDeviceIO {
+		p.userTrace.Trace.AddProvider(etw.AttackSurfaceMonitorGUID, libetw.WithKeywords(etw.AttackSurfaceKeyword), libetw.WithLevel(etw.TraceLevelVerbose), libetw.WithCallstack(p.config.EventSource.StackEnrichment))
 	}
 
 	return nil
@@ -393,6 +404,10 @@ func (p *Probe) ProcessEvent(rec *etw.EventRecord, pub TracePublisher) error {
 			return nil
 		}
 		return pub.Publish(rec, WithMutateFunc(func(evt *event.Event) { evt.SetParam(params.RegPath, params.Str(path)) }))
+	case event.CreateIoDevice:
+		p.addIODevice(rec)
+	case event.DeviceIoControl:
+		return pub.Publish(rec, WithMutateFunc(func(evt *event.Event) { p.resolveIODevice(rec, evt) }))
 	case event.OpenProcess, event.OpenThread:
 		pid := rec.ReadUint32(0)
 		if !p.isExecutablePathApproved(pid, t == event.OpenThread && rec.Header.ProcessID != pid) {
@@ -679,6 +694,28 @@ func (p *Probe) resolveKCBPath(rec *etw.EventRecord) string {
 
 	p.stats.KCBUnresolved.Add(1)
 	return path
+}
+
+// addIODevice registers the name of the created device object. Unnamed device
+// objects are never targeted by I/O control events, so they are skipped.
+func (p *Probe) addIODevice(rec *etw.EventRecord) {
+	deviceName, _ := rec.ReadCountedUTF16(8)
+	if len(deviceName) > 0 {
+		p.deviceStore.Add(deviceName)
+	}
+}
+
+// resolveIODevice sets the name of the device object targeted by the I/O
+// control request. The event identifies the device by the hash and the byte
+// length of its tail name.
+func (p *Probe) resolveIODevice(rec *etw.EventRecord, evt *event.Event) {
+	hash := rec.ReadUint64(20)
+	size := rec.ReadUint32(28)
+	if dev, ok := p.deviceStore.Lookup(hash, size); ok {
+		evt.SetParam(params.DeviceName, params.Str(dev))
+		return
+	}
+	p.stats.IODevicesUnresolved.Add(1)
 }
 
 // linkCallstack hands the callstack carried by a StackWalk event over to the
@@ -1145,6 +1182,8 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config) (*Pro
 		enqueuedRegSetValues:  expirable.NewLRU[pair.Pair[uint32, string], *event.Event](50, nil, time.Second*10),
 
 		regionProber: va.NewRegionProber(),
+
+		deviceStore: device.NewStore(),
 	}
 
 	pipeConfig := pipeline.DefaultConfig(2)
@@ -1162,6 +1201,18 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config) (*Pro
 	if config.EventSource.StackEnrichment {
 		p.linker = NewCallstackLinker(p)
 	}
+
+	store := p.deviceStore
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		store.Run(p.ctx, func(err error) {
+			if err != nil {
+				p.stats.IODevicesLoadFailures.Add(1)
+			}
+			p.stats.IODevicesLoaded.Store(uint32(store.Len()))
+		})
+	}()
 
 	p.stats.ExpvarPublish()
 

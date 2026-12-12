@@ -249,6 +249,9 @@ eventsource:
   # Determines whether DNS client events are collected
   #enable-dns: true
 
+  # Determines whether device creation and I/O control events are collected
+  #enable-device-io: true
+
   # Indicates if stack enrichment is enabled for eligible events
   #stack-enrichment: true
 

@@ -235,6 +235,7 @@ type UserTrace struct {
 
 type opts struct {
 	keywords               uint64
+	level                  uint8
 	captureState           bool
 	captureCallstack       bool
 	eventFilterDescriptors []etw.EventFilterDescriptor
@@ -248,6 +249,14 @@ type Option func(o *opts)
 func WithKeywords(keywords uint64) Option {
 	return func(o *opts) {
 		o.keywords = keywords
+	}
+}
+
+// WithLevel sets the maximum level of events for the provider
+// to emit. Providers default to the informational level.
+func WithLevel(level uint8) Option {
+	return func(o *opts) {
+		o.level = level
 	}
 }
 
@@ -308,6 +317,7 @@ func (t *UserTrace) AddProvider(guid windows.GUID, options ...Option) {
 	p := ProviderInfo{
 		GUID:                   guid,
 		Keywords:               opts.keywords,
+		Level:                  opts.level,
 		EnableStacks:           opts.captureCallstack,
 		CaptureState:           opts.captureState,
 		eventFilterDescriptors: opts.eventFilterDescriptors,
@@ -440,9 +450,10 @@ func (t *UserTrace) Start() error {
 	// data item section when writing events to the session buffers
 	for _, provider := range t.Providers {
 		switch {
-		case provider.EnableStacks || provider.HasEventFilterDescriptors():
+		case provider.EnableStacks || provider.HasEventFilterDescriptors() || provider.Level != 0:
 			opts := etw.EnableTraceOpts{
 				WithStacktrace:         provider.EnableStacks,
+				Level:                  provider.Level,
 				EventFilterDescriptors: provider.eventFilterDescriptors,
 			}
 			if err := etw.EnableTraceWithOpts(provider.GUID, t.controlHandle, provider.Keywords, opts); err != nil {

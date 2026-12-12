@@ -41,6 +41,8 @@ const (
 	Memory
 	// Object the category for object manager events
 	Object
+	// Device is the category for I/O device events
+	Device
 	// Other is the category for uncategorized events
 	Other
 	MaxCategory // sentinel
@@ -71,6 +73,8 @@ func (c Category) String() string {
 		return "memory"
 	case Object:
 		return "object"
+	case Device:
+		return "device"
 	case Other:
 		return "other"
 	default:
@@ -96,6 +100,7 @@ var categories = map[string]Category{
 	"module":   Module,
 	"memory":   Memory,
 	"object":   Object,
+	"device":   Device,
 	"other":    Other,
 }
 

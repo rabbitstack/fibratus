@@ -38,6 +38,10 @@ type ProviderInfo struct {
 	// for providers that are enabled via etw.EnableProvider
 	// API.
 	Keywords uint64
+	// Level is the maximum level of events the provider
+	// writes. The zero value designates the informational
+	// level.
+	Level uint8
 	// EnableStacks indicates if callstacks are enabled for
 	// this provider.
 	EnableStacks bool
