@@ -22,7 +22,7 @@ set GOBIN=%USERPROFILE%\go\bin
 
 set GOTEST=go test -timeout=10m -v -gcflags=all=-d=checkptr=0
 set GOFMT=gofmt -e -s -l -w
-set GOLINT=%GOBIN%\golangci-lint
+set GOLINT=golangci-lint
 
 if NOT DEFINED VERSION (
     set VERSION="0.0.0"
