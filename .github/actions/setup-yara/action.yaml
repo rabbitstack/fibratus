@@ -30,11 +30,11 @@ runs:
           bison
           flex
 
-    - name: Pin OpenSSL 3.4.1
+    - name: Pin OpenSSL 3.5.4
       shell: msys2 {0}
       run: |
         pacman -U --noconfirm \
-          https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-openssl-3.4.1-1-any.pkg.tar.zst
+          https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-openssl-3.5.4-1-any.pkg.tar.zst
         sed -i 's/^#IgnorePkg.*/IgnorePkg = mingw-w64-x86_64-openssl/' /etc/pacman.conf
         pacman -Q mingw-w64-x86_64-openssl
         openssl version
