@@ -110,6 +110,10 @@ type Snapshotter interface {
 	// if the process was find in the state.
 	Contains(pid uint32) (*pstypes.PS, bool)
 
+	// FindParent returns the state of the parent process, or nil if the snapshotter
+	// doesn't have it. The OS is never queried, since the parent has usually exited.
+	FindParent(proc *pstypes.PS) *pstypes.PS
+
 	// FindModule traverses loaded modules of all processes in the snapshot and
 	// if there is module with the specified base address, it returns its metadata.
 	FindModule(addr va.Address) (*pstypes.Module, bool)
@@ -428,6 +432,9 @@ func (s *snapshotter) Put(proc *pstypes.PS) {
 	if proc != nil {
 		s.Lock()
 		defer s.Unlock()
+		if _, exists := s.procs[proc.PID]; !exists {
+			processCount.Add(1)
+		}
 		s.procs[proc.PID] = proc
 	}
 }
@@ -481,6 +488,22 @@ func (s *snapshotter) findProc(pid uint32) *pstypes.PS {
 	return s.procs[pid]
 }
 
+func (s *snapshotter) FindParent(proc *pstypes.PS) *pstypes.PS {
+	s.RLock()
+	parent := s.findParentProc(proc)
+	s.RUnlock()
+	if parent != nil {
+		return parent
+	}
+
+	s.dirtyLock.RLock()
+	defer s.dirtyLock.RUnlock()
+	if parent = s.dirty[proc.Ppid]; parent != nil && isParentOf(parent, proc) {
+		return parent
+	}
+	return nil
+}
+
 // findParentProc resolves the parent process state. The parent pid may have been
 // reused by an unrelated process, so when the parent sequence number is known,
 // the candidate is accepted only if it is the same process instance. A terminated
@@ -488,13 +511,16 @@ func (s *snapshotter) findProc(pid uint32) *pstypes.PS {
 // the parent process terminates. The caller must hold the snapshotter lock.
 func (s *snapshotter) findParentProc(proc *pstypes.PS) *pstypes.PS {
 	parent := s.procs[proc.Ppid]
-	if parent == nil || proc.ParentSeqNum == 0 {
-		return parent
-	}
-	if parent.IsUUIDExact() && parent.UUID() != proc.ParentUUID() {
+	if parent == nil || !isParentOf(parent, proc) {
 		return nil
 	}
 	return parent
+}
+
+// isParentOf rules out the unrelated process that reused the parent pid. The
+// candidate is accepted if either sequence number is unknown.
+func isParentOf(parent, proc *pstypes.PS) bool {
+	return proc.ParentSeqNum == 0 || !parent.IsUUIDExact() || parent.UUID() == proc.ParentUUID()
 }
 
 // getProcSnapshot builds the process state by querying the OS API. Returns
@@ -667,6 +693,11 @@ func (s *snapshotter) reap() {
 	for pid := range snap {
 		proc, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
 		if err != nil {
+			// the pid no longer exists. The idle process reports
+			// the same error, although it is always running
+			if pid != 0 && errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+				dead = append(dead, pid)
+			}
 			continue
 		}
 		if !sys.IsProcessRunning(proc) {

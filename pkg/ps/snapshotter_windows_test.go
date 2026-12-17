@@ -284,6 +284,81 @@ func TestAddRemoveMmap(t *testing.T) {
 	assert.Equal(t, before, mmapCount.Value())
 }
 
+func TestFindParent(t *testing.T) {
+	// pids that are unlikely to exist, so nothing can be served by the OS
+	const ppid, pid uint32 = 0x7ffffff0, 0x7ffffff4
+
+	parent := newPS(ppid, 4, "parent.exe")
+	parent.SeqNum = 100
+
+	child := func(seq uint64) *pstypes.PS {
+		p := newPS(pid, ppid, "child.exe")
+		p.ParentSeqNum = seq
+		return p
+	}
+
+	psnap := newSnapshotter()
+	defer psnap.Close()
+
+	assert.Nil(t, psnap.FindParent(child(100)))
+	assert.Zero(t, psnap.Size(), "the unknown parent isn't queried nor stored")
+
+	psnap.Put(parent)
+	parent.InitUUID()
+
+	tests := []struct {
+		name  string
+		child *pstypes.PS
+		want  *pstypes.PS
+	}{
+		{"same instance", child(100), parent},
+		{"parent sequence number unknown", child(0), parent},
+		{"reused parent pid", child(99), nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Same(t, tt.want, psnap.FindParent(tt.child))
+		})
+	}
+
+	psnap.RemoveProcess(ppid)
+	assert.Same(t, parent, psnap.FindParent(child(100)), "the terminated parent is still served")
+	assert.Nil(t, psnap.FindParent(child(99)))
+}
+
+func TestPutCountsTheNewProcessOnce(t *testing.T) {
+	psnap := newSnapshotter()
+	defer psnap.Close()
+
+	before := processCount.Value()
+	psnap.Put(newPS(0x7ffffff0, 4, "a.exe"))
+	psnap.Put(newPS(0x7ffffff0, 4, "b.exe"))
+	assert.Equal(t, before+1, processCount.Value())
+
+	psnap.RemoveProcess(0x7ffffff0)
+	assert.Equal(t, before, processCount.Value())
+}
+
+func TestReapRemovesNonexistentProcesses(t *testing.T) {
+	psnap := newSnapshotter()
+	defer psnap.Close()
+
+	before := processCount.Value()
+	for _, pid := range []uint32{0, uint32(os.Getpid()), 0x7ffffff0} {
+		psnap.Put(newPS(pid, 4, "a.exe"))
+	}
+
+	psnap.(*snapshotter).reap()
+
+	_, ok := psnap.Contains(0x7ffffff0)
+	assert.False(t, ok)
+	_, ok = psnap.Contains(0)
+	assert.True(t, ok, "the idle process is never reaped")
+	_, ok = psnap.Contains(uint32(os.Getpid()))
+	assert.True(t, ok)
+	assert.Equal(t, before+2, processCount.Value())
+}
+
 func TestCloseIsIdempotent(t *testing.T) {
 	hsnap := new(handle.SnapshotterMock)
 	psnap := NewSnapshotter(hsnap, &config.Config{})
