@@ -204,7 +204,6 @@ func keepCurrentProcessEvents(t *testing.T) {
 
 func integrationConfig(fn func(c *config.Config)) *config.Config {
 	cfg := &config.Config{}
-	cfg.Filters = &config.Filters{}
 	cfg.EventSource.BufferSize = 1024
 	cfg.EventSource.MinBuffers = uint32(runtime.NumCPU() * 2)
 	cfg.EventSource.MaxBuffers = cfg.EventSource.MinBuffers + 20
@@ -227,7 +226,7 @@ func newHandleSnapshotter() *handle.SnapshotterMock {
 func startProbe(
 	t *testing.T,
 	cfg *config.Config,
-	rs *config.RulesCompileResult,
+	rules []string,
 	setup func(psnap ps.Snapshotter) []EventHandler,
 ) (*Probe, *eventCollector) {
 	t.Helper()
@@ -249,7 +248,10 @@ func startProbe(
 	for _, h := range append(handlers, collector) {
 		p.AddEventHandler(h)
 	}
-	require.NoError(t, p.Init(rs))
+	if rules != nil {
+		applyRules(t, p, rules...)
+	}
+	require.NoError(t, p.Init())
 
 	if err := p.Start(); err != nil {
 		// don't leave orphaned sessions behind
@@ -516,28 +518,12 @@ func TestProbeEnablesFlagsFromRules(t *testing.T) {
 		c.EventSource.EnableFileIOEvents = true
 		c.EventSource.EnableAuditAPIEvents = true
 	})
-	rs := &config.RulesCompileResult{
-		HasProcEvents:     true,
-		HasModuleEvents:   true,
-		HasRegistryEvents: true,
-		HasNetworkEvents:  true,
-		HasFileEvents:     true,
-		HasVAMapEvents:    true,
-		HasAuditAPIEvents: true,
-		UsedEvents: []event.Type{
-			event.CreateProcess,
-			event.LoadModule,
-			event.RegCreateKey,
-			event.RegSetValue,
-			event.CreateFile,
-			event.RenameFile,
-			event.MapViewOfSection,
-			event.OpenProcess,
-			event.Connect,
-		},
+	rules := []string{
+		"evt.name in ('CreateProcess', 'LoadModule', 'RegCreateKey', 'RegSetValue', 'CreateFile', 'RenameFile')",
+		"evt.name in ('MapViewOfSection', 'OpenProcess', 'Connect')",
 	}
 
-	p, _ := startProbe(t, cfg, rs, nil)
+	p, _ := startProbe(t, cfg, rules, nil)
 
 	flags, err := etw.GetTraceSystemFlags(p.kernelTrace.Trace.Handle())
 	require.NoError(t, err)

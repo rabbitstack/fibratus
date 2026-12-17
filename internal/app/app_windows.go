@@ -37,6 +37,8 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/fs"
 	"github.com/rabbitstack/fibratus/pkg/handle"
 	"github.com/rabbitstack/fibratus/pkg/ps"
+	"github.com/rabbitstack/fibratus/pkg/ruleengine"
+	"github.com/rabbitstack/fibratus/pkg/rulemodel"
 	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/rabbitstack/fibratus/pkg/symbolize"
 	"github.com/rabbitstack/fibratus/pkg/sys"
@@ -86,7 +88,8 @@ func WithHandleSnapshotFn(fn handle.SnapshotBuildCompleted) Option {
 type Sensor struct {
 	*App
 	symbolizer *symbolize.Symbolizer
-	engine     *rules.Engine
+	engine     *ruleengine.RuleEngine
+	alerts     *alertsender.Client
 	hsnap      handle.Snapshotter
 	evtlog     debug.Log
 }
@@ -94,7 +97,7 @@ type Sensor struct {
 // NewSensor constructs a new sensor with the specified configuration and options.
 // The rule engine is compiled eagerly so a faulty rule fails the startup.
 func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
-	if err := InitConfigAndLogger(cfg); err != nil {
+	if err := initSensorConfig(cfg); err != nil {
 		return nil, err
 	}
 	o := newOpts(options)
@@ -109,31 +112,39 @@ func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
 	signature.InitStore()
 	fs.InitMetadataStore()
 
-	var engine *rules.Engine
-	var rs *config.RulesCompileResult
+	// the fatal exit tears down the sensor built below
+	var s *Sensor
+	supervisor := newSupervisor(func() error { return s.Shutdown() })
+	app, err := newApp(cfg, psnap, sigs, supervisor)
+	if err != nil {
+		return nil, err
+	}
 
-	if cfg.Filters.Rules.Enabled {
-		engine = rules.NewEngine(psnap, cfg)
-		var err error
-		rs, err = engine.Compile()
-		if err != nil {
+	var (
+		engine *ruleengine.RuleEngine
+		alerts *alertsender.Client
+	)
+	if cfg.Rules.Enabled {
+		alerts = alertsender.NewClient()
+		alerts.Start()
+		engine = ruleengine.NewRuleEngine(cfg.Rules, app.probe,
+			ruleengine.WithModel(rulemodel.New(rulemodel.WithProcessSnapshotter(psnap))),
+			ruleengine.WithRuleSetOptions(rules.WithEnabledFields(cfg.EventSource.IsFieldEnabled)),
+			ruleengine.WithAlertSender(alerts))
+		// the engine applies the rule set to the probe, so the trace
+		// sessions are configured for the events the rules need
+		if err := engine.Start(context.Background(), nil); err != nil {
 			return nil, err
-		}
-		if rs != nil {
-			log.Infof("rules compile summary: %s", rs)
 		}
 	} else {
 		log.Info("rule engine is disabled")
 	}
 
-	var s *Sensor
-	supervisor := newSupervisor(func() error { return s.Shutdown() })
-	app, err := newApp(cfg, psnap, rs, sigs, supervisor)
-	if err != nil {
+	if err := app.probe.Init(); err != nil {
 		return nil, err
 	}
 
-	s = &Sensor{App: app, engine: engine, hsnap: hsnap}
+	s = &Sensor{App: app, engine: engine, alerts: alerts, hsnap: hsnap}
 
 	return s, nil
 }
@@ -233,10 +244,17 @@ loop:
 
 // Shutdown is responsible for tearing down everything gracefully.
 func (s *Sensor) Shutdown() error {
+	if s.engine != nil {
+		s.engine.Stop()
+	}
 	if s.symbolizer != nil {
 		s.symbolizer.Close()
 	}
 	errs := s.close()
+	// the alerts of the matches flushed by the probe are delivered
+	if s.alerts != nil {
+		s.alerts.Close()
+	}
 	if s.hsnap != nil {
 		if err := s.hsnap.Close(); err != nil {
 			errs = append(errs, err)
@@ -267,7 +285,7 @@ type CLI struct {
 // NewCLI constructs a new CLI application with the specified configuration and
 // options. The configuration is passed from individual command work functions.
 func NewCLI(cfg *config.Config, options ...Option) (*CLI, error) {
-	if err := InitConfigAndLogger(cfg); err != nil {
+	if err := initSensorConfig(cfg); err != nil {
 		return nil, err
 	}
 	o := newOpts(options)
@@ -297,8 +315,11 @@ func NewCLI(cfg *config.Config, options ...Option) (*CLI, error) {
 	signature.InitStore()
 	fs.InitMetadataStore()
 
-	app, err := newApp(cfg, psnap, nil, sigs, nil)
+	app, err := newApp(cfg, psnap, sigs, nil)
 	if err != nil {
+		return nil, err
+	}
+	if err := app.probe.Init(); err != nil {
 		return nil, err
 	}
 
@@ -316,7 +337,7 @@ func (c *CLI) Run(args []string) error {
 	// build the filter from the CLI argument. If we got
 	// a valid expression the filter is attached to the
 	// the eval event handler
-	fltr, err := filter.NewFromCLI(args, c.config)
+	fltr, err := filter.NewFromCLI(args, filter.WithPSnapshotter(c.psnap))
 	if err != nil {
 		return err
 	}
@@ -375,7 +396,7 @@ func (c *CLI) WriteCapture(args []string) error {
 		return err
 	}
 
-	fltr, err := filter.NewFromCLI(args, c.config)
+	fltr, err := filter.NewFromCLI(args, filter.WithPSnapshotter(c.psnap))
 	if err != nil {
 		return err
 	}
@@ -401,7 +422,7 @@ func (c *CLI) ReadCapture(ctx context.Context, args []string) error {
 	if c.reader == nil {
 		panic("reader is nil")
 	}
-	fltr, err := filter.NewFromCLIWithAllAccessors(args)
+	fltr, err := filter.NewFromCLI(args, filter.WithPSnapshotter(c.psnap))
 	if err != nil {
 		return err
 	}

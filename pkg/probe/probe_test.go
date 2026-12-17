@@ -19,11 +19,14 @@
 package probe
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -55,4 +58,15 @@ func TestConsumerLoadCountsDropsAndSends(t *testing.T) {
 	// the first queue takes two of the three events and the second one takes one
 	assert.Equal(t, uint64(3), dropped)
 	assert.Equal(t, uint64(6), offered)
+}
+
+// applyRules applies the rule set built from the rule conditions to the probe.
+func applyRules(t testing.TB, p *Probe, conditions ...string) {
+	t.Helper()
+	rs := rules.NewRuleSet(nil)
+	for i, cond := range conditions {
+		id := fmt.Sprintf("r%d", i)
+		require.NoError(t, rs.AddRule(&policy.RuleDef{ID: policy.RuleID(id), Name: id, Condition: cond}, nil))
+	}
+	require.NoError(t, p.ApplyRuleSet(rs))
 }

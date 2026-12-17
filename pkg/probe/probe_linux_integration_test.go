@@ -50,7 +50,7 @@ func startProbe(t *testing.T) (*Probe, *recorder) {
 	require.NoError(t, err)
 	h := &recorder{}
 	p.AddEventHandler(h)
-	require.NoError(t, p.Init(nil))
+	require.NoError(t, p.Init())
 	require.NoError(t, p.Start())
 	t.Cleanup(func() { assert.NoError(t, p.Close()) })
 	return p, h

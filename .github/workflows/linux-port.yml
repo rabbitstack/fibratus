@@ -62,8 +62,8 @@ jobs:
       - name: Validate rules
         run: |
           ./cmd/fibratus/fibratus rules validate \
-            --filters.rules.from-paths="rules/linux/*.yml" \
-            --filters.macros.from-paths="rules/linux/macros/*.yml"
+            --rules.rule-paths="rules/linux/*.yml" \
+            --rules.macro-paths="rules/linux/macros/*.yml"
       # Fails, rather than skips, when the runner cannot host the backend, so a
       # green integration run always means programs actually loaded.
       - name: Probe eBPF prerequisites

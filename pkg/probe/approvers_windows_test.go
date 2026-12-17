@@ -23,7 +23,6 @@ package probe
 import (
 	"testing"
 
-	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
@@ -34,71 +33,41 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func rulesWith(a config.Approvers) *config.RulesCompileResult {
-	return &config.RulesCompileResult{Approvers: a}
-}
-
-func TestMatchesApprover(t *testing.T) {
-	const svchost = `C:\Windows\System32\svchost.exe`
-
-	tests := []struct {
-		name string
-		m    map[string][]string
-		val  string
-		want bool
-	}{
-		{"no approvers", nil, svchost, false},
-		{"unknown operator", map[string][]string{"~~": {svchost}}, svchost, false},
-		{"imatches hit", map[string][]string{"IMATCHES": {`c:\windows\*`}}, svchost, true},
-		{"imatches miss", map[string][]string{"IMATCHES": {`c:\windows\*`}}, `C:\Users\cmd.exe`, false},
-		{"imatches single char wildcard", map[string][]string{"IMATCHES": {`?:\windows\*`}}, svchost, true},
-		{"icontains hit", map[string][]string{"ICONTAINS": {"svchost"}}, `C:\Windows\SVCHOST.EXE`, true},
-		{"icontains miss", map[string][]string{"ICONTAINS": {"evil"}}, svchost, false},
-		{"eq hit", map[string][]string{"=": {svchost}}, svchost, true},
-		{"eq is case sensitive", map[string][]string{"=": {`c:\windows\system32\svchost.exe`}}, svchost, false},
-		{"in hit", map[string][]string{"IN": {".dll", ".exe"}}, ".exe", true},
-		{"in is case sensitive", map[string][]string{"IN": {".exe"}}, ".EXE", false},
-		{"ieq hit", map[string][]string{"~=": {`c:\windows\system32\svchost.exe`}}, svchost, true},
-		{"iin hit", map[string][]string{"IIN": {".exe"}}, ".EXE", true},
-		{"istartswith hit", map[string][]string{"ISTARTSWITH": {`c:\windows`}}, svchost, true},
-		{"istartswith miss", map[string][]string{"ISTARTSWITH": {`windows`}}, svchost, false},
-		{"iendswith hit", map[string][]string{"IENDSWITH": {`svchost.exe`}}, `C:\Windows\SvcHost.EXE`, true},
-		{"iendswith miss", map[string][]string{"IENDSWITH": {`.dll`}}, svchost, false},
-		{"later pattern hits", map[string][]string{"IMATCHES": {`d:\*`, `c:\*`}}, svchost, true},
-		{"any operator hits", map[string][]string{"IMATCHES": {`d:\*`}, "ICONTAINS": {"svchost"}}, svchost, true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, (&Probe{}).matchesApprover(tt.m, tt.val))
-		})
-	}
-}
+const openFile = "evt.name = 'CreateFile' and file.operation = 'OPEN'"
 
 func TestIsFileApproved(t *testing.T) {
 	const path = `C:\Windows\AppCompat\Programs\Amcache.hve`
 
+	// the other dispositions never reach the approvers, see TestProcessEventApprovers
 	tests := []struct {
-		name        string
-		rs          *config.RulesCompileResult
-		disposition uint32
-		want        bool
-		approvals   uint64
-		rejections  uint64
+		name       string
+		rules      []string
+		want       bool
+		approvals  uint64
+		rejections uint64
 	}{
-		{"no rules", nil, windows.FILE_OPEN, true, 0, 0},
-		{"non open disposition bypasses approvers", rulesWith(config.Approvers{}), windows.FILE_CREATE, true, 1, 0},
-		{"path approver", rulesWith(config.Approvers{Paths: map[string][]string{"ICONTAINS": {`windows\appcompat`}}}), windows.FILE_OPEN, true, 1, 0},
-		{"basename approver", rulesWith(config.Approvers{Bases: map[string][]string{"~=": {"amcache.hve"}}}), windows.FILE_OPEN, true, 1, 0},
-		{"extension approver", rulesWith(config.Approvers{Extensions: map[string][]string{"IIN": {".hve"}}}), windows.FILE_OPEN, true, 1, 0},
-		{"no approver matches", rulesWith(config.Approvers{Extensions: map[string][]string{"IN": {".exe", ".cpl"}}}), windows.FILE_OPEN, false, 0, 1},
-		{"rules without file approvers", rulesWith(config.Approvers{}), windows.FILE_OPEN, false, 0, 1},
+		{"no rule set", nil, true, 0, 0},
+		{"path approver", []string{openFile + " and file.path icontains 'windows\\\\appcompat'"}, true, 1, 0},
+		{"name approver", []string{openFile + " and file.name ~= 'amcache.hve'"}, true, 1, 0},
+		{"extension approver", []string{openFile + " and file.extension iin ('.hve')"}, true, 1, 0},
+		{"no approver matches", []string{openFile + " and file.extension in ('.exe', '.cpl')"}, false, 0, 1},
+		{"any rule approves", []string{
+			openFile + " and file.extension in ('.exe')",
+			openFile + " and file.name ~= 'amcache.hve'",
+		}, true, 1, 0},
+		{"rule without file attributes approves all", []string{
+			openFile + " and file.extension in ('.exe')",
+			openFile + " and ps.name = 'cmd.exe'",
+		}, true, 1, 0},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := &Probe{rs: tt.rs}
-			assert.Equal(t, tt.want, p.isFileApproved(path, tt.disposition))
+			p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+			if tt.rules != nil {
+				applyRules(t, p, tt.rules...)
+			}
+			assert.Equal(t, tt.want, p.isFileApproved(path))
 			assert.Equal(t, tt.approvals, p.stats.Approver.FileApprovals.Load(), "approvals")
 			assert.Equal(t, tt.rejections, p.stats.Approver.FileRejections.Load(), "rejections")
 		})
@@ -107,23 +76,30 @@ func TestIsFileApproved(t *testing.T) {
 
 func TestIsRegistryPathApproved(t *testing.T) {
 	const path = `HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet`
-	keys := func(pattern string) *config.RulesCompileResult {
-		return rulesWith(config.Approvers{Keys: map[string][]string{"IMATCHES": {pattern}}})
+	probe := func(rules ...string) *Probe {
+		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+		if rules != nil {
+			applyRules(t, p, rules...)
+		}
+		return p
 	}
 
-	assert.True(t, (&Probe{}).isRegistyPathApproved(path), "no rules")
-	assert.True(t, (&Probe{rs: rulesWith(config.Approvers{})}).isRegistyPathApproved(path), "no key approvers")
-	assert.True(t, (&Probe{rs: keys(`hkey_local_machine\system\*`)}).isRegistyPathApproved(path))
-	assert.False(t, (&Probe{rs: keys(`hkey_local_machine\software\*`)}).isRegistyPathApproved(path))
+	assert.True(t, probe().isRegistryPathApproved(path), "no rule set")
+	assert.True(t, probe("evt.name = 'RegOpenKey'").isRegistryPathApproved(path), "no key approvers")
+	assert.True(t, probe(`evt.name = 'RegOpenKey' and registry.path imatches 'hkey_local_machine\\system\\*'`).isRegistryPathApproved(path))
+	assert.False(t, probe(`evt.name = 'RegOpenKey' and registry.path imatches 'hkey_local_machine\\software\\*'`).isRegistryPathApproved(path))
+	// the registry reads share the approvers
+	assert.False(t, probe(`evt.name = 'RegQueryValue' and registry.path imatches 'hkey_local_machine\\software\\*'`).isRegistryPathApproved(path))
+	assert.True(t, probe(`evt.name = 'RegSetValue' and registry.path imatches 'hkey_local_machine\\software\\*'`).isRegistryPathApproved(path), "the writes aren't narrowed down")
 }
 
 func TestIsExecutablePathApproved(t *testing.T) {
 	const pid = uint32(1234)
-	system32 := rulesWith(config.Approvers{Executables: map[string][]string{"IMATCHES": {`c:\windows\system32\*`}}})
+	system32 := []string{`evt.name = 'OpenProcess' and evt.arg[exe] imatches 'c:\\windows\\system32\\*'`}
 
 	tests := []struct {
 		name       string
-		rs         *config.RulesCompileResult
+		rules      []string
 		pid        uint32
 		remote     bool
 		proc       *pstypes.PS
@@ -133,15 +109,15 @@ func TestIsExecutablePathApproved(t *testing.T) {
 		approvals  uint64
 		rejections uint64
 	}{
-		{name: "no rules", pid: pid, want: true},
-		{name: "no executable approvers", rs: rulesWith(config.Approvers{}), pid: pid, want: true},
-		{name: "remote access", rs: system32, pid: pid, remote: true, want: true, approvals: 1},
-		{name: "invalid pid", rs: system32, pid: sys.InvalidProcessID, want: true, approvals: 1},
-		{name: "unknown process", rs: system32, pid: pid, lookup: true, want: true, approvals: 1},
-		{name: "nil process", rs: system32, pid: pid, lookup: true, found: true, want: true, approvals: 1},
-		{name: "unresolved executable", rs: system32, pid: pid, lookup: true, found: true, proc: &pstypes.PS{}, want: true, approvals: 1},
-		{name: "matching executable", rs: system32, pid: pid, lookup: true, found: true, proc: &pstypes.PS{Exe: `C:\Windows\System32\svchost.exe`}, want: true, approvals: 1},
-		{name: "rejected executable", rs: system32, pid: pid, lookup: true, found: true, proc: &pstypes.PS{Exe: `C:\Users\cmd.exe`}, rejections: 1},
+		{name: "no rule set", pid: pid, want: true},
+		{name: "no executable approvers", rules: []string{"evt.name = 'OpenProcess'"}, pid: pid, want: true, approvals: 1},
+		{name: "remote access", rules: system32, pid: pid, remote: true, want: true, approvals: 1},
+		{name: "invalid pid", rules: system32, pid: sys.InvalidProcessID, want: true, approvals: 1},
+		{name: "unknown process", rules: system32, pid: pid, lookup: true, want: true, approvals: 1},
+		{name: "nil process", rules: system32, pid: pid, lookup: true, found: true, want: true, approvals: 1},
+		{name: "unresolved executable", rules: system32, pid: pid, lookup: true, found: true, proc: &pstypes.PS{}, want: true, approvals: 1},
+		{name: "matching executable", rules: system32, pid: pid, lookup: true, found: true, proc: &pstypes.PS{Exe: `C:\Windows\System32\svchost.exe`}, want: true, approvals: 1},
+		{name: "rejected executable", rules: system32, pid: pid, lookup: true, found: true, proc: &pstypes.PS{Exe: `C:\Users\cmd.exe`}, rejections: 1},
 	}
 
 	for _, tt := range tests {
@@ -150,7 +126,10 @@ func TestIsExecutablePathApproved(t *testing.T) {
 			if tt.lookup {
 				psnap.On("Contains", tt.pid).Return(tt.proc, tt.found).Once()
 			}
-			p := &Probe{rs: tt.rs, psnap: psnap}
+			p := newTestProbe(t, testConfig(), psnap)
+			if tt.rules != nil {
+				applyRules(t, p, tt.rules...)
+			}
 
 			assert.Equal(t, tt.want, p.isExecutablePathApproved(tt.pid, tt.remote))
 			assert.Equal(t, tt.approvals, p.stats.Approver.ProcessApprovals.Load(), "approvals")
@@ -166,25 +145,74 @@ func TestIsExecutablePathApproved(t *testing.T) {
 	}
 }
 
+// isEnabled determines if the event type passes the probe. The table is nil
+// in the forward mode, where the configuration drops the types instead.
+func isEnabled(p *Probe, t event.Type) bool {
+	if enabled := p.enabledEventTypes.Load(); enabled != nil {
+		return enabled[t]
+	}
+	return !p.config.EventSource.HasDropType(t)
+}
+
+func TestApplyRuleSetEnablesEventTypes(t *testing.T) {
+	p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+	// nothing is dropped until the rule set is applied
+	assert.Nil(t, p.enabledEventTypes.Load())
+	assert.True(t, isEnabled(p, event.RegSetValue))
+
+	applyRules(t, p, "evt.name = 'RegOpenKey'")
+	assert.True(t, isEnabled(p, event.RegOpenKey))
+	assert.False(t, isEnabled(p, event.RegSetValue))
+	// the events the process state depends on are never dropped
+	assert.True(t, isEnabled(p, event.CreateProcess))
+	assert.True(t, isEnabled(p, event.LoadModule))
+
+	// the next rule set replaces the enabled types
+	applyRules(t, p, "evt.name = 'RegSetValue'")
+	assert.False(t, isEnabled(p, event.RegOpenKey))
+	assert.True(t, isEnabled(p, event.RegSetValue))
+
+	// the configuration drops apply to the forward mode only
+	cfg := testConfig()
+	cfg.EventSource.AddDropType(event.RegOpenKey)
+	p = newTestProbe(t, cfg, new(ps.SnapshotterMock))
+	assert.False(t, isEnabled(p, event.RegOpenKey))
+	applyRules(t, p, "evt.name = 'RegOpenKey'")
+	assert.True(t, isEnabled(p, event.RegOpenKey))
+}
+
+func BenchmarkIsFileApproved(b *testing.B) {
+	p := newTestProbe(&testing.T{}, testConfig(), new(ps.SnapshotterMock))
+	applyRules(b, p,
+		openFile+" and file.extension in ('.exe', '.dll', '.sys')",
+		openFile+" and file.path imatches '?:\\\\windows\\\\system32\\\\config\\\\*'",
+	)
+	const path = `C:\Users\admin\AppData\Local\Temp\notes.txt`
+	b.ReportAllocs()
+	for b.Loop() {
+		p.isFileApproved(path)
+	}
+}
+
 // TestProcessEventApprovers drives the approvers through the probe entry point
 // with the raw records used by the ETW approver fixtures.
 func TestProcessEventApprovers(t *testing.T) {
 	t.Run("file", func(t *testing.T) {
 		tests := []struct {
 			name        string
-			approvers   config.Approvers
+			rule        string
 			disposition uint64
 			published   int
 		}{
-			{"approved by path", config.Approvers{Paths: map[string][]string{"ICONTAINS": {`windows\appcompat`}}}, windows.FILE_OPEN, 1},
-			{"rejected by extension", config.Approvers{Extensions: map[string][]string{"IN": {".exe", ".cpl"}}}, windows.FILE_OPEN, 0},
-			{"create disposition bypasses approvers", config.Approvers{Extensions: map[string][]string{"IN": {".exe"}}}, windows.FILE_CREATE, 1},
+			{"approved by path", openFile + " and file.path icontains 'windows\\\\appcompat'", windows.FILE_OPEN, 1},
+			{"rejected by extension", openFile + " and file.extension in ('.exe', '.cpl')", windows.FILE_OPEN, 0},
+			{"create disposition bypasses approvers", openFile + " and file.extension in ('.exe')", windows.FILE_CREATE, 1},
 		}
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
-				p.rs = rulesWith(tt.approvers)
+				applyRules(t, p, tt.rule)
 				pub := &fakePublisher{t: t}
 
 				require.NoError(t, p.ProcessEvent(createFileRecord(t, createBuf), pub))
@@ -204,17 +232,19 @@ func TestProcessEventApprovers(t *testing.T) {
 			pattern   string
 			published int
 		}{
-			{"open key approved", event.RegOpenKeyID, `hkey_local_machine\software\*`, 1},
-			{"open key rejected", event.RegOpenKeyID, `hkey_local_machine\system\*`, 0},
-			{"query key rejected", event.RegQueryKeyID, `hkey_local_machine\system\*`, 0},
-			{"query value rejected", event.RegQueryValueID, `hkey_local_machine\system\*`, 0},
-			{"mutating operations bypass approvers", event.RegCreateKeyID, `hkey_local_machine\system\*`, 1},
+			{"open key approved", event.RegOpenKeyID, `hkey_local_machine\\software\\*`, 1},
+			{"open key rejected", event.RegOpenKeyID, `hkey_local_machine\\system\\*`, 0},
+			{"query key rejected", event.RegQueryKeyID, `hkey_local_machine\\system\\*`, 0},
+			{"query value rejected", event.RegQueryValueID, `hkey_local_machine\\system\\*`, 0},
+			{"mutating operations bypass approvers", event.RegCreateKeyID, `hkey_local_machine\\system\\*`, 1},
 		}
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
-				p.rs = rulesWith(config.Approvers{Keys: map[string][]string{"IMATCHES": {tt.pattern}}})
+				applyRules(t, p,
+					"evt.name in ('RegOpenKey', 'RegQueryKey', 'RegQueryValue') and registry.path imatches '"+tt.pattern+"'",
+					"evt.name = 'RegCreateKey'")
 				pub := &fakePublisher{t: t}
 
 				// seed the KCB with \REGISTRY\MACHINE the open key path is relative to
@@ -245,7 +275,7 @@ func TestProcessEventApprovers(t *testing.T) {
 				psnap := new(ps.SnapshotterMock)
 				psnap.On("Contains", mock.Anything).Return(&pstypes.PS{Exe: `C:\Users\cmd.exe`}, true)
 				p := newTestProbe(t, testConfig(), psnap)
-				p.rs = rulesWith(config.Approvers{Executables: map[string][]string{"IMATCHES": {`c:\windows\*`}}})
+				applyRules(t, p, "evt.name in ('OpenProcess', 'OpenThread') and evt.arg[exe] imatches 'c:\\\\windows\\\\*'")
 				pub := &fakePublisher{t: t, skipParse: true}
 
 				rec := newRecord(t, event.AuditAPIEventGUID, 0, tt.id, le(tt.target, uint32(0), uint32(0), uint32(0)))

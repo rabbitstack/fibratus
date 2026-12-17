@@ -27,7 +27,7 @@ import (
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
-	"github.com/rabbitstack/fibratus/pkg/filter"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	sysebpf "github.com/rabbitstack/fibratus/pkg/sys/ebpf"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,7 +41,7 @@ type capture struct {
 	done    chan struct{}
 }
 
-func startCapture(t *testing.T, plan *filter.ApproverPlan, types ...event.Type) *capture {
+func startCapture(t *testing.T, plan *rules.ApproverPlan, types ...event.Type) *capture {
 	t.Helper()
 	c := &capture{
 		records: make(chan sysebpf.EventRecord, 1<<16),
