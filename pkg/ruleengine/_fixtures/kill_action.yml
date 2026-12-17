@@ -1,0 +1,12 @@
+name: Kill victim process
+id: 172902be-76e9-4ee7-a48a-6275fa571cf4
+version: 1.0.0
+condition: evt.name = 'CreateProcess' and ps.name = 'victim.exe'
+output: "%ps.name process was killed"
+severity: critical
+action:
+  - name: kill
+min-engine-version: 2.0.0
+tags:
+  - tag1
+  - tag2

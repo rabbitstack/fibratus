@@ -20,12 +20,16 @@ package probe
 
 import (
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 
-	"github.com/rabbitstack/fibratus/pkg/filter/ql"
+	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
+	"github.com/rabbitstack/fibratus/pkg/eval"
+	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/event/params"
+	"github.com/rabbitstack/fibratus/pkg/fs"
+	"github.com/rabbitstack/fibratus/pkg/ps"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/rabbitstack/fibratus/pkg/sys"
-	"github.com/rabbitstack/fibratus/pkg/util/wildcard"
 	"golang.org/x/sys/windows"
 )
 
@@ -50,23 +54,94 @@ type ApproverStats struct {
 	ProcessRejections atomic.Uint64
 }
 
-// isFileApproved determines if the file event can be relevant to the ruleset by
-// consulting the path, base name, and extension approvers. Every file is approved
-// if there is no ruleset. Only open dispositions are filtered.
-func (p *Probe) isFileApproved(path string, disposition uint32) bool {
-	if p.rs == nil {
-		return true
-	}
+// The approver providers below supply the attributes the approvers ask for before the
+// event is materialized. They are resolved lazily, so the attributes no approver
+// needs are never computed.
 
-	if p.isFilePathApproved(path, disposition) {
-		p.stats.Approver.FileApprovals.Add(1)
+// FileApproverProvider resolves the attributes of the file the I/O request completes.
+type FileApproverProvider struct {
+	path string
+}
+
+func (r *FileApproverProvider) Resolve(f eval.Field) (string, bool) {
+	switch f.Name {
+	case fields.FilePath:
+		return r.path, true
+	case fields.FileName:
+		return filepath.Base(r.path), true
+	case fields.FileExtension:
+		return filepath.Ext(r.path), true
+	}
+	return "", false
+}
+
+// RegistryApproverProvider resolves the path of the registry key.
+type RegistryApproverProvider struct {
+	path string
+}
+
+func (r *RegistryApproverProvider) Resolve(f eval.Field) (string, bool) {
+	if f.Name == fields.RegistryPath {
+		return r.path, true
+	}
+	return "", false
+}
+
+// ProcessApproverProvider resolves the executable of the process that is opened. The
+// executable is looked up in the snapshotter only if an approver asks for it.
+type ProcessApproverProvider struct {
+	psnap ps.Snapshotter
+	pid   uint32
+}
+
+func (r *ProcessApproverProvider) Resolve(f eval.Field) (string, bool) {
+	if f.Name != fields.EvtArg || f.Arg != params.Exe || r.psnap == nil {
+		return "", false
+	}
+	// Contains avoids the OS query on a miss. It is too slow for the record
+	// callback and repeats for every event that targets the same untracked process.
+	proc, ok := r.psnap.Contains(r.pid)
+	if !ok || proc == nil || proc.Exe == "" {
+		return "", false
+	}
+	return proc.Exe, true
+}
+
+var (
+	// openScope is the scope of the file opens. The other dispositions are never
+	// narrowed down, so the file events are only approved in this scope.
+	openScope = rules.Scope{Type: event.CreateFile, Selector: fs.FileCreateDispositions[windows.FILE_OPEN]}
+	// registryScope is the scope shared by the registry reads.
+	registryScope = rules.Scope{Type: event.RegOpenKey}
+	// processScope is the scope shared by the OpenProcess and OpenThread events.
+	processScope = rules.Scope{Type: event.OpenProcess}
+)
+
+// approverSet holds the approvers each call site consults. They are looked up
+// once, when the rule set is applied, so approving an event takes no map lookup.
+type approverSet struct {
+	file     rules.ScopeApprovers
+	registry rules.ScopeApprovers
+	process  rules.ScopeApprovers
+}
+
+func newApproverSet(a rules.Approvers) *approverSet {
+	return &approverSet{
+		file:     a.Lookup(openScope),
+		registry: a.Lookup(registryScope),
+		process:  a.Lookup(processScope),
+	}
+}
+
+// isFileApproved determines if the file open can be relevant to the rule set.
+func (p *Probe) isFileApproved(path string) bool {
+	approvers := p.approvers.Load()
+	if approvers == nil {
 		return true
 	}
-	if p.isFileBaseApproved(path, disposition) {
-		p.stats.Approver.FileApprovals.Add(1)
-		return true
-	}
-	if p.isFileExtApproved(path, disposition) {
+	provider := &p.fileApproverProvider
+	provider.path = path
+	if approvers.file.Approve(provider) {
 		p.stats.Approver.FileApprovals.Add(1)
 		return true
 	}
@@ -74,37 +149,16 @@ func (p *Probe) isFileApproved(path string, disposition uint32) bool {
 	return false
 }
 
-// isFilePathApproved matches the full file path against the path approvers.
-func (p *Probe) isFilePathApproved(path string, disposition uint32) bool {
-	if disposition != windows.FILE_OPEN {
+// isRegistryPathApproved matches the registry path of the event against the
+// key approvers.
+func (p *Probe) isRegistryPathApproved(path string) bool {
+	approvers := p.approvers.Load()
+	if approvers == nil {
 		return true
 	}
-	return p.matchesApprover(p.rs.Approvers.Paths, path)
-}
-
-// isFileBaseApproved matches the file base name against the base name approvers.
-func (p *Probe) isFileBaseApproved(path string, disposition uint32) bool {
-	if disposition != windows.FILE_OPEN {
-		return true
-	}
-	return p.matchesApprover(p.rs.Approvers.Bases, filepath.Base(path))
-}
-
-// isFileExtApproved matches the file extension against the extension approvers.
-func (p *Probe) isFileExtApproved(path string, disposition uint32) bool {
-	if disposition != windows.FILE_OPEN {
-		return true
-	}
-	return p.matchesApprover(p.rs.Approvers.Extensions, filepath.Ext(path))
-}
-
-// isRegistyPathApproved matches the registry path against the key approvers.
-// Every path is approved if there are no key approvers.
-func (p *Probe) isRegistyPathApproved(path string) bool {
-	if p.rs == nil || len(p.rs.Approvers.Keys) == 0 {
-		return true
-	}
-	if p.matchesApprover(p.rs.Approvers.Keys, path) {
+	provider := &p.registryApproverProvider
+	provider.path = path
+	if approvers.registry.Approve(provider) {
 		p.stats.Approver.RegistryApprovals.Add(1)
 		return true
 	}
@@ -113,69 +167,24 @@ func (p *Probe) isRegistyPathApproved(path string) bool {
 }
 
 // isExecutablePathApproved matches the executable of the target process against
-// the executable approvers. Remote thread access, invalid process identifiers, and
-// processes whose executable can't be resolved are always approved.
+// the executable approvers of the OpenProcess and OpenThread events. Remote thread
+// access, invalid process identifiers, and processes whose executable can't be
+// resolved are always approved.
 func (p *Probe) isExecutablePathApproved(pid uint32, remote bool) bool {
-	if p.rs == nil || len(p.rs.Approvers.Executables) == 0 {
+	approvers := p.approvers.Load()
+	if approvers == nil {
 		return true
 	}
-
 	if remote || pid == sys.InvalidProcessID {
 		p.stats.Approver.ProcessApprovals.Add(1)
 		return true
 	}
-
-	// Look the target process up in the snapshotter state only. Find would
-	// query the OS on a miss, which is too slow for the record callback and
-	// repeats for every event that targets the same untracked process. If the
-	// process is not tracked or its executable is not resolved, the event is approved.
-	proc, exists := p.psnap.Contains(pid)
-	if !exists || proc == nil || proc.Exe == "" {
+	provider := &p.processApproverProvider
+	provider.psnap, provider.pid = p.psnap, pid
+	if approvers.process.Approve(provider) {
 		p.stats.Approver.ProcessApprovals.Add(1)
 		return true
 	}
-	approved := p.matchesApprover(p.rs.Approvers.Executables, proc.Exe)
-	if approved {
-		p.stats.Approver.ProcessApprovals.Add(1)
-	} else {
-		p.stats.Approver.ProcessRejections.Add(1)
-	}
-	return approved
-}
-
-// matchesApprover reports whether the value satisfies any pattern under its
-// filter operator. Patterns of the case-insensitive contains, starts with, and
-// ends with operators are expected in lowercase.
-func (*Probe) matchesApprover(m map[string][]string, v string) bool {
-	for op, patterns := range m {
-		for _, pattern := range patterns {
-			switch op {
-			case ql.IMatches.String():
-				if wildcard.Match(pattern, v, false) {
-					return true
-				}
-			case ql.IContains.String():
-				if strings.Contains(strings.ToLower(v), pattern) {
-					return true
-				}
-			case ql.Eq.String(), ql.In.String():
-				if v == pattern {
-					return true
-				}
-			case ql.IEq.String(), ql.IIn.String():
-				if strings.EqualFold(v, pattern) {
-					return true
-				}
-			case ql.IStartswith.String():
-				if strings.HasPrefix(strings.ToLower(v), pattern) {
-					return true
-				}
-			case ql.IEndswith.String():
-				if strings.HasSuffix(strings.ToLower(v), pattern) {
-					return true
-				}
-			}
-		}
-	}
+	p.stats.Approver.ProcessRejections.Add(1)
 	return false
 }

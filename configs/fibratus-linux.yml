@@ -40,21 +40,19 @@ aggregator:
   # is stopped
   flush-timeout: 4s
 
-# =============================== Filters and rules ====================================
+# =============================== Rules ================================================
 
-filters:
-  rules:
-    # Enables the rule engine. With no rules loaded every event reaches the
-    # outputs; with rules loaded only matching events do.
-    enabled: true
+rules:
+  # Enables the rule engine. With no rules loaded every event reaches the
+  # outputs; with rules loaded only matching events do.
+  enabled: true
 
-    # Rule definitions. The package installs the shipped Linux rules here.
-    from-paths:
-      - /etc/fibratus/rules/*.yml
+  # Rule definitions. The package installs the shipped Linux rules here.
+  rule-paths:
+    - /etc/fibratus/rules/*.yml
 
-  macros:
-    from-paths:
-      - /etc/fibratus/rules/macros/*.yml
+  macro-paths:
+    - /etc/fibratus/rules/macros/*.yml
 
 # =============================== API ==================================================
 

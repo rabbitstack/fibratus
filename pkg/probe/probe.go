@@ -29,6 +29,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/health"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -80,6 +81,14 @@ type PlatformProbe struct {
 	eventHandlers  []EventHandler                       // listen all events
 	eventConsumers [event.MaxEvent + 1][]*EventConsumer // listen specific events
 
+	// rs is the rule set applied to the probe. It is nil unless the rule
+	// engine runs. The reloads replace it while the trace goroutines read it,
+	// so it is swapped atomically.
+	rs atomic.Pointer[rules.RuleSet]
+
+	// processKiller carries out the kill rule action
+	processKiller *ProcessKiller
+
 	config *config.Config
 
 	supervisor *health.Supervisor
@@ -99,6 +108,9 @@ func (p *PlatformProbe) onSinkPanic(evt *event.Event, v any) {
 	p.lastPanicLog = now
 	log.Errorf("panic while handling event %s: %v\n%s", evt.Type, v, debug.Stack())
 }
+
+// GetRuleSet returns the rule set applied to the probe, or nil if none is.
+func (p *PlatformProbe) GetRuleSet() *rules.RuleSet { return p.rs.Load() }
 
 // AddEventConsumer adds a new event consumer to the probe's consumers.
 func (p *PlatformProbe) AddEventConsumer(consumer EventConsumerHandler) error {
