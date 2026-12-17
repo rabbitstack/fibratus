@@ -43,32 +43,7 @@ Write hot paths with the hardware in mind:
 - Every source file starts with the Apache 2.0 license header. Copy it from a neighbouring file.
 - Logging uses `logrus`
 
-Example of the expected density and comment style. Full source file is located in `pkg/pipeline/pipeline.go`
-
-```go
-// pop moves up to batch size releasable events from the reorderer into pipeline batch.
-func (p *Pipeline) pop(all bool) int {
-	n := 0
-	p.mu.Lock()
-	var wm int64 = math.MaxInt64
-	if !all {
-		wm = p.ro.Watermark(p.clock())
-	}
-	for n < len(p.batch) {
-		evt, more := p.ro.Next(wm)
-		if !more {
-			break
-		}
-		p.batch[n] = evt
-		n++
-	}
-	if n > 0 {
-		p.cond.Broadcast() // room for blocked Acquire calls
-	}
-	p.mu.Unlock()
-	return n
-}
-```
+Example of the expected density, structure, and style can be observed in the source file `pkg/pipeline/pipeline.go`.
 
 ## Platforms
 
@@ -148,6 +123,8 @@ Rules live in `rules/`, shared macros in `rules/macros/macros.yml`, and Linux ru
 
 - Behaviour, field, function or config changes must update the matching page under `docs/`. Use relative links. The docs engine validates them.
 
+- Docs changes don't land in the current PR. Commit them separately to the `docs-<release-version>` branch. The static renderer publishes to https://docs.fibratus.io as soon as docs change, so they must not show up before the release. If that branch doesn't exist yet, ask the user before creating it.
+
 ## Sensor principles
 
 Fibratus runs privileged on production hosts and is itself a target. Design for that.
@@ -196,6 +173,7 @@ Fibratus runs privileged on production hosts and is itself a target. Design for 
 - Use Go's built-in tooling: table-driven tests with `t.Run`, `go test -race`, `-cover` to find untested branches, benchmarks (`testing.B`, `-benchmem`, compare with `benchstat`), and native fuzzing (`testing.F`, `go test -fuzz`).
 - Add a benchmark for any hot-path or allocation-sensitive code, and report before/after numbers. Add a fuzz target for every parser, decoder, deserializer and filter or rule grammar entry point; commit the interesting corpus under `testdata/fuzz`.
 - Test concurrency, error paths, resource limits and malformed input, not just the happy path. Fuzz parsers and decoders where practical.
+- The Python test framework in `test/` runs system tests that verify the full Fibratus sensor end to end. Use it for behaviour that unit/integration tests can't cover.
 - State what you could not verify (platform, privilege, kernel version) instead of assuming it works.
 
 ## Git
@@ -206,3 +184,7 @@ Fibratus runs privileged on production hosts and is itself a target. Design for 
 - Keep history clean: fold typo fixes into the commit they belong to rather than stacking fix-up commits.
 - The PR body follows `.github/PULL_REQUEST_TEMPLATE.md`. Mark the relevant `/kind` and `/area` lines and drop the rest.
 - Base work on `master`. Never force-push shared branches or rewrite history you didn't create.
+
+## Self-improvement expectation
+
+When AI agents are working on any task (reviewing, designing the spec, writing code, running tests), if there is a gap or inaccuracy in an `AGENTS.md` or skill file, fix it, either in the same PR or as a follow-up. Small, incremental improvements are preferred over large rewrites. This creates a feedback loop where every session leaves the context more accurate for the next one.
