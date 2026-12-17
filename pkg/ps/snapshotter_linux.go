@@ -35,6 +35,8 @@ type Snapshotter interface {
 	RemoveProcess(pid uint32) error
 	// Find attempts to retrieve process state for the specified process identifier.
 	Find(pid uint32) (*pstypes.PS, bool)
+	// FindParent returns the state of the parent process, or nil if unknown.
+	FindParent(proc *pstypes.PS) *pstypes.PS
 	// FindAndPut retrieves process state. Procfs fallback enrichment will be added
 	// when Linux capture is wired.
 	FindAndPut(pid uint32) *pstypes.PS
@@ -69,6 +71,11 @@ func (s *snapshotter) Find(pid uint32) (*pstypes.PS, bool) {
 	defer s.mu.RUnlock()
 	ps, ok := s.procs[pid]
 	return ps, ok
+}
+
+func (s *snapshotter) FindParent(proc *pstypes.PS) *pstypes.PS {
+	parent, _ := s.Find(proc.Ppid)
+	return parent
 }
 
 func (s *snapshotter) FindAndPut(pid uint32) *pstypes.PS {

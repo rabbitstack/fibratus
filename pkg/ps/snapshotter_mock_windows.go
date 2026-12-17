@@ -68,6 +68,12 @@ func (s *SnapshotterMock) FindAllModules() map[string]pstypes.Module {
 	return args.Get(0).(map[string]pstypes.Module)
 }
 
+// FindParent method
+func (s *SnapshotterMock) FindParent(proc *pstypes.PS) *pstypes.PS {
+	args := s.Called(proc)
+	return args.Get(0).(*pstypes.PS)
+}
+
 // FindAndPut method
 func (s *SnapshotterMock) FindAndPut(pid uint32) *pstypes.PS {
 	args := s.Called(pid)
