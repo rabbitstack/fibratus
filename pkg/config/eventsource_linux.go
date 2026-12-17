@@ -23,6 +23,8 @@ package config
 import (
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
+
+	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 )
 
 const (
@@ -55,4 +57,18 @@ func (c *EventSourceConfig) initFromViper(v *viper.Viper) {
 	c.ExcludedEvents = v.GetStringSlice(excludedEvents)
 	c.ExcludedProcesses = v.GetStringSlice(excludedProcesses)
 	c.Init()
+}
+
+// IsFieldEnabled tells whether the event source the field is read from is
+// enabled. The sources that can't be switched off are always enabled.
+func (c *EventSourceConfig) IsFieldEnabled(f fields.Field) bool {
+	switch {
+	case f.IsNetworkField():
+		return c.EnableNetEvents
+	case f.IsFileField():
+		return c.EnableFileIOEvents
+	case f.IsMemField():
+		return c.EnableMemEvents
+	}
+	return true
 }
