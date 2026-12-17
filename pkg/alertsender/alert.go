@@ -233,6 +233,44 @@ func NewAlertWithEvents(title, text string, tags []string, severity Severity, ev
 	return Alert{Title: title, Text: text, Tags: tags, Severity: severity, Events: evts}
 }
 
+// Option customizes the optional attributes of the alert.
+type Option func(*Alert)
+
+// WithSeverity sets the alert severity.
+func WithSeverity(severity Severity) Option {
+	return func(a *Alert) { a.Severity = severity }
+}
+
+// WithTags sets the alert tags.
+func WithTags(tags []string) Option {
+	return func(a *Alert) { a.Tags = tags }
+}
+
+// WithLabels sets the alert labels.
+func WithLabels(labels map[string]string) Option {
+	return func(a *Alert) { a.Labels = labels }
+}
+
+// WithDescription sets the alert description.
+func WithDescription(description string) Option {
+	return func(a *Alert) { a.Description = description }
+}
+
+// WithEvents sets the events that triggered the alert.
+func WithEvents(evts []*event.Event) Option {
+	return func(a *Alert) { a.Events = evts }
+}
+
+// NewAlertWithOps builds a new alert from the mandatory title, text and
+// identifier. The remaining attributes are set via options.
+func NewAlertWithOps(title, text, id string, opts ...Option) Alert {
+	a := Alert{ID: id, Title: title, Text: text}
+	for _, opt := range opts {
+		opt(&a)
+	}
+	return a
+}
+
 // nativeValue converts the tagged union to the native Go value
 // that is suitable for the JSON encoding.
 func nativeValue(v params.Value) any {
