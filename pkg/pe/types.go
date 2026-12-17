@@ -101,8 +101,6 @@ type PE struct {
 	Anomalies []string `json:"anomalies"`
 	// Is64 indicates if the PE was built on the 64 bits machine
 	Is64 bool `json:"is_64"`
-	// IsModified indicates if PE differs from its in-memory state
-	IsModified bool `json:"is_modified"`
 	// Exports contains exported function names indexed by RVA
 	Exports map[uint32]string `json:"exports"`
 
@@ -111,9 +109,7 @@ type PE struct {
 	// isTrusted determines if the PE certificate chain is trusted.
 	isTrusted *bool
 
-	dosHeader      peparser.ImageDOSHeader
-	ntHeader       peparser.ImageNtHeader
-	sectionHeaders []peparser.ImageSectionHeader
+	ntHeader peparser.ImageNtHeader
 }
 
 func (pe *PE) IsSigned() bool  { return pe.isSigned != nil && *pe.isSigned }
