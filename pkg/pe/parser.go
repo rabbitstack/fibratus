@@ -294,9 +294,7 @@ func parse(path string, data []byte, options ...Option) (*PE, error) {
 		Exports:          make(map[uint32]string, 0),
 		VersionResources: make(map[string]string),
 		Is64:             pe.Is64,
-		dosHeader:        pe.DOSHeader,
 		ntHeader:         pe.NtHeader,
-		sectionHeaders:   make([]peparser.ImageSectionHeader, 0),
 	}
 
 	switch pe.Is64 {
@@ -334,11 +332,6 @@ func parse(path string, data []byte, options ...Option) (*PE, error) {
 			sec.Md5 = hex.EncodeToString(sum[:])
 		}
 		p.Sections = append(p.Sections, sec)
-	}
-
-	// initialize raw section headers
-	for _, sec := range pe.Sections {
-		p.sectionHeaders = append(p.sectionHeaders, sec.Header)
 	}
 
 	if opts.parseSymbols || opts.parseResources || opts.parseSecurity ||
