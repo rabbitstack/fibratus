@@ -55,6 +55,10 @@ func (e *Event) IsDropped(_ bool) bool {
 	return DropCurrentProc && e.PID == currentPid
 }
 
+// IsViewOfSection reports whether the event maps or unmaps a section view.
+// There are no such events on Linux.
+func (e *Event) IsViewOfSection() bool { return false }
+
 // IsStackWalk reports whether the event is a stack walk record.
 func (e *Event) IsStackWalk() bool { return false }
 
