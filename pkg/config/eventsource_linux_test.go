@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/stretchr/testify/require"
@@ -64,4 +65,16 @@ func TestValidateEventSource(t *testing.T) {
 	require.NoError(t, c.TryLoadFile(c.GetConfigFile()))
 	require.NoError(t, c.Init())
 	require.NoError(t, c.Validate())
+}
+
+func TestEventSourceIsFieldEnabled(t *testing.T) {
+	c := &EventSourceConfig{EnableNetEvents: true, EnableFileIOEvents: true, EnableMemEvents: true}
+	for _, f := range []fields.Field{fields.NetDport, fields.FilePath, fields.MemBaseAddress} {
+		require.True(t, c.IsFieldEnabled(f))
+	}
+	c = &EventSourceConfig{}
+	for _, f := range []fields.Field{fields.NetDport, fields.FilePath, fields.MemBaseAddress} {
+		require.False(t, c.IsFieldEnabled(f), f)
+	}
+	require.True(t, c.IsFieldEnabled(fields.PsName))
 }
