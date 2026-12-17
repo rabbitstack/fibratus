@@ -83,7 +83,7 @@ func TestServerServesBothTransports(t *testing.T) {
 			// fibratus config prints verbatim.
 			body, err = rest.Get(rest.WithTransport(transport), rest.WithURI("config"))
 			require.NoError(t, err)
-			for _, section := range []string{"aggregator", "api", "eventsource", "filters", "output"} {
+			for _, section := range []string{"aggregator", "api", "eventsource", "output", "rules"} {
 				assert.Contains(t, string(body), section)
 			}
 		})

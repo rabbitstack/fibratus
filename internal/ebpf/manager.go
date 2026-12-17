@@ -31,7 +31,7 @@ import (
 
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/rabbitstack/fibratus/pkg/event"
-	"github.com/rabbitstack/fibratus/pkg/filter"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	sysebpf "github.com/rabbitstack/fibratus/pkg/sys/ebpf"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
@@ -145,7 +145,7 @@ func (m *Manager) Start(types []event.Type) error {
 
 // SetApprovers replaces the in-kernel prefilter. A nil plan allows everything.
 // On failure the previous plan stays in effect.
-func (m *Manager) SetApprovers(plan *filter.ApproverPlan) error {
+func (m *Manager) SetApprovers(plan *rules.ApproverPlan) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.loader == nil {

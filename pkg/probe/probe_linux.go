@@ -46,6 +46,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/pipeline"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	sysebpf "github.com/rabbitstack/fibratus/pkg/sys/ebpf"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	log "github.com/sirupsen/logrus"
@@ -123,8 +124,15 @@ type Probe struct {
 	decoder  *event.ParamDecoder
 	pipeline *pipeline.Pipeline
 
-	rs   *config.RulesCompileResult
-	plan *filter.ApproverPlan
+	// filterPlan is the in-kernel prefilter of the CLI filter, and rulesPlan
+	// the one of the applied rule set. The kernel admits the union of both.
+	filterPlan *rules.ApproverPlan
+	rulesPlan  *rules.ApproverPlan
+	// enabled are the event types the kernel programs were started with
+	enabled []event.Type
+	// passTypes marks the event types that pass when the rule engine runs.
+	// It is nil in the forward mode.
+	passTypes atomic.Pointer[[event.MaxEvent]bool]
 
 	wg         sync.WaitGroup
 	sourceWG   sync.WaitGroup
@@ -157,32 +165,72 @@ type pendingRecord struct {
 	hint *pstypes.PS
 }
 
-// Init configures the probe according to the result of rule compilation. Pass
-// nil when the rule engine is disabled, in which case every event enabled in
-// the configuration is collected.
-func (p *Probe) Init(rs *config.RulesCompileResult) error {
+// Init prepares the probe to start. The events the kernel programs emit are the
+// ones enabled in the configuration, minus the ones no rule consumes if the rule
+// set is applied.
+func (p *Probe) Init() error {
 	if p.started.Load() {
 		return errors.New("probe: already started")
-	}
-	p.rs = rs
-	if rs != nil {
-		p.addDropTypes()
 	}
 	return nil
 }
 
-// SetApproverPlan sets the in-kernel prefilter applied when the probe starts.
-// The plan must admit a superset of the events the handlers and consumers are
-// interested in. Without a plan every enabled event reaches userspace.
-func (p *Probe) SetApproverPlan(plan *filter.ApproverPlan) { p.plan = plan }
+// SetApproverPlan sets the in-kernel prefilter of the CLI filter. The plan
+// must admit a superset of the events the filter matches.
+func (p *Probe) SetApproverPlan(plan *rules.ApproverPlan) { p.filterPlan = plan }
 
-// addDropTypes drops every event type absent from the rule set. The types the
-// process state depends on are always collected.
-func (p *Probe) addDropTypes() {
-	types := slices.Clone(event.AllTypes())
-	p.config.EventSource.AddDropTypes(slices.DeleteFunc(types, func(t event.Type) bool {
-		return isLifecycleType(t) || p.rs.ContainsEvent(t)
-	})...)
+// ApplyRuleSet recomputes the enabled event types and the in-kernel prefilter
+// from the rule set. The kernel programs are attached once, so the rule set
+// applied after the probe starts can't enable the event types they lack, and
+// the rules that need them are warned about.
+func (p *Probe) ApplyRuleSet(rs *rules.RuleSet) error {
+	p.rulesPlan = rs.ApproverPlan()
+	pass := new([event.MaxEvent]bool)
+	for _, t := range event.AllTypes() {
+		pass[t] = rs.ContainsEventType(t) || isLifecycleType(t)
+	}
+	p.passTypes.Store(pass)
+	p.rs.Store(rs)
+
+	if !p.started.Load() {
+		return nil
+	}
+	var missing []event.Type
+	for _, t := range rs.GetEventTypes() {
+		if !slices.Contains(p.enabled, t) {
+			missing = append(missing, t)
+		}
+	}
+	if len(missing) > 0 {
+		log.Warnf("the rules use the event types the event source wasn't "+
+			"started with: %v. Restart Fibratus to capture them", missing)
+	}
+	return p.manager.SetApprovers(p.approverPlan())
+}
+
+// approverPlan returns the in-kernel prefilter. It is nil, which admits every
+// event, if neither the CLI filter nor the rule set narrows down the events.
+func (p *Probe) approverPlan() *rules.ApproverPlan {
+	switch {
+	case p.filterPlan == nil && p.rulesPlan == nil:
+		return nil
+	case p.filterPlan == nil:
+		return p.rulesPlan
+	case p.rulesPlan == nil:
+		return p.filterPlan
+	}
+	return rules.Union(p.filterPlan, p.rulesPlan)
+}
+
+// isDropped determines if the events of the type are dropped. When the rule
+// engine runs, only the enabled types pass. Otherwise, the sensor forwards the
+// events and the configuration tells which types are dropped.
+func (p *Probe) isDropped(t event.Type) bool {
+	pass := p.passTypes.Load()
+	if pass == nil {
+		return p.config.EventSource.HasDropType(t)
+	}
+	return !pass[t]
 }
 
 // isLifecycleType reports whether the process state depends on the type.
@@ -204,7 +252,7 @@ func (p *Probe) enabledTypes() []event.Type {
 		case event.Mmap, event.ProcessVMRead, event.ProcessVMWrite:
 			disabled = !cfg.EnableMemEvents
 		}
-		if isLifecycleType(t) || (!disabled && !cfg.HasDropType(t)) {
+		if isLifecycleType(t) || (!disabled && !p.isDropped(t)) {
 			types = append(types, t)
 		}
 	}
@@ -218,11 +266,12 @@ func (p *Probe) Start() error {
 		return errors.New("probe: already started")
 	}
 
-	if err := p.manager.Start(p.enabledTypes()); err != nil {
+	p.enabled = p.enabledTypes()
+	if err := p.manager.Start(p.enabled); err != nil {
 		return errors.Join(err, p.Close())
 	}
-	if p.plan != nil {
-		if err := p.manager.SetApprovers(p.plan); err != nil {
+	if plan := p.approverPlan(); plan != nil {
+		if err := p.manager.SetApprovers(plan); err != nil {
 			log.Warnf("unable to install approvers, events are filtered in userspace only: %v", err)
 		}
 	}
@@ -354,7 +403,7 @@ func (p *Probe) ProcessEvent(rec *sysebpf.EventRecord) error {
 				eventsExcluded.Add(1)
 				return nil
 			}
-			if p.config.EventSource.HasDropType(t) {
+			if p.isDropped(t) {
 				eventsExcluded.Add(1)
 				return nil
 			}
@@ -491,7 +540,7 @@ func (p *Probe) Handle(evt *event.Event) {
 	eventsProcessed.Add(1)
 
 	// Events the state depends on make it this far even if unwanted
-	if p.config.EventSource.HasDropType(evt.Type) ||
+	if p.isDropped(evt.Type) ||
 		p.config.EventSource.HasDropProcess(evt.PS) ||
 		evt.IsDropped(p.config.IsCaptureSet()) {
 		eventsExcluded.Add(1)
@@ -872,6 +921,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, sup *
 		maxPending: maxPendingRecords,
 	}
 	p.supervisor = sup
+	p.processKiller = NewProcessKiller(NewProcessKillerOS())
 	p.manager = ebpf.NewManager(ebpf.RingBufferOptions{
 		ErrChan:       p.errs,
 		RecordHandler: p.ProcessEvent,

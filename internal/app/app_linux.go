@@ -32,6 +32,8 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/filter"
 	"github.com/rabbitstack/fibratus/pkg/ps"
+	"github.com/rabbitstack/fibratus/pkg/ruleengine"
+	"github.com/rabbitstack/fibratus/pkg/rulemodel"
 	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/rabbitstack/fibratus/pkg/util/multierror"
 	log "github.com/sirupsen/logrus"
@@ -50,44 +52,52 @@ type opts struct {
 // probe and the rule engine.
 type Sensor struct {
 	*App
-	engine *rules.Engine
+	engine *ruleengine.RuleEngine
+	alerts *alertsender.Client
 }
 
 // NewSensor constructs a new sensor with the specified configuration and options.
 // The rule engine is compiled eagerly so a faulty rule fails the startup.
 func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
-	if err := InitConfigAndLogger(cfg); err != nil {
+	if err := initSensorConfig(cfg); err != nil {
 		return nil, err
 	}
 	sigs := newOpts(options).sigs()
 
 	psnap := ps.NewSnapshotter()
 
-	var engine *rules.Engine
-	var rs *config.RulesCompileResult
-	if cfg.Filters != nil && cfg.Filters.Rules.Enabled {
-		engine = rules.NewEngine(psnap, cfg)
-		var err error
-		rs, err = engine.Compile()
-		if err != nil {
+	// the fatal exit tears down the sensor built below
+	var s *Sensor
+	supervisor := newSupervisor(func() error { return s.Shutdown() })
+	app, err := newApp(cfg, psnap, sigs, supervisor)
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		engine *ruleengine.RuleEngine
+		alerts *alertsender.Client
+	)
+	if cfg.Rules.Enabled {
+		alerts = alertsender.NewClient()
+		alerts.Start()
+		engine = ruleengine.NewRuleEngine(cfg.Rules, app.probe,
+			ruleengine.WithModel(rulemodel.New(rulemodel.WithProcessSnapshotter(psnap))),
+			ruleengine.WithAlertSender(alerts))
+		// the engine applies the rule set to the probe, so the kernel
+		// programs are attached for the events the rules need
+		if err := engine.Start(context.Background(), nil); err != nil {
 			return nil, err
-		}
-		if rs != nil {
-			log.Infof("rules compile summary: %s", rs)
 		}
 	} else {
 		log.Info("rule engine is disabled")
 	}
 
-	// the fatal exit tears down the sensor built below
-	var s *Sensor
-	supervisor := newSupervisor(func() error { return s.Shutdown() })
-	app, err := newApp(cfg, psnap, rs, sigs, supervisor)
-	if err != nil {
+	if err := app.probe.Init(); err != nil {
 		return nil, err
 	}
 
-	s = &Sensor{App: app, engine: engine}
+	s = &Sensor{App: app, engine: engine, alerts: alerts}
 
 	return s, nil
 }
@@ -100,7 +110,6 @@ func (s *Sensor) Run() error {
 	if s.engine != nil {
 		s.probe.AddEventHandler(s.engine)
 	}
-	s.probe.SetApproverPlan(approverPlan(s.engine, nil))
 
 	// rule actions emit alerts through the alert senders
 	if err := alertsender.LoadAll(s.config.Alertsenders); err != nil {
@@ -119,7 +128,12 @@ func (s *Sensor) Run() error {
 
 // Shutdown is responsible for tearing down everything gracefully.
 func (s *Sensor) Shutdown() error {
-	return multierror.Wrap(s.close()...)
+	errs := s.close()
+	// the alerts of the matches flushed by the probe are delivered
+	if s.alerts != nil {
+		s.alerts.Close()
+	}
+	return multierror.Wrap(errs...)
 }
 
 // CLI is the interactive application. It streams the event flow to the output sinks.
@@ -130,13 +144,17 @@ type CLI struct {
 
 // NewCLI constructs a new CLI application with the specified configuration and options.
 func NewCLI(cfg *config.Config, options ...Option) (*CLI, error) {
-	if err := InitConfigAndLogger(cfg); err != nil {
+	if err := initSensorConfig(cfg); err != nil {
 		return nil, err
 	}
 	sigs := newOpts(options).sigs()
 
-	app, err := newApp(cfg, ps.NewSnapshotter(), nil, sigs, nil)
+	psnap := ps.NewSnapshotter()
+	app, err := newApp(cfg, psnap, sigs, nil)
 	if err != nil {
+		return nil, err
+	}
+	if err := app.probe.Init(); err != nil {
 		return nil, err
 	}
 
@@ -156,14 +174,16 @@ func (c *CLI) Run(args []string) error {
 		return err
 	}
 
-	fltr, err := filter.NewFromCLI(args, cfg)
+	fltr, err := filter.NewFromCLI(args, filter.WithPSnapshotter(c.psnap))
 	if err != nil {
 		return err
 	}
 	if fltr != nil {
 		c.probe.AddEventHandler(filter.NewEvalEventHandler(fltr))
 	}
-	c.probe.SetApproverPlan(approverPlan(nil, fltr))
+	if fltr != nil {
+		c.probe.SetApproverPlan(rules.PlanFromProgram(fltr.Program()))
+	}
 
 	c.agg, err = aggregator.NewBuffered(
 		cfg.Aggregator,
@@ -191,22 +211,6 @@ func (c *CLI) Shutdown() error {
 		}
 	}
 	return multierror.Wrap(errs...)
-}
-
-// approverPlan combines the in-kernel prefilters of the rule engine and the
-// CLI filter. It returns nil if neither is present, which admits everything.
-func approverPlan(engine *rules.Engine, fltr filter.Filter) *filter.ApproverPlan {
-	var plans []*filter.ApproverPlan
-	if engine != nil {
-		plans = append(plans, engine.ApproverPlan())
-	}
-	if fltr != nil {
-		plans = append(plans, filter.PlanFromFilter(fltr))
-	}
-	if len(plans) == 0 {
-		return nil
-	}
-	return filter.Union(plans...)
 }
 
 // singleInstance ensures there is a single instance of Fibratus running in

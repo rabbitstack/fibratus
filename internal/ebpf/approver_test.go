@@ -27,6 +27,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/filter"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -51,7 +52,7 @@ func TestManagerRequiresRecordHandler(t *testing.T) {
 }
 
 func TestPolicyModeKeepsProcessState(t *testing.T) {
-	pol := filter.TypePolicy{RequireFilename: true, FilePrefix: []string{"/tmp"}}
+	pol := rules.TypePolicy{RequireFilename: true, FilePrefix: []string{"/tmp"}}
 	assert.Equal(t, uint8(0), policyMode(pol, event.Execve))
 	assert.Equal(t, uint8(0), policyMode(pol, event.Exit))
 	assert.Equal(t, uint8(0), policyMode(pol, event.Clone))
@@ -66,17 +67,16 @@ func TestModeArrayMatchesGeneratedMap(t *testing.T) {
 }
 
 func BenchmarkApproverReduction(b *testing.B) {
-	cfg := testConfig()
-	f := filter.New("evt.name = 'openat' and file.path startswith '/tmp'", cfg)
-	if err := f.Compile(); err != nil {
+	f, err := filter.New("evt.name = 'openat' and file.path startswith '/tmp'")
+	if err != nil {
 		b.Fatal(err)
 	}
-	plan := filter.PlanFromFilter(f)
+	plan := rules.PlanFromProgram(f.Program())
 	paths := []string{"/tmp/a", "/tmp/b", "/var/log/syslog", "/etc/passwd", "/usr/bin/ls"}
 	kept := 0
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		s := filter.Sample{Type: event.Openat, Filename: paths[i%len(paths)]}
+		s := rules.Sample{Type: event.Openat, Filename: paths[i%len(paths)]}
 		if plan.Allows(s) {
 			kept++
 		}
@@ -88,33 +88,32 @@ func BenchmarkApproverReduction(b *testing.B) {
 }
 
 func TestApproverSoundnessTable(t *testing.T) {
-	cfg := testConfig()
 	cases := []struct {
 		expr string
-		keep filter.Sample
-		drop filter.Sample
+		keep rules.Sample
+		drop rules.Sample
 	}{
 		{
 			expr: "evt.name = 'openat' and file.path startswith '/tmp'",
-			keep: filter.Sample{Type: event.Openat, Filename: "/tmp/x"},
-			drop: filter.Sample{Type: event.Openat, Filename: "/etc/passwd"},
+			keep: rules.Sample{Type: event.Openat, Filename: "/tmp/x"},
+			drop: rules.Sample{Type: event.Openat, Filename: "/etc/passwd"},
 		},
 		{
 			expr: "evt.name = 'connect' and net.dport in (80, 443)",
-			keep: filter.Sample{Type: event.Connect, Port: 443},
-			drop: filter.Sample{Type: event.Connect, Port: 22},
+			keep: rules.Sample{Type: event.Connect, Port: 443},
+			drop: rules.Sample{Type: event.Connect, Port: 22},
 		},
 		{
 			expr: "evt.name = 'kill' and ps.pid = 9",
-			keep: filter.Sample{Type: event.Kill, PID: 9},
-			drop: filter.Sample{Type: event.Kill, PID: 1},
+			keep: rules.Sample{Type: event.Kill, PID: 9},
+			drop: rules.Sample{Type: event.Kill, PID: 1},
 		},
 	}
 	for _, tt := range cases {
 		t.Run(tt.expr, func(t *testing.T) {
-			f := filter.New(tt.expr, cfg)
-			require.NoError(t, f.Compile())
-			plan := filter.PlanFromFilter(f)
+			f, err := filter.New(tt.expr)
+			require.NoError(t, err)
+			plan := rules.PlanFromProgram(f.Program())
 			assert.True(t, plan.Allows(tt.keep), tt.expr)
 			assert.False(t, plan.Allows(tt.drop), tt.expr)
 		})
@@ -127,6 +126,5 @@ func testConfig() *config.Config {
 	cfg.EventSource.EnableNetEvents = true
 	cfg.EventSource.EnableMemEvents = true
 	cfg.EventSource.Init()
-	cfg.Filters = &config.Filters{}
 	return cfg
 }

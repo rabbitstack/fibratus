@@ -27,18 +27,18 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf/bpf"
 	"github.com/rabbitstack/fibratus/pkg/event"
-	"github.com/rabbitstack/fibratus/pkg/filter"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 )
 
 // populateApprovers writes the plan into the inactive approver generation and
 // then makes that generation current, so the programs never observe a partially
 // written plan.
-func (l *loader) populateApprovers(plan *filter.ApproverPlan) error {
+func (l *loader) populateApprovers(plan *rules.ApproverPlan) error {
 	if l == nil || l.exec.ApproverGen == nil {
 		return fmt.Errorf("approver maps are not loaded")
 	}
 	if plan == nil {
-		plan = filter.AllowAllPlan()
+		plan = rules.AllowAllPlan()
 	}
 
 	cur, err := l.approverGen()
@@ -81,7 +81,7 @@ func (l *loader) approverRejects() (uint64, error) {
 	return n, err
 }
 
-func (l *loader) writePlan(gen uint32, plan *filter.ApproverPlan) error {
+func (l *loader) writePlan(gen uint32, plan *rules.ApproverPlan) error {
 	for i := uint32(0); i < approverTypeMax; i++ {
 		key := gen*approverTypeMax + i
 		typ := event.Type(i)
@@ -102,8 +102,8 @@ func (l *loader) writePlan(gen uint32, plan *filter.ApproverPlan) error {
 
 // policyMode translates a type policy into the requirement bits the programs
 // enforce.
-func policyMode(pol filter.TypePolicy, typ event.Type) uint8 {
-	if filter.AlwaysAllowed(typ) || pol.DefaultAllow {
+func policyMode(pol rules.TypePolicy, typ event.Type) uint8 {
+	if rules.AlwaysAllowed(typ) || pol.DefaultAllow {
 		return 0
 	}
 	var mode uint8
@@ -122,7 +122,7 @@ func policyMode(pol filter.TypePolicy, typ event.Type) uint8 {
 	return mode
 }
 
-func (l *loader) writePolicy(gen uint32, typ event.Type, pol filter.TypePolicy) error {
+func (l *loader) writePolicy(gen uint32, typ event.Type, pol rules.TypePolicy) error {
 	id := uint32(typ)
 	present := uint8(1)
 	if pol.RequirePID {

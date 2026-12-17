@@ -21,12 +21,15 @@ package probe
 import (
 	"encoding/json"
 	"expvar"
+	"fmt"
 	"testing"
 
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/pipeline"
+	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	log "github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
@@ -112,4 +115,15 @@ func TestPipelineStatsArePublished(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stats["sources"], &sources))
 	require.Len(t, sources, 2)
 	assert.Contains(t, sources[1], "blocked.ns")
+}
+
+// applyRules applies the rule set built from the rule conditions to the probe.
+func applyRules(t testing.TB, p *Probe, conditions ...string) {
+	t.Helper()
+	rs := rules.NewRuleSet(nil)
+	for i, cond := range conditions {
+		id := fmt.Sprintf("r%d", i)
+		require.NoError(t, rs.AddRule(&policy.RuleDef{ID: policy.RuleID(id), Name: id, Condition: cond}, nil))
+	}
+	require.NoError(t, p.ApplyRuleSet(rs))
 }

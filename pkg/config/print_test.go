@@ -26,7 +26,7 @@ import (
 
 func TestConfigPrint(t *testing.T) {
 	c := NewWithOpts(WithSensor())
-	err := c.flags.Parse([]string{"--filters.match-all=false", "--config-file=_fixtures/fibratus.yml"})
+	err := c.flags.Parse([]string{"--rules.match-all=false", "--config-file=_fixtures/fibratus.yml"})
 	require.NoError(t, c.viper.BindPFlags(c.flags))
 	require.NoError(t, err)
 	require.NoError(t, c.TryLoadFile(c.GetConfigFile()))
