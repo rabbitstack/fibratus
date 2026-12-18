@@ -8,10 +8,11 @@ from pathlib import Path, PurePath
 
 log = logging.getLogger(__name__)
 
-# Fibratus logs "sending alert: [<rule name>]. Text: ..." right before
-# the alert is handed over to the alert senders. Works for both the text
-# and JSON log formatters since the title is never escaped.
-ALERT_RE = re.compile(r"sending alert: \[(?P<title>[^\]]*)\]\. Text:")
+# Fibratus logs "rule fired=[<rule name>] text=... event(s)=..." when the log action of
+# the rule runs. The YARA scanner still logs "sending alert: [<title>]. Text: ..."
+# right before it hands the alert over to the alert senders. Works for both the
+# text and JSON log formatters since the title is never escaped.
+ALERT_RE = re.compile(r"(?:rule fired=|sending alert: )\[(?P<title>[^\]]*)\]\.? (?:text=|Text:|event\(s\)=)")
 
 
 @dataclass(frozen=True)
