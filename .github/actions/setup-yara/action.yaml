@@ -16,7 +16,7 @@ runs:
   using: composite
   steps:
     - name: Setup MSYS2
-      uses: msys2/setup-msys2@v2
+      uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
       with:
         release: false
         install: >-
@@ -40,7 +40,7 @@ runs:
         openssl version
 
     - name: Cache yara
-      uses: actions/cache@v4
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       id: cache
       with:
         path: |
