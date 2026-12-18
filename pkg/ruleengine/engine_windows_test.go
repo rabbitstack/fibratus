@@ -19,14 +19,20 @@
 package ruleengine
 
 import (
+	"context"
 	"net"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	semver "github.com/hashicorp/go-version"
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
+	"github.com/rabbitstack/fibratus/pkg/callstack"
+	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
@@ -544,4 +550,935 @@ func TestEngineSimpleAndSequenceRulesTogether(t *testing.T) {
 		assert.NotNil(t, m.Rule.Action[0].Kill)
 	}
 	assert.Equal(t, []string{"Kill victim process", "Kill sequence victim process"}, names)
+}
+
+const (
+	bundledRules  = "../../rules/*.yml"
+	bundledMacros = "../../rules/macros/macros.yml"
+	// stepGap is the distance between the consecutive events of a scenario.
+	stepGap = 100 * time.Millisecond
+)
+
+// scenario describes the synthetic events that make the bundled rule match, along with
+// the variants of the same events that must leave the rule silent. Events are built by
+// the function, so each run gets its own process state and sequence state.
+type scenario struct {
+	rule  string
+	match func() []*event.Event
+	// variants are other event chains that must produce the alert
+	variants map[string]func() []*event.Event
+	benign   map[string]func() []*event.Event
+}
+
+func proc(pid uint32, name, exe string, opts ...testutil.PSOption) *types.PS {
+	opts = append([]testutil.PSOption{testutil.PSExe(exe), testutil.PSSID("S-1-5-21-1")}, opts...)
+	return testutil.MakePS(pid, name, opts...)
+}
+
+func createProcess(ps *types.PS) *event.Event {
+	return testutil.MakeEvent(event.CreateProcess, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.ProcessID, params.PID, params.U32(ps.PID)),
+		event.NewParam(params.ProcessName, params.String, params.Str(ps.Name)),
+		event.NewParam(params.Exe, params.String, params.Str(ps.Exe)),
+		event.NewParam(params.Cmdline, params.String, params.Str(ps.Cmdline)),
+	))
+}
+
+func fileEvent(typ event.Type, ps *types.PS, path string, disposition uint32) *event.Event {
+	return testutil.MakeEvent(typ, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.FilePath, params.DOSPath, params.Str(path)),
+		event.NewParam(params.FileOperation, params.Enum, params.U32(disposition), params.WithEnum(fs.FileCreateDispositions)),
+		event.NewParam(params.NTStatus, params.Status, params.U32(0)),
+	))
+}
+
+// openFile is a successful open of the existing file.
+func openFile(ps *types.PS, path string) *event.Event {
+	return fileEvent(event.CreateFile, ps, path, 1)
+}
+
+// createFile is a successful creation of the new file.
+func createFile(ps *types.PS, path string) *event.Event {
+	return fileEvent(event.CreateFile, ps, path, 2)
+}
+
+func registryEvent(typ event.Type, ps *types.PS, path string) *event.Event {
+	return testutil.MakeEvent(typ, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.RegPath, params.Key, params.Str(path)),
+		event.NewParam(params.NTStatus, params.Status, params.U32(0)),
+	))
+}
+
+func openRegistry(ps *types.PS, path string) *event.Event {
+	return registryEvent(event.RegOpenKey, ps, path)
+}
+
+func setValue(ps *types.PS, path string) *event.Event {
+	return registryEvent(event.RegSetValue, ps, path)
+}
+
+func openProcess(ps *types.PS, target string, mask uint32) *event.Event {
+	return testutil.MakeEvent(event.OpenProcess, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.Exe, params.String, params.Str(target)),
+		event.NewParam(params.DesiredAccess, params.Flags32, params.U32(mask), params.WithFlags(params.PsAccessRightFlags)),
+		event.NewParam(params.NTStatus, params.Status, params.U32(0)),
+	))
+}
+
+func loadModule(ps *types.PS, path string) *event.Event {
+	return testutil.MakeEvent(event.LoadModule, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.ModulePath, params.DOSPath, params.Str(path)),
+	))
+}
+
+func connect(ps *types.PS, dip string, dport uint16) *event.Event {
+	return testutil.MakeEvent(event.Connect, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.NetDIP, params.IPv4, params.IPAddr(net.ParseIP(dip))),
+		event.NewParam(params.NetDport, params.Uint16, params.U16(dport)),
+	))
+}
+
+// evts is a shorthand for the event chain of a scenario.
+func evts(e ...*event.Event) []*event.Event { return e }
+
+const (
+	lsass    = `C:\Windows\System32\lsass.exe`
+	evilExe  = `C:\Users\bob\AppData\Local\Temp\evil.exe`
+	allowExe = `C:\Program Files\Vendor\agent.exe`
+)
+
+var bundledScenarios = []scenario{
+	{
+		rule: "File access to SAM database",
+		match: func() []*event.Event {
+			return evts(openFile(proc(10, "evil.exe", evilExe), `C:\Windows\System32\config\SAM`))
+		},
+		benign: map[string]func() []*event.Event{
+			"allowed process": func() []*event.Event {
+				return evts(openFile(proc(10, "lsass.exe", lsass), `C:\Windows\System32\config\SAM`))
+			},
+			"file is created": func() []*event.Event {
+				return evts(createFile(proc(10, "evil.exe", evilExe), `C:\Windows\System32\config\SAM`))
+			},
+			"other file": func() []*event.Event {
+				return evts(openFile(proc(10, "evil.exe", evilExe), `C:\Windows\System32\config\SOFTWARE`))
+			},
+		},
+	},
+	{
+		rule: "Credential Manager access via known tools",
+		match: func() []*event.Event {
+			return evts(createProcess(proc(10, "cmdkey.exe", `C:\Windows\System32\cmdkey.exe`, testutil.PSCmdline(`cmdkey.exe /list`))))
+		},
+		benign: map[string]func() []*event.Event{
+			"no list argument": func() []*event.Event {
+				return evts(createProcess(proc(10, "cmdkey.exe", `C:\Windows\System32\cmdkey.exe`, testutil.PSCmdline(`cmdkey.exe /add:x`))))
+			},
+			"other tool": func() []*event.Event {
+				return evts(createProcess(proc(10, "notepad.exe", `C:\Windows\notepad.exe`, testutil.PSCmdline(`notepad.exe /list`))))
+			},
+		},
+	},
+	{
+		rule: "LSASS memory dump preparation via SilentProcessExit",
+		match: func() []*event.Event {
+			return evts(setValue(proc(10, "evil.exe", evilExe),
+				`HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit\lsass.exe\ReportingMode`))
+		},
+		benign: map[string]func() []*event.Event{
+			"other image": func() []*event.Event {
+				return evts(setValue(proc(10, "evil.exe", evilExe),
+					`HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit\notepad.exe\ReportingMode`))
+			},
+			"key is only opened": func() []*event.Event {
+				return evts(openRegistry(proc(10, "evil.exe", evilExe),
+					`HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit\lsass.exe`))
+			},
+		},
+	},
+	{
+		rule: "LSASS memory dump via Windows Error Reporting",
+		match: func() []*event.Event {
+			w := proc(10, "WerFault.exe", `C:\Windows\System32\WerFault.exe`)
+			return evts(createProcess(w), createFile(w, `C:\Windows\Temp\lsass.exe.dmp`))
+		},
+		benign: map[string]func() []*event.Event{
+			"other process": func() []*event.Event {
+				w := proc(10, "notepad.exe", `C:\Windows\notepad.exe`)
+				return evts(createProcess(w), createFile(w, `C:\Windows\Temp\lsass.exe.dmp`))
+			},
+			"other file": func() []*event.Event {
+				w := proc(10, "WerFault.exe", `C:\Windows\System32\WerFault.exe`)
+				return evts(createProcess(w), createFile(w, `C:\Windows\Temp\notepad.exe.dmp`))
+			},
+			"file created by other process": func() []*event.Event {
+				w := proc(10, "WerFault.exe", `C:\Windows\System32\WerFault.exe`)
+				return evts(createProcess(w), createFile(proc(11, "WerFault.exe", `C:\Windows\System32\WerFault.exe`), `C:\Windows\Temp\lsass.exe.dmp`))
+			},
+		},
+	},
+	{
+		rule: "Potential LSASS memory dump",
+		match: func() []*event.Event {
+			p := proc(10, "evil.exe", evilExe)
+			return evts(openProcess(p, lsass, windows.PROCESS_VM_READ), createFile(p, `C:\Users\bob\lsass.dmp`))
+		},
+		benign: map[string]func() []*event.Event{
+			"allowed process": func() []*event.Event {
+				p := proc(10, "svchost.exe", `C:\Windows\System32\svchost.exe`)
+				return evts(openProcess(p, lsass, windows.PROCESS_VM_READ), createFile(p, `C:\Users\bob\lsass.dmp`))
+			},
+			"harmless access mask": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(openProcess(p, lsass, windows.PROCESS_QUERY_LIMITED_INFORMATION), createFile(p, `C:\Users\bob\lsass.dmp`))
+			},
+			"other target": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(openProcess(p, `C:\Windows\notepad.exe`, windows.PROCESS_VM_READ), createFile(p, `C:\Users\bob\lsass.dmp`))
+			},
+			"other extension": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(openProcess(p, lsass, windows.PROCESS_VM_READ), createFile(p, `C:\Users\bob\lsass.txt`))
+			},
+		},
+	},
+	{
+		rule: "Suspicious LSASS process access",
+		match: func() []*event.Event {
+			return evts(openProcess(proc(10, "evil.exe", evilExe), lsass, windows.PROCESS_VM_READ))
+		},
+		// the final user module has to be trusted and signed by Microsoft to be excused,
+		// and the certificate subject can't be synthesized, so these only match
+		variants: map[string]func() []*event.Event{
+			"unsigned final user module": func() []*event.Event {
+				app := testutil.UserFrame(`C:\Users\bob\AppData\Local\Temp\app.dll`, "Run")
+				return evts(with(openProcess(proc(10, "evil.exe", evilExe, testutil.PSFrameModule(app, false)), lsass, windows.PROCESS_VM_READ),
+					stack(ntdll("NtOpenProcess"), kernelbase("OpenProcess"), app)))
+			},
+			"trusted final user module without Microsoft certificate": func() []*event.Event {
+				app := testutil.UserFrame(`C:\Users\bob\AppData\Local\Temp\app.dll`, "Run")
+				return evts(with(openProcess(proc(10, "evil.exe", evilExe, testutil.PSFrameModule(app, true)), lsass, windows.PROCESS_VM_READ),
+					stack(ntdll("NtOpenProcess"), kernelbase("OpenProcess"), app)))
+			},
+			"trusted final user module with the dump module in the stack": func() []*event.Event {
+				app := testutil.UserFrame(`C:\Users\bob\AppData\Local\Temp\app.dll`, "Run")
+				return evts(with(openProcess(proc(10, "evil.exe", evilExe, testutil.PSFrameModule(app, true)), lsass, windows.PROCESS_VM_READ),
+					stack(ntdll("NtOpenProcess"), kernelbase("OpenProcess"),
+						testutil.UserFrame(`C:\Windows\System32\dbgcore.dll`, "MiniDumpWriteDump"), app)))
+			},
+		},
+		benign: map[string]func() []*event.Event{
+			"installed software": func() []*event.Event {
+				return evts(openProcess(proc(10, "agent.exe", allowExe), lsass, windows.PROCESS_VM_READ))
+			},
+			"lsass spawned by wininit": func() []*event.Event {
+				parent := proc(5, "wininit.exe", `C:\Windows\System32\wininit.exe`)
+				return evts(openProcess(proc(10, "lsass.exe", lsass, testutil.PSParent(parent)), lsass, windows.PROCESS_VM_READ))
+			},
+		},
+	},
+	{
+		rule: "Potential NTLM hash leak via MS Photos",
+		match: func() []*event.Event {
+			photos := proc(10, "Photos.exe", `C:\Program Files\WindowsApps\Photos.exe`,
+				testutil.PSParent(proc(5, "explorer.exe", `C:\Windows\explorer.exe`)),
+				testutil.PSCmdline(`Photos.exe ms-photos:viewer?fileName=%5C%5C8.8.8.8%5Cshare%5Cimg.png`))
+			return evts(createProcess(photos), connect(proc(4, "System", ""), "8.8.8.8", 445))
+		},
+		benign: map[string]func() []*event.Event{
+			"internal share": func() []*event.Event {
+				photos := proc(10, "Photos.exe", `C:\Program Files\WindowsApps\Photos.exe`,
+					testutil.PSParent(proc(5, "explorer.exe", `C:\Windows\explorer.exe`)),
+					testutil.PSCmdline(`Photos.exe ms-photos:viewer?fileName=%5C%5C8.8.8.8%5Cshare%5Cimg.png`))
+				return evts(createProcess(photos), connect(proc(4, "System", ""), "10.0.0.8", 445))
+			},
+			"other port": func() []*event.Event {
+				photos := proc(10, "Photos.exe", `C:\Program Files\WindowsApps\Photos.exe`,
+					testutil.PSParent(proc(5, "explorer.exe", `C:\Windows\explorer.exe`)),
+					testutil.PSCmdline(`Photos.exe ms-photos:viewer?fileName=%5C%5C8.8.8.8%5Cshare%5Cimg.png`))
+				return evts(createProcess(photos), connect(proc(4, "System", ""), "8.8.8.8", 443))
+			},
+		},
+	},
+	{
+		rule: "Registry access to SAM database",
+		match: func() []*event.Event {
+			p := proc(10, "evil.exe", evilExe)
+			return evts(createProcess(p), openRegistry(p, `HKEY_LOCAL_MACHINE\SAM\SAM\Domains\Account\F`))
+		},
+		benign: map[string]func() []*event.Event{
+			"allowed process": func() []*event.Event {
+				p := proc(10, "lsass.exe", lsass)
+				return evts(createProcess(p), openRegistry(p, `HKEY_LOCAL_MACHINE\SAM\SAM\Domains\Account\F`))
+			},
+			"excluded key": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(createProcess(p), openRegistry(p, `HKEY_LOCAL_MACHINE\SAM\SAM\Domains\Account\Users`))
+			},
+			"other hive": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(createProcess(p), openRegistry(p, `HKEY_LOCAL_MACHINE\SOFTWARE\Vendor`))
+			},
+		},
+	},
+	{
+		rule: "Suspicious access to Active Directory domain database",
+		match: func() []*event.Event {
+			return evts(openFile(proc(10, "evil.exe", evilExe), `C:\Windows\NTDS\ntds.dit`))
+		},
+		benign: map[string]func() []*event.Event{
+			"lsass": func() []*event.Event { return evts(openFile(proc(10, "lsass.exe", lsass), `C:\Windows\NTDS\ntds.dit`)) },
+		},
+	},
+	{
+		rule: "Unusual access to SSH keys",
+		match: func() []*event.Event {
+			return evts(openFile(proc(10, "evil.exe", evilExe), `C:\Users\bob\.ssh\known_hosts`))
+		},
+		benign: map[string]func() []*event.Event{
+			"ssh client": func() []*event.Event {
+				return evts(openFile(proc(10, "ssh.exe", `C:\Windows\System32\OpenSSH\ssh.exe`), `C:\Users\bob\.ssh\known_hosts`))
+			},
+		},
+	},
+	{
+		rule: "Direct disk device access",
+		match: func() []*event.Event {
+			return evts(openFile(proc(10, "evil.exe", evilExe), `\Device\HarddiskVolume3`))
+		},
+		benign: map[string]func() []*event.Event{
+			"chkdsk": func() []*event.Event {
+				return evts(openFile(proc(10, "chkdsk.exe", `C:\Windows\System32\chkdsk.exe`), `\Device\HarddiskVolume3`))
+			},
+		},
+	},
+	{
+		rule: "BindFlt DLL loaded by an unusual process",
+		match: func() []*event.Event {
+			return evts(loadModule(proc(10, "evil.exe", evilExe), `C:\Windows\System32\bindfltapi.dll`))
+		},
+		benign: map[string]func() []*event.Event{
+			"wsl": func() []*event.Event {
+				return evts(loadModule(proc(10, "wsl.exe", `C:\Windows\System32\wsl.exe`), `C:\Windows\System32\bindfltapi.dll`))
+			},
+			"other dll": func() []*event.Event {
+				return evts(loadModule(proc(10, "evil.exe", evilExe), `C:\Windows\System32\kernel32.dll`))
+			},
+		},
+	},
+}
+
+var (
+	policiesOnce sync.Once
+	policiesList []*policy.Policy
+	policiesErr  error
+)
+
+// bundledPolicies loads the policies once, since every test builds its own engine.
+// The maxspan deadlines are taken from them.
+func bundledPolicies(t testing.TB) []*policy.Policy {
+	t.Helper()
+	policiesOnce.Do(func() {
+		policiesList, policiesErr = policy.NewDirProvider([]string{bundledRules}, []string{bundledMacros}).LoadPolicies()
+	})
+	require.NoError(t, policiesErr)
+	return policiesList
+}
+
+var maxspanRe = regexp.MustCompile(`\bmaxspan\s+(\S+)`)
+
+// maxspans returns the sequence deadlines keyed by rule name.
+func maxspans(t testing.TB) map[string]time.Duration {
+	t.Helper()
+	spans := make(map[string]time.Duration)
+	for _, p := range bundledPolicies(t) {
+		for _, r := range p.Rules {
+			if m := maxspanRe.FindStringSubmatch(r.Condition); m != nil {
+				d, err := time.ParseDuration(m[1])
+				require.NoError(t, err, r.Name)
+				spans[r.Name] = d
+			}
+		}
+	}
+	return spans
+}
+
+func bundledEngine(t testing.TB) (*RuleEngine, *fakeAlerts) {
+	t.Helper()
+	fa := &fakeAlerts{}
+	// the provider doesn't watch the directory, so stopping the engine is cheap and deterministic
+	p := &fakeProvider{policies: bundledPolicies(t)}
+	e := NewRuleEngine(config.RulesConfig{Enabled: true, MatchAll: true}, nil, WithProviders(p), WithAlertSender(fa))
+	t.Cleanup(e.Stop)
+	require.NoError(t, e.Start(context.Background(), make(chan struct{})))
+	return e, fa
+}
+
+// feed pushes the events in order. The events are spaced by stepGap, so that the
+// maxspan deadline can be exercised by moving the timestamp of the last event.
+func feed(t testing.TB, e *RuleEngine, evts []*event.Event) {
+	t.Helper()
+	for i, evt := range evts {
+		evt.Seq = uint64(i + 1)
+		evt.Timestamp = testutil.BaseTime().Add(time.Duration(i) * stepGap)
+		require.NoError(t, e.HandleEvent(evt))
+	}
+}
+
+func (a *fakeAlerts) count(rule string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := 0
+	for _, alert := range a.alerts {
+		if alert.Title == rule {
+			n++
+		}
+	}
+	return n
+}
+
+func TestBundledRulesLoad(t *testing.T) {
+	e, _ := bundledEngine(t)
+	files, err := filepath.Glob(bundledRules)
+	require.NoError(t, err)
+	assert.Equal(t, len(files), e.GetRuleSet().Len())
+	assert.Empty(t, e.GetRuleSet().GetDiscarded())
+}
+
+func TestBundledRulesScenarios(t *testing.T) {
+	spans := maxspans(t)
+	seen := make(map[string]bool)
+
+	for _, sc := range bundledScenarios {
+		require.False(t, seen[sc.rule], "duplicate scenario for %q", sc.rule)
+		seen[sc.rule] = true
+
+		t.Run(sc.rule, func(t *testing.T) {
+			t.Run("match", func(t *testing.T) {
+				e, fa := bundledEngine(t)
+				feed(t, e, sc.match())
+				assert.Equal(t, 1, fa.count(sc.rule))
+			})
+
+			for name, build := range sc.variants {
+				t.Run("match/"+name, func(t *testing.T) {
+					e, fa := bundledEngine(t)
+					feed(t, e, build())
+					assert.Equal(t, 1, fa.count(sc.rule))
+				})
+			}
+
+			for name, build := range sc.benign {
+				t.Run("benign/"+name, func(t *testing.T) {
+					e, fa := bundledEngine(t)
+					feed(t, e, build())
+					assert.Zero(t, fa.count(sc.rule))
+				})
+			}
+
+			span, isSeq := spans[sc.rule]
+			if !isSeq {
+				return
+			}
+
+			// the incomplete chain is not enough
+			t.Run("incomplete sequence", func(t *testing.T) {
+				chain := sc.match()
+				for n := 1; n < len(chain); n++ {
+					e, fa := bundledEngine(t)
+					feed(t, e, sc.match()[:n])
+					assert.Zero(t, fa.count(sc.rule), "first %d event(s)", n)
+				}
+			})
+
+			t.Run("maxspan elapsed", func(t *testing.T) {
+				e, fa := bundledEngine(t)
+				chain := sc.match()
+				feed(t, e, chain[:len(chain)-1])
+				last := chain[len(chain)-1]
+				last.Seq = uint64(len(chain))
+				last.Timestamp = testutil.BaseTime().Add(span + time.Second)
+				require.NoError(t, e.HandleEvent(last))
+				assert.Zero(t, fa.count(sc.rule))
+			})
+
+			t.Run("maxspan not elapsed", func(t *testing.T) {
+				e, fa := bundledEngine(t)
+				chain := sc.match()
+				feed(t, e, chain[:len(chain)-1])
+				last := chain[len(chain)-1]
+				last.Seq = uint64(len(chain))
+				last.Timestamp = testutil.BaseTime().Add(span - time.Second)
+				require.NoError(t, e.HandleEvent(last))
+				assert.Equal(t, 1, fa.count(sc.rule))
+			})
+		})
+	}
+
+	// the rules that have no scenario yet
+	var missing []string
+	for _, p := range bundledPolicies(t) {
+		for _, r := range p.Rules {
+			if !seen[r.Name] {
+				missing = append(missing, r.Name)
+			}
+		}
+	}
+	t.Logf("%d bundled rules have no scenario yet", len(missing))
+}
+
+// FuzzBundledSequenceMaxspan stretches the distance between the first and the last
+// event of every sequence scenario. The sequence completes only if the last event
+// arrives within the maxspan deadline. The one second margin keeps the boundary
+// inclusiveness out of the property.
+func FuzzBundledSequenceMaxspan(f *testing.F) {
+	spans := maxspans(f)
+	var seqs []scenario
+	for _, sc := range bundledScenarios {
+		if _, ok := spans[sc.rule]; ok {
+			seqs = append(seqs, sc)
+		}
+	}
+	require.NotEmpty(f, seqs)
+
+	e, fa := bundledEngine(f)
+	for i := range seqs {
+		f.Add(uint8(i), int64(time.Second/time.Millisecond))
+		f.Add(uint8(i), int64(time.Hour/time.Millisecond))
+	}
+
+	f.Fuzz(func(t *testing.T, idx uint8, gapMs int64) {
+		sc := seqs[int(idx)%len(seqs)]
+		span := spans[sc.rule]
+		gap := time.Duration(gapMs) * time.Millisecond
+		if gap < stepGap || gap > 24*time.Hour {
+			t.Skip()
+		}
+
+		chain := sc.match()
+		// distinct processes per iteration, so the pending chains of the shared
+		// engine don't interfere with each other
+		for _, evt := range chain {
+			if evt.PS != nil {
+				evt.PS.StartTime = testutil.BaseTime().Add(time.Duration(gapMs) * time.Nanosecond)
+			}
+		}
+		before := fa.count(sc.rule)
+		for i, evt := range chain {
+			evt.Seq = uint64(i + 1)
+			evt.Timestamp = testutil.BaseTime()
+			if i == len(chain)-1 {
+				evt.Timestamp = testutil.BaseTime().Add(gap)
+			}
+			require.NoError(t, e.HandleEvent(evt))
+		}
+		matched := fa.count(sc.rule) > before
+
+		switch {
+		case gap > span+time.Second:
+			assert.False(t, matched, "%q matched %s after the first event, maxspan is %s", sc.rule, gap, span)
+		case gap < span-time.Second:
+			// the intermediate events are at the base time, so the whole chain fits
+			assert.True(t, matched, "%q should match %s after the first event, maxspan is %s", sc.rule, gap, span)
+		}
+	})
+}
+
+// FuzzBundledRulesNoPanic throws arbitrary strings at the fields the bundled rules read.
+// A malformed event may match or not, but must never crash the engine.
+func FuzzBundledRulesNoPanic(f *testing.F) {
+	e, _ := bundledEngine(f)
+	typs := []event.Type{
+		event.Connect, event.CreateFile, event.CreateProcess, event.CreateThread, event.DeleteFile,
+		event.LoadModule, event.MapViewOfSection, event.OpenProcess, event.OpenThread, event.RegCreateKey,
+		event.RegOpenKey, event.RegSetValue, event.RenameFile, event.SetFileInformation,
+		event.SetThreadContext, event.UnloadModule, event.UnmapViewOfSection, event.CreateSymbolicLinkObject,
+	}
+
+	f.Add(uint8(0), uint32(10), `C:\Windows\System32\lsass.exe`, `\Device\HarddiskVolume3\a.dll`, uint64(0))
+	f.Add(uint8(5), uint32(4), ``, `HKEY_LOCAL_MACHINE\SAM\SAM\Domains\Account\F`, uint64(1<<63))
+	f.Add(uint8(7), uint32(0), "\x00\xff\xfe", strings.Repeat("A", 1<<12), uint64(0xFFFFFFFF))
+
+	f.Fuzz(func(t *testing.T, typ uint8, pid uint32, exe, path string, n uint64) {
+		ps := testutil.MakePS(pid, filepath.Base(exe), testutil.PSExe(exe), testutil.PSCmdline(path),
+			testutil.PSParent(testutil.MakePS(pid+1, filepath.Base(path), testutil.PSExe(path))))
+		evt := testutil.MakeEvent(typs[int(typ)%len(typs)], testutil.WithPS(ps), testutil.WithParams(
+			event.NewParam(params.FilePath, params.DOSPath, params.Str(path)),
+			event.NewParam(params.RegPath, params.Key, params.Str(path)),
+			event.NewParam(params.ModulePath, params.DOSPath, params.Str(path)),
+			event.NewParam(params.Exe, params.String, params.Str(exe)),
+			event.NewParam(params.Cmdline, params.String, params.Str(path)),
+			event.NewParam(params.ProcessName, params.String, params.Str(exe)),
+			event.NewParam(params.DesiredAccess, params.Flags32, params.U32(uint32(n)), params.WithFlags(params.PsAccessRightFlags)),
+			event.NewParam(params.NetDport, params.Uint16, params.U16(uint16(n))),
+			event.NewParam(params.FileViewSize, params.Uint64, params.U64(n)),
+		))
+		evt.Seq = n
+		assert.NotPanics(t, func() { _ = e.HandleEvent(evt) })
+	})
+}
+
+// with applies the options to the event that was already built.
+func with(e *event.Event, opts ...testutil.EventOption) *event.Event {
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e
+}
+
+func ntdll(sym string) callstack.Frame {
+	return testutil.UserFrame(`C:\Windows\System32\ntdll.dll`, sym)
+}
+func kernelbase(sym string) callstack.Frame {
+	return testutil.UserFrame(`C:\Windows\System32\KernelBase.dll`, sym)
+}
+func kernel32(sym string) callstack.Frame {
+	return testutil.UserFrame(`C:\Windows\System32\kernel32.dll`, sym)
+}
+
+// stack builds the callstack from the frames closest to the syscall. The thread start
+// frames are appended, so the stack looks like the one of the regular thread.
+func stack(top ...callstack.Frame) testutil.EventOption {
+	return testutil.WithCallstack(append(top, testutil.SystemFrames()...)...)
+}
+
+func createThread(ps *types.PS, targetPID uint32, target string) *event.Event {
+	return testutil.MakeEvent(event.CreateThread, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.ProcessID, params.PID, params.U32(targetPID)),
+		event.NewParam(params.Exe, params.Path, params.Str(target)),
+	))
+}
+
+func setThreadContext(ps *types.PS) *event.Event {
+	return testutil.MakeEvent(event.SetThreadContext, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.NTStatus, params.Status, params.U32(0)),
+	))
+}
+
+func init() { bundledScenarios = append(bundledScenarios, callstackScenarios...) }
+
+// callstackScenarios exercise the rules that inspect the callstack, or the signature
+// of the process and the loaded modules.
+var callstackScenarios = []scenario{
+	{
+		rule: "LSASS handle leak via Seclogon",
+		match: func() []*event.Event {
+			return evts(with(openProcess(proc(10, "svchost.exe", `C:\Windows\System32\svchost.exe`), lsass, windows.PROCESS_DUP_HANDLE),
+				stack(ntdll("NtOpenProcess"), kernelbase("OpenProcess"),
+					testutil.UserFrame(`C:\Windows\System32\seclogon.dll`, "SlrCreateProcessWithLogon"))))
+		},
+		benign: map[string]func() []*event.Event{
+			"no seclogon in the stack": func() []*event.Event {
+				return evts(with(openProcess(proc(10, "svchost.exe", `C:\Windows\System32\svchost.exe`), lsass, windows.PROCESS_DUP_HANDLE),
+					stack(ntdll("NtOpenProcess"), kernelbase("OpenProcess"))))
+			},
+			"other process": func() []*event.Event {
+				return evts(with(openProcess(proc(10, "evil.exe", evilExe), lsass, windows.PROCESS_DUP_HANDLE),
+					stack(ntdll("NtOpenProcess"), testutil.UserFrame(`C:\Windows\System32\seclogon.dll`, "SlrCreateProcessWithLogon"))))
+			},
+		},
+	},
+	{
+		rule: "LSASS memory dump via MiniDumpWriteDump",
+		match: func() []*event.Event {
+			return evts(with(openProcess(proc(10, "evil.exe", evilExe), lsass, windows.PROCESS_VM_READ),
+				stack(ntdll("NtOpenProcess"), kernelbase("OpenProcess"),
+					testutil.UserFrame(`C:\Windows\System32\dbgcore.dll`, "MiniDumpWriteDump"))))
+		},
+		benign: map[string]func() []*event.Event{
+			"plain open": func() []*event.Event {
+				return evts(with(openProcess(proc(10, "evil.exe", evilExe), lsass, windows.PROCESS_VM_READ),
+					stack(ntdll("NtOpenProcess"), kernelbase("OpenProcess"))))
+			},
+			"other target": func() []*event.Event {
+				return evts(with(openProcess(proc(10, "evil.exe", evilExe), `C:\Windows\notepad.exe`, windows.PROCESS_VM_READ),
+					stack(ntdll("NtOpenProcess"), testutil.UserFrame(`C:\Windows\System32\dbgcore.dll`, "MiniDumpWriteDump"))))
+			},
+		},
+	},
+	{
+		rule: "LSASS process clone creation via reflection",
+		match: func() []*event.Event {
+			clone := proc(11, "lsass.exe", lsass, testutil.PSParent(proc(10, "lsass.exe", lsass)))
+			return evts(with(createProcess(clone), stack(ntdll("NtCreateUserProcess"), ntdll("RtlCloneUserProcess"))))
+		},
+		benign: map[string]func() []*event.Event{
+			"regular spawn": func() []*event.Event {
+				clone := proc(11, "lsass.exe", lsass, testutil.PSParent(proc(10, "lsass.exe", lsass)))
+				return evts(with(createProcess(clone), stack(ntdll("NtCreateUserProcess"), kernelbase("CreateProcessInternalW"))))
+			},
+			"parent is not lsass": func() []*event.Event {
+				clone := proc(11, "lsass.exe", lsass, testutil.PSParent(proc(5, "wininit.exe", `C:\Windows\System32\wininit.exe`)))
+				return evts(with(createProcess(clone), stack(ntdll("NtCreateUserProcess"), ntdll("RtlCloneUserProcess"))))
+			},
+		},
+	},
+	{
+		rule: "Remote thread creation into LSASS",
+		match: func() []*event.Event {
+			return evts(createThread(proc(10, "evil.exe", evilExe, testutil.PSSignature(false, false, "")), 500, lsass))
+		},
+		benign: map[string]func() []*event.Event{
+			"trusted signed process": func() []*event.Event {
+				return evts(createThread(proc(10, "backup.exe", allowExe, testutil.PSSignature(true, true, "Vendor Inc")), 500, lsass))
+			},
+			"thread in own process": func() []*event.Event {
+				return evts(createThread(proc(10, "evil.exe", evilExe, testutil.PSSignature(false, false, "")), 10, lsass))
+			},
+		},
+	},
+	{
+		rule: "Sensitive registry hive dump",
+		match: func() []*event.Event {
+			p := proc(10, "evil.exe", evilExe)
+			return evts(openRegistry(p, `HKEY_LOCAL_MACHINE\SAM`),
+				with(createFile(p, `C:\Users\bob\sam.hive`), stack(ntdll("NtCreateFile"), kernelbase("RegSaveKeyExW"))))
+		},
+		benign: map[string]func() []*event.Event{
+			"file created without the registry save": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(openRegistry(p, `HKEY_LOCAL_MACHINE\SAM`),
+					with(createFile(p, `C:\Users\bob\sam.hive`), stack(ntdll("NtCreateFile"), kernelbase("CreateFileW"))))
+			},
+			"backup software": func() []*event.Event {
+				p := proc(10, "wbadmin.exe", `C:\Windows\System32\wbadmin.exe`)
+				return evts(openRegistry(p, `HKEY_LOCAL_MACHINE\SAM`),
+					with(createFile(p, `C:\Users\bob\sam.hive`), stack(ntdll("NtCreateFile"), kernelbase("RegSaveKeyExW"))))
+			},
+		},
+	},
+	{
+		rule: "Suspicious security package DLL loaded",
+		match: func() []*event.Event {
+			return evts(with(testutil.MakeEvent(event.LoadModule, testutil.WithPS(proc(10, "lsass.exe", lsass)),
+				testutil.WithParams(testutil.ModuleParams(`C:\Windows\System32\evilssp.dll`, false)...)),
+				stack(ntdll("NtMapViewOfSection"), testutil.UserFrame(`C:\Windows\System32\sspisrv.dll`, "SspiSrvLoad"))))
+		},
+		benign: map[string]func() []*event.Event{
+			"signed module": func() []*event.Event {
+				return evts(with(testutil.MakeEvent(event.LoadModule, testutil.WithPS(proc(10, "lsass.exe", lsass)),
+					testutil.WithParams(testutil.ModuleParams(`C:\Windows\System32\kerberos.dll`, true)...)),
+					stack(ntdll("NtMapViewOfSection"), testutil.UserFrame(`C:\Windows\System32\sspisrv.dll`, "SspiSrvLoad"))))
+			},
+			"other process": func() []*event.Event {
+				return evts(with(testutil.MakeEvent(event.LoadModule, testutil.WithPS(proc(10, "evil.exe", evilExe)),
+					testutil.WithParams(testutil.ModuleParams(`C:\Windows\System32\evilssp.dll`, false)...)),
+					stack(ntdll("NtMapViewOfSection"), testutil.UserFrame(`C:\Windows\System32\sspisrv.dll`, "SspiSrvLoad"))))
+			},
+		},
+	},
+	{
+		rule: "DLL loaded via APC queue",
+		match: func() []*event.Event {
+			return evts(with(loadModule(proc(10, "evil.exe", evilExe), `C:\Windows\System32\winhttp.dll`),
+				stack(ntdll("NtMapViewOfSection"), ntdll("KiUserApcDispatcher"), ntdll("ZwDelayExecution"), kernelbase("SleepEx"))))
+		},
+		benign: map[string]func() []*event.Event{
+			"no sleep in the stack": func() []*event.Event {
+				return evts(with(loadModule(proc(10, "evil.exe", evilExe), `C:\Windows\System32\winhttp.dll`),
+					stack(ntdll("NtMapViewOfSection"), ntdll("KiUserApcDispatcher"))))
+			},
+			"other dll": func() []*event.Event {
+				return evts(with(loadModule(proc(10, "evil.exe", evilExe), `C:\Windows\System32\user32.dll`),
+					stack(ntdll("NtMapViewOfSection"), ntdll("KiUserApcDispatcher"), ntdll("ZwDelayExecution"), kernelbase("SleepEx"))))
+			},
+		},
+	},
+	{
+		rule: "Hidden registry key creation",
+		match: func() []*event.Event {
+			return evts(with(setValue(proc(10, "evil.exe", evilExe), `HKEY_CURRENT_USER\SOFTWARE\Vendor\`),
+				stack(ntdll("NtSetValueKey"))))
+		},
+		benign: map[string]func() []*event.Event{
+			"win32 registry api": func() []*event.Event {
+				return evts(with(setValue(proc(10, "evil.exe", evilExe), `HKEY_CURRENT_USER\SOFTWARE\Vendor\`),
+					stack(ntdll("NtSetValueKey"), kernelbase("RegSetValueExW"))))
+			},
+			"key name without the trailing backslash": func() []*event.Event {
+				return evts(with(setValue(proc(10, "evil.exe", evilExe), `HKEY_CURRENT_USER\SOFTWARE\Vendor`),
+					stack(ntdll("NtSetValueKey"))))
+			},
+			"allowed process": func() []*event.Event {
+				return evts(with(setValue(proc(10, "svchost.exe", `C:\Windows\System32\svchost.exe`), `HKEY_CURRENT_USER\SOFTWARE\Vendor\`),
+					stack(ntdll("NtSetValueKey"))))
+			},
+		},
+	},
+	{
+		rule: "Potential process creation via shellcode",
+		match: func() []*event.Event {
+			return evts(with(createProcess(proc(10, "calc.exe", `C:\Windows\System32\calc.exe`)),
+				stack(ntdll("NtCreateUserProcess"), kernelbase("CreateProcessInternalW"), kernel32("WinExec"), testutil.UnbackedFrame())))
+		},
+		benign: map[string]func() []*event.Event{
+			"backed caller": func() []*event.Event {
+				return evts(with(createProcess(proc(10, "calc.exe", `C:\Windows\System32\calc.exe`)),
+					stack(ntdll("NtCreateUserProcess"), kernelbase("CreateProcessInternalW"), kernel32("WinExec"),
+						testutil.UserFrame(`C:\Program Files\Vendor\app.dll`, "Run"))))
+			},
+			"unbacked caller without WinExec": func() []*event.Event {
+				return evts(with(createProcess(proc(10, "calc.exe", `C:\Windows\System32\calc.exe`)),
+					stack(ntdll("NtCreateUserProcess"), kernelbase("CreateProcessInternalW"), testutil.UnbackedFrame())))
+			},
+		},
+	},
+	{
+		rule: "Suspicious Windows Defender exclusions registry modification",
+		match: func() []*event.Event {
+			return evts(setValue(proc(10, "tool.exe", `C:\Tools\tool.exe`, testutil.PSSignature(false, false, "")),
+				`HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths\C:\Temp`))
+		},
+		benign: map[string]func() []*event.Event{
+			"trusted signed process": func() []*event.Event {
+				return evts(setValue(proc(10, "tool.exe", `C:\Tools\tool.exe`, testutil.PSSignature(true, true, "Vendor Inc")),
+					`HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths\C:\Temp`))
+			},
+			"defender itself": func() []*event.Event {
+				return evts(setValue(proc(10, "MsMpEng.exe", `C:\ProgramData\Microsoft\Windows Defender\Platform\4.18\MsMpEng.exe`,
+					testutil.PSSignature(false, false, "")),
+					`HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths\C:\Temp`))
+			},
+		},
+	},
+	{
+		rule: "Potential shellcode execution via ETW logger thread",
+		match: func() []*event.Event {
+			return evts(with(createThread(proc(10, "evil.exe", evilExe), 10, evilExe), stack(ntdll("EtwpCreateEtwThread"))))
+		},
+		benign: map[string]func() []*event.Event{
+			"private logger request": func() []*event.Event {
+				return evts(with(createThread(proc(10, "evil.exe", evilExe), 10, evilExe),
+					stack(ntdll("EtwpCreateEtwThread"), ntdll("EtwProcessPrivateLoggerRequest"))))
+			},
+			"other thread": func() []*event.Event {
+				return evts(with(createThread(proc(10, "evil.exe", evilExe), 10, evilExe), stack(ntdll("RtlUserThreadStart"))))
+			},
+		},
+	},
+	{
+		rule: "Thread context set from unbacked memory",
+		match: func() []*event.Event {
+			return evts(with(setThreadContext(proc(10, "evil.exe", evilExe)),
+				testutil.WithCallstack(ntdll("NtSetContextThread"), kernelbase("SetThreadContext"), testutil.UnbackedFrame())))
+		},
+		benign: map[string]func() []*event.Event{
+			"backed caller": func() []*event.Event {
+				return evts(with(setThreadContext(proc(10, "evil.exe", evilExe)),
+					testutil.WithCallstack(ntdll("NtSetContextThread"), kernelbase("SetThreadContext"), testutil.UserFrame(`C:\Program Files\Vendor\app.dll`, "Run"))))
+			},
+			"allowed process": func() []*event.Event {
+				return evts(with(setThreadContext(proc(10, "taskhostw.exe", `C:\Windows\System32\taskhostw.exe`)),
+					testutil.WithCallstack(ntdll("NtSetContextThread"), kernelbase("SetThreadContext"), testutil.UnbackedFrame())))
+			},
+		},
+	},
+	{
+		rule: "Process spawned via remote thread",
+		match: func() []*event.Event {
+			return evts(with(createProcess(proc(10, "calc.exe", `C:\Windows\System32\calc.exe`)),
+				stack(ntdll("NtCreateThreadEx"))))
+		},
+		benign: map[string]func() []*event.Event{
+			"regular process creation": func() []*event.Event {
+				return evts(with(createProcess(proc(10, "calc.exe", `C:\Windows\System32\calc.exe`)),
+					stack(ntdll("NtCreateThreadEx"), kernelbase("CreateProcessInternalW"))))
+			},
+		},
+	},
+	{
+		rule: "Suspicious activity from a reflected process",
+		match: func() []*event.Event {
+			p := proc(10, "evil.exe", evilExe)
+			return evts(with(createProcess(p), stack(ntdll("NtCreateUserProcess"), ntdll("RtlCreateProcessReflection"))),
+				connect(p, "8.8.8.8", 443))
+		},
+		benign: map[string]func() []*event.Event{
+			"private address": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(with(createProcess(p), stack(ntdll("NtCreateUserProcess"), ntdll("RtlCreateProcessReflection"))),
+					connect(p, "192.168.1.5", 443))
+			},
+			"process was not reflected": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(with(createProcess(p), stack(ntdll("NtCreateUserProcess"))), connect(p, "8.8.8.8", 443))
+			},
+		},
+	},
+	{
+		rule: "DLL Side-Loading via Microsoft Office dropped file",
+		match: func() []*event.Event {
+			const dll = `C:\Users\bob\AppData\Local\Temp\evil.dll`
+			return evts(createFile(proc(10, "WINWORD.EXE", `C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE`), dll),
+				with(testutil.MakeEvent(event.LoadModule,
+					testutil.WithPS(proc(11, "updater.exe", `C:\Users\bob\AppData\Local\Temp\updater.exe`, testutil.PSSignature(true, true, "Vendor Inc"))),
+					testutil.WithParams(testutil.ModuleParams(dll, false)...))))
+		},
+		benign: map[string]func() []*event.Event{
+			"signed dll": func() []*event.Event {
+				const dll = `C:\Users\bob\AppData\Local\Temp\evil.dll`
+				return evts(createFile(proc(10, "WINWORD.EXE", `C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE`), dll),
+					testutil.MakeEvent(event.LoadModule,
+						testutil.WithPS(proc(11, "updater.exe", `C:\Users\bob\AppData\Local\Temp\updater.exe`, testutil.PSSignature(true, true, "Vendor Inc"))),
+						testutil.WithParams(testutil.ModuleParams(dll, true)...)))
+			},
+			"untrusted host process": func() []*event.Event {
+				const dll = `C:\Users\bob\AppData\Local\Temp\evil.dll`
+				return evts(createFile(proc(10, "WINWORD.EXE", `C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE`), dll),
+					testutil.MakeEvent(event.LoadModule,
+						testutil.WithPS(proc(11, "updater.exe", `C:\Users\bob\AppData\Local\Temp\updater.exe`, testutil.PSSignature(false, false, ""))),
+						testutil.WithParams(testutil.ModuleParams(dll, false)...)))
+			},
+			"other dll was loaded": func() []*event.Event {
+				return evts(createFile(proc(10, "WINWORD.EXE", `C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE`), `C:\Users\bob\AppData\Local\Temp\evil.dll`),
+					testutil.MakeEvent(event.LoadModule,
+						testutil.WithPS(proc(11, "updater.exe", `C:\Users\bob\AppData\Local\Temp\updater.exe`, testutil.PSSignature(true, true, "Vendor Inc"))),
+						testutil.WithParams(testutil.ModuleParams(`C:\Users\bob\AppData\Local\Temp\other.dll`, false)...)))
+			},
+		},
+	},
+}
+
+// TestFinalUserModuleSignature makes sure the builders resolve the signature of the module
+// that backs the final user frame. Otherwise, the scenarios that depend on it would
+// pass for the wrong reason.
+func TestFinalUserModuleSignature(t *testing.T) {
+	p := &fakeProvider{policies: []*policy.Policy{behaviour("p",
+		def("trusted", "evt.name = 'OpenProcess' and thread.callstack.final_user_module.signature.trusted = true"),
+		def("exists", "evt.name = 'OpenProcess' and thread.callstack.final_user_module.signature.exists = true"),
+		def("unsigned", "evt.name = 'OpenProcess' and thread.callstack.final_user_module.signature.exists = false"),
+	)}}
+
+	tests := []struct {
+		name   string
+		signed bool
+		frame  bool
+		want   []string
+	}{
+		{"signed module", true, true, []string{"trusted", "exists"}},
+		{"unsigned module", false, true, []string{"unsigned"}},
+		{"no module for the frame", false, false, []string{"unsigned"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fa := &fakeAlerts{}
+			e := newTestEngine(t, true, p, nil, fa)
+			startEngine(t, e)
+
+			app := testutil.UserFrame(`C:\Users\bob\AppData\Local\Temp\final.dll`, "Run")
+			var opts []testutil.PSOption
+			if tt.frame {
+				opts = append(opts, testutil.PSFrameModule(app, tt.signed))
+			}
+			evt := with(openProcess(proc(10, "evil.exe", evilExe, opts...), lsass, windows.PROCESS_VM_READ),
+				stack(ntdll("NtOpenProcess"), kernelbase("OpenProcess"), app))
+			require.NoError(t, e.HandleEvent(evt))
+
+			var got []string
+			for _, a := range fa.alerts {
+				got = append(got, a.Title)
+			}
+			assert.ElementsMatch(t, tt.want, got)
+		})
+	}
 }
