@@ -66,7 +66,6 @@ func TestOnNextEvent(t *testing.T) {
 	})
 
 	events := make(chan *event.Event, 100)
-	errs := make(chan error, 10)
 	for i := 1; i <= 100; i++ {
 		evt := &event.Event{
 			Type:      event.RegCreateKey,
