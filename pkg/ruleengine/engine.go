@@ -32,6 +32,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/health"
 	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/probe"
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
@@ -147,6 +148,11 @@ func WithRuleSetListeners(listeners ...rules.RuleSetListener) EngineOption {
 	return func(e *RuleEngine) { e.rulesetListeners = append(e.rulesetListeners, listeners...) }
 }
 
+// WithSupervisor has the supervisor watch the policy reloads. It is optional.
+func WithSupervisor(s *health.Supervisor) EngineOption {
+	return func(e *RuleEngine) { e.supervisor = s }
+}
+
 // WithHeartbeatSender sets the heartbeat sender.
 func WithHeartbeatSender(sender HeartbeatSender) EngineOption {
 	return func(e *RuleEngine) { e.heartbeat = sender }
@@ -197,6 +203,9 @@ type RuleEngine struct {
 	heartbeatReset chan struct{}
 	hostname       string
 
+	supervisor *health.Supervisor
+	watchdog   reloadWatchdog
+
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
@@ -214,6 +223,7 @@ func NewRuleEngine(cfg config.RulesConfig, p *probe.Probe, opts ...EngineOption)
 		heartbeatReset: make(chan struct{}, 1),
 	}
 	engine.hostname = hostname.Get()
+	engine.watchdog.InitHeartbeat(health.RulePolicy)
 	for _, opt := range opts {
 		opt(engine)
 	}
@@ -247,6 +257,12 @@ func (e *RuleEngine) Start(ctx context.Context, reloadChan <-chan struct{}) erro
 		return fmt.Errorf("failed to load policies: %w", err)
 	}
 
+	if e.supervisor != nil {
+		if err := e.supervisor.Register(&e.watchdog, health.Options{}); err != nil {
+			return fmt.Errorf("unable to register the reload watchdog: %w", err)
+		}
+	}
+
 	ctx, e.cancel = context.WithCancel(ctx)
 
 	e.wg.Add(1)
@@ -270,6 +286,7 @@ func (e *RuleEngine) Start(ctx context.Context, reloadChan <-chan struct{}) erro
 
 // Stop stops the goroutines and closes the policy providers.
 func (e *RuleEngine) Stop() {
+	e.watchdog.MarkTerminated()
 	if e.cancel != nil {
 		e.cancel()
 	}
@@ -321,6 +338,8 @@ func (e *RuleEngine) ReloadPolicies(sendLoadedReport bool) error {
 func (e *RuleEngine) LoadPolicies(sendLoadedReport bool) error {
 	e.reloadMu.Lock()
 	defer e.reloadMu.Unlock()
+	e.watchdog.begin()
+	defer e.watchdog.end()
 
 	opts := []rules.Option{rules.WithMatchAll(e.cfg.MatchAll)}
 	rs := rules.NewRuleSet(e.model, append(opts, e.rsOpts...)...)
@@ -467,16 +486,22 @@ func (e *RuleEngine) RuleMatch(rule *rules.Rule, events []*event.Event) bool {
 		e.probe.HandleActions(rule, events)
 	}
 
-	if e.alertSender != nil {
+	newAlert := func() alertsender.Alert {
 		text := rule.Program().InterpolateFields(events)
-		alert := alertsender.NewAlertWithOps(rule.Name, text, string(rule.ID),
+		return alertsender.NewAlertWithOps(
+			rule.Name,
+			text,
+			string(rule.ID),
 			alertsender.WithSeverity(alertsender.ParseSeverityFromString(rule.Severity)),
 			alertsender.WithTags(rule.Tags),
 			alertsender.WithLabels(rule.Labels),
 			alertsender.WithDescription(rule.Description),
 			alertsender.WithEvents(events),
 		)
-		e.alertSender.SendAlert(alert)
+	}
+
+	if e.alertSender != nil {
+		e.alertSender.SendAlert(newAlert())
 	}
 
 	return true

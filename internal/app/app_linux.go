@@ -83,7 +83,8 @@ func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
 		alerts.Start()
 		engine = ruleengine.NewRuleEngine(cfg.Rules, app.probe,
 			ruleengine.WithModel(rulemodel.New(rulemodel.WithProcessSnapshotter(psnap))),
-			ruleengine.WithAlertSender(alerts))
+			ruleengine.WithAlertSender(alerts),
+			ruleengine.WithSupervisor(supervisor))
 		// the engine applies the rule set to the probe, so the kernel
 		// programs are attached for the events the rules need
 		if err := engine.Start(context.Background(), nil); err != nil {
