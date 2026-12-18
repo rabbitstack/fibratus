@@ -125,10 +125,11 @@ func (p *Probe) isExecutablePathApproved(pid uint32, remote bool) bool {
 		return true
 	}
 
-	// Attempt to find the target process in the snapshotter state and pass
-	// the executable path to the approver. If we can't find the process in the
-	// snapshotter or the executable path is not resolved, the event is approved
-	proc, exists := p.psnap.Find(pid)
+	// Look the target process up in the snapshotter state only. Find would
+	// query the OS on a miss, which is too slow for the record callback and
+	// repeats for every event that targets the same untracked process. If the
+	// process is not tracked or its executable is not resolved, the event is approved.
+	proc, exists := p.psnap.Contains(pid)
 	if !exists || proc == nil || proc.Exe == "" {
 		p.stats.Approver.ProcessApprovals.Add(1)
 		return true
