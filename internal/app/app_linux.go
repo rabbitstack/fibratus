@@ -159,7 +159,6 @@ func (c *CLI) Run(args []string) error {
 		cfg.Aggregator,
 		cfg.Output,
 		cfg.Transformers,
-		cfg.Alertsenders,
 	)
 	if err != nil {
 		return err

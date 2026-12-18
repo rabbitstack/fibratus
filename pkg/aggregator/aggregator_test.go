@@ -35,7 +35,7 @@ func TestNewBufferedAggregator(t *testing.T) {
 	agg, err := NewBuffered(
 		Config{FlushPeriod: time.Millisecond * 200},
 		outputs.Config{Type: outputs.Console, Output: console.Config{Format: "pretty"}},
-		nil, nil,
+		nil,
 	)
 	require.NoError(t, err)
 	require.NotNil(t, agg)
