@@ -19,13 +19,17 @@
 package stats
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
-	"reflect"
+	"slices"
+	"strings"
+	"text/tabwriter"
 
 	"github.com/rabbitstack/fibratus/internal/app"
-
-	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/rabbitstack/fibratus/pkg/config"
 	errs "github.com/rabbitstack/fibratus/pkg/errors"
 	"github.com/rabbitstack/fibratus/pkg/util/rest"
@@ -36,6 +40,12 @@ var Command = &cobra.Command{
 	Use:   "stats",
 	Short: "Show runtime stats",
 	RunE:  stats,
+}
+
+// ignored are the expvar entries published by the Go runtime.
+var ignored = map[string]struct{}{
+	"cmdline":  {},
+	"memstats": {},
 }
 
 var cfg = config.NewWithOpts(config.WithStats())
@@ -53,33 +63,105 @@ func stats(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return errs.ErrHTTPServerUnavailable(c.Transport, err)
 	}
-	var stats Stats
-	if err := json.Unmarshal(body, &stats); err != nil {
-		return err
+	return render(os.Stdout, body)
+}
+
+// stat is a single leaf value of the expvar document. The parent is the
+// dotted name of the object that holds the value, empty for top-level scalars.
+type stat struct {
+	name   string
+	parent string
+	value  string
+}
+
+// split returns the subsystem the stat belongs to, which is the first segment
+// of its name, and the title of the section it is listed under. The section is
+// empty when the value sits directly under the subsystem.
+func (s stat) split() (group, section string) {
+	group, _, ok := strings.Cut(s.name, ".")
+	if !ok {
+		return "other", ""
+	}
+	if after, ok := strings.CutPrefix(s.parent, group+"."); ok {
+		return group, after
+	}
+	return group, ""
+}
+
+// render prints the expvar JSON document grouped by subsystem, which is the
+// first segment of the variable name. Values held by a nested object are
+// listed in a titled section within the subsystem. The document is not bound
+// to a schema, so added or removed variables show up without any code changes.
+func render(w io.Writer, body []byte) error {
+	var vars map[string]json.RawMessage
+	if err := json.Unmarshal(body, &vars); err != nil {
+		return fmt.Errorf("unable to decode stats: %w", err)
+	}
+	for name := range ignored {
+		delete(vars, name)
 	}
 
-	t := table.NewWriter()
-	t.SetOutputMirror(os.Stdout)
-	t.AppendHeader(table.Row{"Name", "Value"})
-	t.SetStyle(table.StyleLight)
+	var stats []stat
+	flatten(&stats, "", "", vars)
+	// Plain values come first in a subsystem, followed by the sections.
+	slices.SortStableFunc(stats, func(a, b stat) int {
+		ga, sa := a.split()
+		gb, sb := b.split()
+		return cmp.Or(
+			strings.Compare(ga, gb),
+			cmp.Compare(btoi(sa != ""), btoi(sb != "")),
+			strings.Compare(a.name, b.name),
+		)
+	})
 
-	typ := reflect.TypeOf(stats)
-	val := reflect.ValueOf(stats)
-
-	for i := 0; i < typ.NumField(); i++ {
-		f := typ.Field(i)
-		tag := f.Tag.Get("json")
-
-		if tag == "" {
-			continue
+	tw := tabwriter.NewWriter(w, 0, 8, 2, ' ', 0)
+	var group, section string
+	for i, s := range stats {
+		g, sec := s.split()
+		if i == 0 || g != group {
+			if i > 0 {
+				fmt.Fprintln(tw)
+			}
+			fmt.Fprintln(tw, strings.ToUpper(g))
+			group, section = g, ""
 		}
-		if !val.Field(i).CanInterface() {
-			continue
+		if sec != section {
+			fmt.Fprintf(tw, "  %s\n", sec)
+			section = sec
 		}
-		t.AppendRow(table.Row{tag, val.Field(i).Interface()})
+		indent, key := "  ", strings.TrimPrefix(s.name, group+".")
+		if sec != "" {
+			indent, key = "    ", strings.TrimPrefix(s.name, s.parent+".")
+		}
+		fmt.Fprintf(tw, "%s%s\t%s\n", indent, key, s.value)
 	}
+	return tw.Flush()
+}
 
-	t.Render()
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
 
-	return nil
+// flatten appends one stat per leaf value. Nested objects are expanded into
+// dotted names and remember the object that holds each value.
+func flatten(stats *[]stat, prefix, parent string, vars map[string]json.RawMessage) {
+	for k, raw := range vars {
+		name := prefix + k
+		raw = bytes.TrimSpace(raw)
+		if len(raw) > 0 && raw[0] == '{' {
+			var msg map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &msg); err == nil {
+				if len(msg) == 0 {
+					*stats = append(*stats, stat{name, parent, "{}"})
+					continue
+				}
+				flatten(stats, name+".", name, msg)
+				continue
+			}
+		}
+		*stats = append(*stats, stat{name, parent, strings.Trim(string(raw), `"`)})
+	}
 }
