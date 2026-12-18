@@ -210,15 +210,15 @@ func (w *writer) Write(evt *event.Event) error {
 	return nil
 }
 
-func (writer) ID() probehandlers.ID { return probehandlers.Capture }
+func (*writer) ID() probehandlers.ID { return probehandlers.Capture }
 
-func (writer) ChanSize() int { return consumerChannelSize }
+func (*writer) ChanSize() int { return consumerChannelSize }
 
 func (w *writer) HandleEvent(evt *event.Event) error {
 	return w.Write(evt)
 }
 
-func (writer) EventTypes() []event.Type { return event.AllTypes() }
+func (*writer) EventTypes() []event.Type { return event.AllTypes() }
 
 func (w *writer) SetFilter(f filter.Filter) {
 	w.filter = f

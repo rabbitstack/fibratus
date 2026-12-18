@@ -41,7 +41,6 @@ var (
 	evtWriteErrors    = expvar.NewInt("cap.evt.write.errors")
 	flusherErrors     = expvar.NewMap("cap.flusher.errors")
 	overflowEvents    = expvar.NewInt("cap.overflow.events")
-	eventSourceErrors = expvar.NewInt("cap.eventsource.errors")
 )
 
 const maxEvtSize = math.MaxUint32
