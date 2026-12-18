@@ -18,6 +18,11 @@ repos:
         args: [--fix=no]
         files: \.(go|ya?ml|py)$
 
+  - repo: https://github.com/rhysd/actionlint
+    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
+    hooks:
+      - id: actionlint
+
   - repo: local
     hooks:
       - id: gofmt
@@ -26,3 +31,10 @@ repos:
         entry: bash -c 'out=$(gofmt -s -l "$@"); [ -z "$out" ] || { echo "$out"; exit 1; }' --
         language: system
         types: [go]
+      - id: go-mod-tidy
+        name: go mod tidy
+        description: Fails if go.mod or go.sum are not tidy.
+        entry: go mod tidy -diff
+        language: system
+        files: ^go\.(mod|sum)$
+        pass_filenames: false
