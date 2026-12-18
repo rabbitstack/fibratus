@@ -1,0 +1,28 @@
+# See https://pre-commit.com. Enable locally with `pre-commit install`.
+default_language_version:
+  python: python3
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # v6.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-case-conflict
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+      - id: check-json
+      - id: check-added-large-files
+        args: [--maxkb=5000]
+      - id: detect-private-key
+      - id: mixed-line-ending
+        args: [--fix=no]
+        files: \.(go|ya?ml|py)$
+
+  - repo: local
+    hooks:
+      - id: gofmt
+        name: gofmt
+        description: Fails if Go files are not formatted with gofmt -s.
+        entry: bash -c 'out=$(gofmt -s -l "$@"); [ -z "$out" ] || { echo "$out"; exit 1; }' --
+        language: system
+        types: [go]

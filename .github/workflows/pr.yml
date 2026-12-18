@@ -21,10 +21,36 @@ env:
   WIX_VERSION: 5.0.0
   PYTHON_VERSION: 3.7.9
   SYSTEM_TEST_PYTHON_VERSION: 3.12
+  PRE_COMMIT_VERSION: 4.7.0
 
 jobs:
+  pre-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Install Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.SYSTEM_TEST_PYTHON_VERSION }}
+      - name: Install pre-commit
+        run: pip install pre-commit==${{ env.PRE_COMMIT_VERSION }}
+      - name: Cache hook environments
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
+      - name: Run pre-commit
+        run: pre-commit run --all-files --show-diff-on-failure
+
   build:
       runs-on: windows-latest
+      needs:
+        - pre-commit
       permissions:
         contents: read
         pull-requests: read
