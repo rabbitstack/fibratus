@@ -1,5 +1,8 @@
+//go:build linux
+
 /*
  * Copyright 2019-2020 by Nedim Sabic Sabic
+ * Copyright 2026 by Mostafa Moradian
  * https://www.fibratus.io
  * All Rights Reserved.
  *
@@ -16,46 +19,30 @@
  * limitations under the License.
  */
 
-package app
+package run
 
 import (
 	"github.com/rabbitstack/fibratus/internal/app"
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/util/multierror"
-	ver "github.com/rabbitstack/fibratus/pkg/util/version"
 	"github.com/spf13/cobra"
 )
 
-var runCmd = &cobra.Command{
+var Command = &cobra.Command{
 	Use:     "run [filter]",
-	Short:   "Stream events to the output sinks or run a filament",
+	Short:   "Stream events to the output sinks",
 	Aliases: []string{"start"},
 	RunE:    run,
-	Example: `
-	# Stream all events
-	fibratus run
-
-	# Stream events produced by the svchost.exe process
-	fibratus run ps.name = 'svchost.exe'
-
-	# Run the top_keys filament
-	fibratus run -f top_keys
-	`,
 }
 
-var (
-	// the run command config
-	cfg = config.NewWithOpts(config.WithRun())
-)
+var cfg = config.NewWithOpts(config.WithRun())
 
 func init() {
-	// initialize flags
-	cfg.MustViperize(runCmd)
+	cfg.MustViperize(Command)
 }
 
-func run(cmd *cobra.Command, args []string) error {
-	ver.Set(version)
-	cli, err := app.NewCLI(cfg, app.WithSignals(), app.WithDebugPrivilege())
+func run(_ *cobra.Command, args []string) error {
+	cli, err := app.NewCLI(cfg, app.WithSignals())
 	if err != nil {
 		return err
 	}
