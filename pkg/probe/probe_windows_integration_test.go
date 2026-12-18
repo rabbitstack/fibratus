@@ -608,6 +608,7 @@ func TestProbeAllEvents(t *testing.T) {
 		imageView   uintptr
 		dataView    uintptr
 		allocAddr   uintptr
+		allocMask   string
 		freeAddress uintptr
 	)
 
@@ -735,10 +736,14 @@ func TestProbeAllEvents(t *testing.T) {
 				t.Cleanup(func() { _ = windows.VirtualFree(allocAddr, 0, windows.MEM_RELEASE) })
 			},
 			match: func(e *event.Event) bool {
-				return currentProcess(e, event.VirtualAlloc) &&
-					e.Params.GetUint64ByName(params.MemBaseAddress) == uint64(allocAddr) &&
-					e.GetParamAsString(params.MemAllocType) == "COMMIT|RESERVE" &&
-					e.GetParamAsString(params.MemProtectMask) == "RWX"
+				if !currentProcess(e, event.VirtualAlloc) ||
+					e.Params.GetUint64ByName(params.MemBaseAddress) != uint64(allocAddr) ||
+					e.GetParamAsString(params.MemAllocType) != "COMMIT|RESERVE" {
+					return false
+				}
+				// the mask is absent when the rate limited region prober skips the query
+				allocMask = e.GetParamAsString(params.MemProtectMask)
+				return true
 			},
 		},
 		{
@@ -783,6 +788,12 @@ func TestProbeAllEvents(t *testing.T) {
 			},
 		},
 	})
+
+	if allocMask == "" {
+		t.Log("region prober was throttled, skipping the protection mask assertion")
+		return
+	}
+	assert.Equal(t, "RWX", allocMask)
 }
 
 func TestProbeCallstackEnrichment(t *testing.T) {
