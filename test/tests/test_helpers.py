@@ -18,12 +18,12 @@ from systest.logs import LogReader, parse_alerts
 from systest.service import parse_state
 
 TEXT_ALERT = (
-    'time="2026-11-16T15:03:41+01:00" level=info msg=sending alert: [Credential Manager access via known tools]. '
-    "Text:  Event(s): 12 CreateProcess (exe: VaultCmd.exe)"
+    'time="2026-11-16T15:03:41+01:00" level=info msg=rule fired=[Credential Manager access via known tools] '
+    "text= event(s)=12 CreateProcess (exe: VaultCmd.exe)"
 )
 JSON_ALERT = json.dumps({
     "level": "info",
-    "msg": "sending alert: [Potential ClickFix infection chain]. Text: Potential infostealer process x Event(s): e\n",
+    "msg": "rule fired=[Potential ClickFix infection chain] text=Potential infostealer process x event(s)=e\n",
     "time": "2026-11-16T15:03:42+01:00",
 })
 
@@ -36,6 +36,15 @@ class ParseAlertsTest(unittest.TestCase):
     def test_json_formatter(self):
         alerts = parse_alerts(JSON_ALERT + "\n")
         self.assertEqual([a.title for a in alerts], ["Potential ClickFix infection chain"])
+
+    def test_without_text(self):
+        # the rule has no output, so only the events are logged
+        alerts = parse_alerts("level=info msg=rule fired=[No output rule] event(s)=\n\t\tSeq: 1\n")
+        self.assertEqual([a.title for a in alerts], ["No output rule"])
+
+    def test_yara_scanner_alert(self):
+        alerts = parse_alerts("level=info msg=sending alert: [YARA match]. Text: x Event: e\n")
+        self.assertEqual([a.title for a in alerts], ["YARA match"])
 
     def test_no_alerts(self):
         self.assertEqual(parse_alerts('level=info msg=bootstrapping with pid 42\n'), [])

@@ -33,28 +33,6 @@ import (
 // actionStats counts the outcomes of the rule actions, e.g. kill.performed.
 var actionStats = expvar.NewMap("probe.actions")
 
-// handleLogAction writes the match at the level of the action.
-func handleLogAction(rule *rules.Rule, action *policy.LogAction, events []*event.Event) {
-	level := log.InfoLevel
-	if l, err := log.ParseLevel(action.Level); err == nil && l >= log.ErrorLevel {
-		level = l
-	}
-	if !log.IsLevelEnabled(level) {
-		return
-	}
-	msg := action.Message
-	if msg == "" {
-		var b strings.Builder
-		for _, evt := range events {
-			b.WriteString(evt.String())
-			b.WriteByte('\n')
-		}
-		msg = fmt.Sprintf("sending alert: [%s]. Text: %s Event(s): %s",
-			rule.Name, rule.Program().InterpolateFields(events), b.String())
-	}
-	log.StandardLogger().Log(level, msg)
-}
-
 // KillActionStatus defines the status of the kill action.
 type KillActionStatus string
 
@@ -89,4 +67,30 @@ type KillActionReport struct {
 // String returns the summary of the report.
 func (r *KillActionReport) String() string {
 	return fmt.Sprintf("rule=%s status=%s killed=%v failed=%v", r.Rule, r.Status, r.KilledPids, r.FailedPids)
+}
+
+// handleLogAction writes the match at the level of the action.
+func handleLogAction(rule *rules.Rule, action *policy.LogAction, events []*event.Event) {
+	level := log.InfoLevel
+	if l, err := log.ParseLevel(action.Level); err == nil && l >= log.ErrorLevel {
+		level = l
+	}
+	if !log.IsLevelEnabled(level) {
+		return
+	}
+	msg := action.Message
+	if msg == "" {
+		var b strings.Builder
+		for _, evt := range events {
+			b.WriteString(evt.String())
+			b.WriteByte('\n')
+		}
+		text := rule.Program().InterpolateFields(events)
+		if text != "" {
+			msg = fmt.Sprintf("rule fired=[%s] text=%s event(s)=%s", rule.Name, text, b.String())
+		} else {
+			msg = fmt.Sprintf("rule fired=[%s] event(s)=%s", rule.Name, b.String())
+		}
+	}
+	log.StandardLogger().Log(level, msg)
 }

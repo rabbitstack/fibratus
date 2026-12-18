@@ -19,7 +19,7 @@ from systest.scenarios import Scenario, run_all
 def alert_line(title: str) -> str:
     return (
         f'time="2026-11-16T15:03:41+01:00" '
-        f'level=info msg=sending alert: [{title}]. Text: Event(s): x\n'
+        f'level=info msg=rule fired=[{title}] text= event(s)=x\n'
     )
 
 
