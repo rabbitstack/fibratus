@@ -87,9 +87,17 @@ package sys
 //sys PostMessage(hwnd Hwnd, msg uint32, wparam uintptr, lparam uintptr) (err error) [failretval==0] = user32.PostMessageW
 //sys PostQuitMessage(exitCode int32) = user32.PostQuitMessage
 //sys RegisterWindowMessage(name *uint16) (msg uint32, err error) [failretval==0] = user32.RegisterWindowMessageW
+//sys CreatePopupMenu() (menu Hmenu, err error) [failretval==0] = user32.CreatePopupMenu
+//sys DestroyMenu(menu Hmenu) (err error) [failretval==0] = user32.DestroyMenu
+//sys AppendMenu(menu Hmenu, flags uint32, id uintptr, item *uint16) (err error) [failretval==0] = user32.AppendMenuW
+//sys CheckMenuRadioItem(menu Hmenu, first uint32, last uint32, check uint32, flags uint32) (err error) [failretval==0] = user32.CheckMenuRadioItem
+//sys TrackPopupMenuEx(menu Hmenu, flags uint32, x int32, y int32, hwnd Hwnd, params uintptr) (cmd int32) = user32.TrackPopupMenuEx
+//sys GetCursorPos(pt *Point) (err error) [failretval==0] = user32.GetCursorPos
+//sys SetForegroundWindow(hwnd Hwnd) (ok bool) = user32.SetForegroundWindow
 
 // Shell functions
 //sys ShellNotifyIcon(msg NotifyIconMessage, data *NotifyIconData) (err error) [failretval==0]  = shell32.Shell_NotifyIconW
+//sys shellExecute(hwnd Hwnd, verb *uint16, file *uint16, params *uint16, dir *uint16, show int32) (ret uintptr) = shell32.ShellExecuteW
 //sys SHGetStockIconInfo(id int32, flags uint32, icon *ShStockIcon) (err error) [failretval!=0] = shell32.SHGetStockIconInfo
 //sys FreeConsole() = kernel32.FreeConsole
 //sys GetConsoleProcessList(pids *uint32, count uint32) (n uint32) = kernel32.GetConsoleProcessList

@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
+	"github.com/rabbitstack/fibratus/pkg/util/version"
 	yconfig "github.com/rabbitstack/fibratus/pkg/yara/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -72,12 +73,22 @@ func TestSystraySender(t *testing.T) {
 	assert.True(t, settings.Sound)
 	assert.True(t, settings.QuietMode)
 
+	// followed by the sender status
+	m, err = c.Recv()
+	require.NoError(t, err)
+	require.Equal(t, Stat, m.Type)
+	var st Status
+	require.NoError(t, m.Decode(&st))
+	assert.Equal(t, uint64(0), st.Threats)
+	assert.NotZero(t, st.StartedAt)
+
 	require.NoError(t, s.Send(alertsender.Alert{
 		Title: "LSASS memory dumping via legitimate or offensive tools",
 		Text: `Detected an attempt by mimikatz.exe process to access and read
 	the memory of the Local Security And Authority Subsystem Service
 	and subsequently write the C:\\temp\lsass.dmp dump file to the disk device`,
-		Labels: map[string]string{"secret": "must not cross the pipe"},
+		Labels:   map[string]string{"secret": "must not cross the pipe"},
+		Severity: alertsender.Critical,
 	}))
 
 	m, err = c.Recv()
@@ -88,6 +99,39 @@ func TestSystraySender(t *testing.T) {
 	require.NoError(t, m.Decode(&n))
 	assert.Equal(t, defaultTitle, n.Title)
 	assert.Equal(t, "LSASS memory dumping via legitimate or offensive tools", n.Text)
+	assert.Equal(t, alertsender.Critical, n.Severity)
+
+	m, err = c.Recv()
+	require.NoError(t, err)
+	require.Equal(t, Stat, m.Type)
+	require.NoError(t, m.Decode(&st))
+	assert.Equal(t, uint64(1), st.Threats)
+	assert.Equal(t, uint64(1), st.Critical)
+}
+
+func TestSystraySenderCountsThreats(t *testing.T) {
+	s := newSender(t, Config{Enabled: true})
+
+	// alerts are counted even if nobody is around to see them
+	require.NoError(t, s.Send(alertsender.Alert{Title: "Suspicious activity", Severity: alertsender.Critical}))
+	require.NoError(t, s.Send(alertsender.Alert{Title: "Suspicious activity", Severity: alertsender.High}))
+
+	c, err := Dial()
+	require.NoError(t, err)
+	defer c.Close()
+
+	// a late client gets the totals together with the settings
+	m, err := c.Recv()
+	require.NoError(t, err)
+	require.Equal(t, Conf, m.Type)
+	m, err = c.Recv()
+	require.NoError(t, err)
+	require.Equal(t, Stat, m.Type)
+	var st Status
+	require.NoError(t, m.Decode(&st))
+	assert.Equal(t, uint64(2), st.Threats)
+	assert.Equal(t, uint64(1), st.Critical)
+	assert.Equal(t, version.Get(), st.Version)
 }
 
 func TestSystraySenderMultipleClients(t *testing.T) {
@@ -101,25 +145,31 @@ func TestSystraySenderMultipleClients(t *testing.T) {
 	defer c2.Close()
 
 	for _, c := range []*Client{c1, c2} {
-		m, err := c.Recv()
-		require.NoError(t, err)
-		require.Equal(t, Conf, m.Type)
+		for _, typ := range []MsgType{Conf, Stat} {
+			m, err := c.Recv()
+			require.NoError(t, err)
+			require.Equal(t, typ, m.Type)
+		}
 	}
 
 	require.NoError(t, s.Send(alertsender.Alert{Title: "Suspicious activity"}))
 
 	for _, c := range []*Client{c1, c2} {
-		m, err := c.Recv()
-		require.NoError(t, err)
-		require.Equal(t, Balloon, m.Type)
+		for _, typ := range []MsgType{Balloon, Stat} {
+			m, err := c.Recv()
+			require.NoError(t, err)
+			require.Equal(t, typ, m.Type)
+		}
 	}
 
 	// the sender keeps working after a client leaves
 	require.NoError(t, c1.Close())
 	require.NoError(t, s.Send(alertsender.Alert{Title: "Suspicious activity"}))
-	m, err := c2.Recv()
-	require.NoError(t, err)
-	require.Equal(t, Balloon, m.Type)
+	for _, typ := range []MsgType{Balloon, Stat} {
+		m, err := c2.Recv()
+		require.NoError(t, err)
+		require.Equal(t, typ, m.Type)
+	}
 }
 
 func TestSystraySenderNoClients(t *testing.T) {
@@ -135,8 +185,10 @@ func TestSystraySenderShutdownClosesClients(t *testing.T) {
 	c, err := Dial()
 	require.NoError(t, err)
 	defer c.Close()
-	_, err = c.Recv()
-	require.NoError(t, err)
+	for range []MsgType{Conf, Stat} {
+		_, err = c.Recv()
+		require.NoError(t, err)
+	}
 
 	require.NoError(t, s.Shutdown())
 
@@ -182,6 +234,11 @@ func TestNotification(t *testing.T) {
 			"rule alert gets the generic title",
 			alertsender.Alert{Title: "Suspicious DLL loading", Text: "details that are not shown"},
 			Notification{Title: defaultTitle, Text: "Suspicious DLL loading"},
+		},
+		{
+			"severity is carried over",
+			alertsender.Alert{Title: "Suspicious DLL loading", Severity: alertsender.High},
+			Notification{Title: defaultTitle, Text: "Suspicious DLL loading", Severity: alertsender.High},
 		},
 		{
 			"memory threat alert keeps title and text",
