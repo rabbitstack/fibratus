@@ -34,6 +34,7 @@ import (
 	"github.com/Microsoft/go-winio"
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
 	"github.com/rabbitstack/fibratus/pkg/sys"
+	"github.com/rabbitstack/fibratus/pkg/util/version"
 	yconfig "github.com/rabbitstack/fibratus/pkg/yara/config"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/windows"
@@ -92,6 +93,11 @@ type systray struct {
 	clients map[net.Conn]struct{}
 	closed  bool
 
+	// startedAt, threats and critical back the Status pushed to the clients
+	startedAt time.Time
+	threats   atomic.Uint64
+	critical  atomic.Uint64
+
 	// noClientsWarned rate limits the warning emitted when
 	// alerts are dropped because there is nobody to show them to
 	noClientsWarned atomic.Bool
@@ -130,7 +136,7 @@ func makeSender(config alertsender.Config) (alertsender.Sender, error) {
 		return &systray{}, nil
 	}
 
-	s := &systray{config: c, l: l, clients: make(map[net.Conn]struct{})}
+	s := &systray{config: c, l: l, clients: make(map[net.Conn]struct{}), startedAt: time.Now()}
 
 	s.wg.Add(1)
 	go s.accept()
@@ -155,7 +161,28 @@ func makeSender(config alertsender.Config) (alertsender.Sender, error) {
 }
 
 func (s *systray) Send(alert alertsender.Alert) error {
-	return s.broadcast(Balloon, notification(alert))
+	if s.l == nil {
+		return nil
+	}
+	// the counters include the alerts that nobody was around to see
+	s.threats.Add(1)
+	if alert.Severity == alertsender.Critical {
+		s.critical.Add(1)
+	}
+	if err := s.broadcast(Balloon, notification(alert)); err != nil {
+		return err
+	}
+	return s.broadcast(Stat, s.status())
+}
+
+// status returns the current state of the sender.
+func (s *systray) status() Status {
+	return Status{
+		Version:   version.Get(),
+		StartedAt: s.startedAt.Unix(),
+		Threats:   s.threats.Load(),
+		Critical:  s.critical.Load(),
+	}
 }
 
 func (*systray) Type() alertsender.Type { return alertsender.Systray }
@@ -225,7 +252,7 @@ func (s *systray) accept() {
 	}
 }
 
-// register hands the settings to a new client and adds it to the delivery set.
+// register hands the settings and the status to a new client and adds it to the delivery set.
 func (s *systray) register(conn net.Conn) {
 	conf, err := encodeMsg(Conf, Settings{Sound: s.config.Sound, QuietMode: s.config.QuietMode})
 	if err != nil {
@@ -238,7 +265,14 @@ func (s *systray) register(conn net.Conn) {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
 
-	if err := write(conn, conf); err != nil {
+	stat, err := encodeMsg(Stat, s.status())
+	if err != nil {
+		log.Warnf("unable to encode systray status: %v", err)
+		_ = conn.Close()
+		return
+	}
+
+	if err := write(conn, append(conf, stat...)); err != nil {
 		log.Warnf("unable to send settings to systray client: %v", err)
 		_ = conn.Close()
 		return
@@ -350,6 +384,7 @@ func notification(alert alertsender.Alert) Notification {
 	default:
 		n.Title, n.Text = defaultTitle, alert.Title
 	}
+	n.Severity = alert.Severity
 	n.Title = truncate(n.Title, maxTitleLen)
 	n.Text = truncate(n.Text, maxTextLen)
 	return n

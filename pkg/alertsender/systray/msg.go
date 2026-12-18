@@ -23,6 +23,8 @@ package systray
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/rabbitstack/fibratus/pkg/alertsender"
 )
 
 const (
@@ -49,6 +51,8 @@ const (
 	Conf MsgType = iota
 	// Balloon carries the Notification the client renders as a balloon.
 	Balloon
+	// Stat carries the Status shown in the client's context menu.
+	Stat
 )
 
 // Msg is the envelope exchanged over the systray pipe. Messages flow in a single
@@ -78,6 +82,23 @@ type Settings struct {
 type Notification struct {
 	Title string `json:"title"`
 	Text  string `json:"text"`
+	// Severity is the severity of the alert. It is a number, so the client can
+	// compare it to the minimum severity chosen by the user. It is not displayed.
+	Severity alertsender.Severity `json:"severity"`
+}
+
+// Status describes the sender. It is pushed to the client after it connects and
+// again after each alert, so the counters in the context menu follow the sender
+// instead of resetting when the helper restarts.
+type Status struct {
+	// Version is the Fibratus version.
+	Version string `json:"version"`
+	// StartedAt is the time the sender started, in Unix seconds.
+	StartedAt int64 `json:"started_at"`
+	// Threats is the number of alerts emitted since the sender started.
+	Threats uint64 `json:"threats"`
+	// Critical is the number of critical alerts among them.
+	Critical uint64 `json:"critical"`
 }
 
 // encodeMsg serializes the message payload and frames it with a trailing new line.

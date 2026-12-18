@@ -21,8 +21,10 @@
 package sys
 
 import (
-	"golang.org/x/sys/windows"
+	"fmt"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -100,13 +102,16 @@ type SystrayIcon struct {
 	wnd Hwnd
 }
 
-// NewSystrayIcon creates a new systray icon instance.
-func NewSystrayIcon(wnd Hwnd) (*SystrayIcon, error) {
+// NewSystrayIcon creates a new systray icon instance. The shell posts the
+// callback message to the window when the user interacts with the icon. The
+// low word of the message's lparam holds the mouse message, such as WM_RBUTTONUP.
+func NewSystrayIcon(wnd Hwnd, callbackMsg uint32) (*SystrayIcon, error) {
 	var data NotifyIconData
 	data.Size = uint32(unsafe.Sizeof(data))
 	data.Flags = NotifyIconGUIDFlag | NotifyIconMessageFlag
 	data.GUIDItem = SystrayIconGUID
 	data.HWnd = wnd
+	data.CallbackMessage = callbackMsg
 
 	err := ShellNotifyIcon(ShellAddIcon, &data)
 	si := &SystrayIcon{wnd: wnd}
@@ -186,6 +191,27 @@ func (s *SystrayIcon) Delete() error {
 	data.GUIDItem = SystrayIconGUID
 	data.HWnd = s.wnd
 	return ShellNotifyIcon(ShellDeleteIcon, &data)
+}
+
+// ShowNormal activates the window launched by ShellExecute and displays it at its default size.
+const ShowNormal = 1
+
+// ShellExecute performs the default action (the `open` verb) on the file, folder
+// or URL. The call returns immediately without waiting for the launched application.
+func ShellExecute(target string) error {
+	verb, err := windows.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	file, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	// values greater than 32 indicate success
+	if ret := shellExecute(0, verb, file, nil, nil, ShowNormal); ret <= 32 {
+		return fmt.Errorf("unable to open %s. ShellExecute returned %d", target, ret)
+	}
+	return nil
 }
 
 // ShStockIcon receives information used to retrieve a stock shell icon.

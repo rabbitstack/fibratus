@@ -24,7 +24,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sync"
 	"time"
 	"unsafe"
 
@@ -45,6 +44,10 @@ const (
 	// wmNotify is posted to the window by the pipe reader
 	// to hand over the pending notifications to the UI thread.
 	wmNotify = 0x8000 + 1
+
+	// wmTray is the callback message of the systray icon. The shell posts it
+	// to the window when the user interacts with the icon.
+	wmTray = 0x8000 + 2
 
 	// resourceIconName is the name of the icon resource embedded in fibratus.exe.
 	resourceIconName = "IDI_APP_ICON"
@@ -165,9 +168,10 @@ type tray struct {
 	// (re)starts. The icon has to be added again, because it is gone with the shell.
 	taskbarCreated uint32
 
-	mu       sync.Mutex
-	settings systray.Settings
-	pending  []systray.Notification
+	state *TrayState
+
+	// logsDir is the folder with the Fibratus log files. Empty if it is unknown.
+	logsDir string
 }
 
 func newTray() (*tray, error) {
@@ -176,7 +180,7 @@ func newTray() (*tray, error) {
 		return nil, err
 	}
 
-	t := &tray{mod: mod}
+	t := &tray{mod: mod, state: NewTrayState(stateKey), logsDir: installLogsDir()}
 
 	msg, err := sys.RegisterWindowMessage(windows.StringToUTF16Ptr("TaskbarCreated"))
 	if err != nil {
@@ -196,6 +200,17 @@ func newTray() (*tray, error) {
 	}
 
 	return t, nil
+}
+
+// installLogsDir returns the Logs folder in the Fibratus installation directory,
+// which is where the service writes its logs.
+func installLogsDir() string {
+	dir, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		logrus.Warnf("unable to resolve the Program Files folder: %v", err)
+		return ""
+	}
+	return filepath.Join(dir, "Fibratus", "Logs")
 }
 
 func (t *tray) createWindow() error {
@@ -229,7 +244,7 @@ func (t *tray) createWindow() error {
 }
 
 func (t *tray) addIcon() error {
-	icon, err := sys.NewSystrayIcon(t.window)
+	icon, err := sys.NewSystrayIcon(t.window, wmTray)
 	if err != nil {
 		return err
 	}
@@ -301,6 +316,12 @@ func (t *tray) wndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr
 	case msg == wmNotify:
 		t.flush()
 		return 0
+	case msg == wmTray:
+		// the mouse message is in the low word
+		if uint32(lparam)&0xffff == sys.WmRButtonUp {
+			t.showMenu()
+		}
+		return 0
 	case t.taskbarCreated != 0 && msg == t.taskbarCreated:
 		logrus.Info("the shell was restarted. Adding the systray icon again")
 		if err := t.addIcon(); err != nil {
@@ -321,11 +342,7 @@ func (t *tray) wndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr
 
 // flush shows the notifications enqueued by the pipe reader.
 func (t *tray) flush() {
-	t.mu.Lock()
-	pending := t.pending
-	t.pending = nil
-	settings := t.settings
-	t.mu.Unlock()
+	pending, settings := t.state.Drain()
 
 	for _, n := range pending {
 		if err := t.icon.ShowBalloonNotification(n.Title, n.Text, settings.Sound, settings.QuietMode); err != nil {
@@ -364,7 +381,9 @@ func (t *tray) receive() {
 		lastErr = ""
 		backoff = 500 * time.Millisecond
 
+		t.state.SetConnected(true)
 		err = t.consume(c)
+		t.state.SetConnected(false)
 		_ = c.Close()
 
 		if exitOnDisconnect {
@@ -391,18 +410,23 @@ func (t *tray) consume(c *systray.Client) error {
 				logrus.Errorf("unable to decode the systray settings: %v", err)
 				continue
 			}
-			t.mu.Lock()
-			t.settings = s
-			t.mu.Unlock()
+			t.state.SetSettings(s)
+		case systray.Stat:
+			var st systray.Status
+			if err := m.Decode(&st); err != nil {
+				logrus.Errorf("unable to decode the systray status: %v", err)
+				continue
+			}
+			t.state.SetStatus(st)
 		case systray.Balloon:
 			var n systray.Notification
 			if err := m.Decode(&n); err != nil {
 				logrus.Errorf("unable to decode the notification: %v", err)
 				continue
 			}
-			t.mu.Lock()
-			t.pending = append(t.pending, n)
-			t.mu.Unlock()
+			if !t.state.Enqueue(n) {
+				continue
+			}
 			// the shell calls have to be made by the thread that owns the window
 			if err := sys.PostMessage(t.window, wmNotify, 0, 0); err != nil {
 				logrus.Errorf("unable to hand over the notification to the UI thread: %v", err)

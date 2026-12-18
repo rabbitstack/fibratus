@@ -78,19 +78,27 @@ var (
 	procGetMappedFileNameW                   = modpsapi.NewProc("GetMappedFileNameW")
 	procQueryWorkingSetEx                    = modpsapi.NewProc("QueryWorkingSetEx")
 	procSHGetStockIconInfo                   = modshell32.NewProc("SHGetStockIconInfo")
+	procShellExecuteW                        = modshell32.NewProc("ShellExecuteW")
 	procShell_NotifyIconW                    = modshell32.NewProc("Shell_NotifyIconW")
 	procPathIsDirectoryW                     = modshlwapi.NewProc("PathIsDirectoryW")
+	procAppendMenuW                          = moduser32.NewProc("AppendMenuW")
+	procCheckMenuRadioItem                   = moduser32.NewProc("CheckMenuRadioItem")
+	procCreatePopupMenu                      = moduser32.NewProc("CreatePopupMenu")
 	procCreateWindowExW                      = moduser32.NewProc("CreateWindowExW")
 	procDefWindowProcW                       = moduser32.NewProc("DefWindowProcW")
 	procDestroyIcon                          = moduser32.NewProc("DestroyIcon")
+	procDestroyMenu                          = moduser32.NewProc("DestroyMenu")
 	procDestroyWindow                        = moduser32.NewProc("DestroyWindow")
 	procDispatchMessageW                     = moduser32.NewProc("DispatchMessageW")
+	procGetCursorPos                         = moduser32.NewProc("GetCursorPos")
 	procGetMessageW                          = moduser32.NewProc("GetMessageW")
 	procLoadImageW                           = moduser32.NewProc("LoadImageW")
 	procPostMessageW                         = moduser32.NewProc("PostMessageW")
 	procPostQuitMessage                      = moduser32.NewProc("PostQuitMessage")
 	procRegisterClassExW                     = moduser32.NewProc("RegisterClassExW")
 	procRegisterWindowMessageW               = moduser32.NewProc("RegisterWindowMessageW")
+	procSetForegroundWindow                  = moduser32.NewProc("SetForegroundWindow")
+	procTrackPopupMenuEx                     = moduser32.NewProc("TrackPopupMenuEx")
 	procTranslateMessage                     = moduser32.NewProc("TranslateMessage")
 	procCryptCATAdminAcquireContext2         = modwintrust.NewProc("CryptCATAdminAcquireContext2")
 	procCryptCATAdminCalcHashFromFileHandle2 = modwintrust.NewProc("CryptCATAdminCalcHashFromFileHandle2")
@@ -166,7 +174,7 @@ func FreeConsole() {
 }
 
 func GetConsoleProcessList(pids *uint32, count uint32) (n uint32) {
-	r0, _, _ := syscall.Syscall(procGetConsoleProcessList.Addr(), 2, uintptr(unsafe.Pointer(pids)), uintptr(count), 0)
+	r0, _, _ := syscall.SyscallN(procGetConsoleProcessList.Addr(), uintptr(unsafe.Pointer(pids)), uintptr(count))
 	n = uint32(r0)
 	return
 }
@@ -321,6 +329,12 @@ func SHGetStockIconInfo(id int32, flags uint32, icon *ShStockIcon) (err error) {
 	return
 }
 
+func shellExecute(hwnd Hwnd, verb *uint16, file *uint16, params *uint16, dir *uint16, show int32) (ret uintptr) {
+	r0, _, _ := syscall.SyscallN(procShellExecuteW.Addr(), uintptr(hwnd), uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), uintptr(unsafe.Pointer(params)), uintptr(unsafe.Pointer(dir)), uintptr(show))
+	ret = uintptr(r0)
+	return
+}
+
 func ShellNotifyIcon(msg NotifyIconMessage, data *NotifyIconData) (err error) {
 	r1, _, e1 := syscall.SyscallN(procShell_NotifyIconW.Addr(), uintptr(msg), uintptr(unsafe.Pointer(data)))
 	if r1 == 0 {
@@ -332,6 +346,31 @@ func ShellNotifyIcon(msg NotifyIconMessage, data *NotifyIconData) (err error) {
 func pathIsDirectory(path *uint16) (isDirectory bool) {
 	r0, _, _ := syscall.SyscallN(procPathIsDirectoryW.Addr(), uintptr(unsafe.Pointer(path)))
 	isDirectory = r0 != 0
+	return
+}
+
+func AppendMenu(menu Hmenu, flags uint32, id uintptr, item *uint16) (err error) {
+	r1, _, e1 := syscall.SyscallN(procAppendMenuW.Addr(), uintptr(menu), uintptr(flags), uintptr(id), uintptr(unsafe.Pointer(item)))
+	if r1 == 0 {
+		err = errnoErr(e1)
+	}
+	return
+}
+
+func CheckMenuRadioItem(menu Hmenu, first uint32, last uint32, check uint32, flags uint32) (err error) {
+	r1, _, e1 := syscall.SyscallN(procCheckMenuRadioItem.Addr(), uintptr(menu), uintptr(first), uintptr(last), uintptr(check), uintptr(flags))
+	if r1 == 0 {
+		err = errnoErr(e1)
+	}
+	return
+}
+
+func CreatePopupMenu() (menu Hmenu, err error) {
+	r0, _, e1 := syscall.SyscallN(procCreatePopupMenu.Addr())
+	menu = Hmenu(r0)
+	if menu == 0 {
+		err = errnoErr(e1)
+	}
 	return
 }
 
@@ -355,19 +394,35 @@ func DestroyIcon(icon Hicon) {
 	return
 }
 
+func DestroyMenu(menu Hmenu) (err error) {
+	r1, _, e1 := syscall.SyscallN(procDestroyMenu.Addr(), uintptr(menu))
+	if r1 == 0 {
+		err = errnoErr(e1)
+	}
+	return
+}
+
 func DestroyWindow(hwnd Hwnd) {
 	syscall.SyscallN(procDestroyWindow.Addr(), uintptr(hwnd))
 	return
 }
 
 func DispatchMessage(msg *WndMsg) (result uintptr) {
-	r0, _, _ := syscall.Syscall(procDispatchMessageW.Addr(), 1, uintptr(unsafe.Pointer(msg)), 0, 0)
+	r0, _, _ := syscall.SyscallN(procDispatchMessageW.Addr(), uintptr(unsafe.Pointer(msg)))
 	result = uintptr(r0)
 	return
 }
 
+func GetCursorPos(pt *Point) (err error) {
+	r1, _, e1 := syscall.SyscallN(procGetCursorPos.Addr(), uintptr(unsafe.Pointer(pt)))
+	if r1 == 0 {
+		err = errnoErr(e1)
+	}
+	return
+}
+
 func GetMessage(msg *WndMsg, hwnd Hwnd, filterMin uint32, filterMax uint32) (ret int32) {
-	r0, _, _ := syscall.Syscall6(procGetMessageW.Addr(), 4, uintptr(unsafe.Pointer(msg)), uintptr(hwnd), uintptr(filterMin), uintptr(filterMax), 0, 0)
+	r0, _, _ := syscall.SyscallN(procGetMessageW.Addr(), uintptr(unsafe.Pointer(msg)), uintptr(hwnd), uintptr(filterMin), uintptr(filterMax))
 	ret = int32(r0)
 	return
 }
@@ -382,7 +437,7 @@ func LoadImage(inst windows.Handle, name *uint16, typ uint, cx int, cy int, flag
 }
 
 func PostMessage(hwnd Hwnd, msg uint32, wparam uintptr, lparam uintptr) (err error) {
-	r1, _, e1 := syscall.Syscall6(procPostMessageW.Addr(), 4, uintptr(hwnd), uintptr(msg), uintptr(wparam), uintptr(lparam), 0, 0)
+	r1, _, e1 := syscall.SyscallN(procPostMessageW.Addr(), uintptr(hwnd), uintptr(msg), uintptr(wparam), uintptr(lparam))
 	if r1 == 0 {
 		err = errnoErr(e1)
 	}
@@ -390,7 +445,7 @@ func PostMessage(hwnd Hwnd, msg uint32, wparam uintptr, lparam uintptr) (err err
 }
 
 func PostQuitMessage(exitCode int32) {
-	syscall.Syscall(procPostQuitMessage.Addr(), 1, uintptr(exitCode), 0, 0)
+	syscall.SyscallN(procPostQuitMessage.Addr(), uintptr(exitCode))
 	return
 }
 
@@ -403,7 +458,7 @@ func RegisterClass(class *WndClassEx) (err error) {
 }
 
 func RegisterWindowMessage(name *uint16) (msg uint32, err error) {
-	r0, _, e1 := syscall.Syscall(procRegisterWindowMessageW.Addr(), 1, uintptr(unsafe.Pointer(name)), 0, 0)
+	r0, _, e1 := syscall.SyscallN(procRegisterWindowMessageW.Addr(), uintptr(unsafe.Pointer(name)))
 	msg = uint32(r0)
 	if msg == 0 {
 		err = errnoErr(e1)
@@ -411,8 +466,20 @@ func RegisterWindowMessage(name *uint16) (msg uint32, err error) {
 	return
 }
 
+func SetForegroundWindow(hwnd Hwnd) (ok bool) {
+	r0, _, _ := syscall.SyscallN(procSetForegroundWindow.Addr(), uintptr(hwnd))
+	ok = r0 != 0
+	return
+}
+
+func TrackPopupMenuEx(menu Hmenu, flags uint32, x int32, y int32, hwnd Hwnd, params uintptr) (cmd int32) {
+	r0, _, _ := syscall.SyscallN(procTrackPopupMenuEx.Addr(), uintptr(menu), uintptr(flags), uintptr(x), uintptr(y), uintptr(hwnd), uintptr(params))
+	cmd = int32(r0)
+	return
+}
+
 func TranslateMessage(msg *WndMsg) (ok bool) {
-	r0, _, _ := syscall.Syscall(procTranslateMessage.Addr(), 1, uintptr(unsafe.Pointer(msg)), 0, 0)
+	r0, _, _ := syscall.SyscallN(procTranslateMessage.Addr(), uintptr(unsafe.Pointer(msg)))
 	ok = r0 != 0
 	return
 }
