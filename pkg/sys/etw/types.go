@@ -607,9 +607,10 @@ func (e *EventRecord) Version() uint8 {
 }
 
 // Clone makes a copy of this event record and returns the
-// copy itself and the event buffer. The buffer must outlive
-// the event record instance. Both are drawn from pools.
-// Release with ReleaseRecord once fully done with the copy.
+// copy itself and the event buffer. The copy references the
+// buffer only by address, so the caller must hold the buffer
+// for as long as the copy is in use. Both are drawn from pools.
+// Release them with ReleasePool once fully done with the copy.
 func (r *EventRecord) Clone() (*EventRecord, []byte) {
 	c := getEventRecord()
 	*c = *r

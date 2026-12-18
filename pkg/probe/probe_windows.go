@@ -137,6 +137,10 @@ type ioRequest struct {
 	status uint32           // system status code describing the outcome of the I/O request
 }
 
+// release returns the cloned record and its data buffer to the pools. A deferred
+// call copies the request, so the buffer stays reachable until the caller returns.
+func (r ioRequest) release() { r.rec.ReleasePool(r.buf) }
+
 // Init configures the trace sessions. If the rules compile result is given, the
 // kernel event flags and user providers are derived from the events referenced by
 // the ruleset, and the remaining events are dropped. Otherwise, the event source
@@ -470,7 +474,7 @@ func (p *Probe) completeIORequest(rec *etw.EventRecord, pub TracePublisher) erro
 	if req.rec.Header.EventDescriptor.Opcode == event.DeleteFileID {
 		return p.completeDeleteIORequest(req, rec, pub)
 	}
-	defer req.rec.ReleasePool()
+	defer req.release()
 
 	// Drive the state management of active files
 	object := req.rec.ReadUint64(8)
@@ -566,7 +570,7 @@ func (p *Probe) discardIORequest(irp uint64) {
 	if req.stack != nil {
 		req.stack.ReleasePool()
 	}
-	req.rec.ReleasePool()
+	req.release()
 	delete(p.enqueuedIORequests, irp)
 }
 
@@ -575,7 +579,7 @@ func (p *Probe) discardIORequest(irp uint64) {
 // from the file object or the file key of the original request.
 func (p *Probe) completeDeleteIORequest(req ioRequest, endop *etw.EventRecord, pub TracePublisher) error {
 	status := endop.ReadUint32(16)
-	defer req.rec.ReleasePool()
+	defer req.release()
 
 	return pub.Publish(req.rec, WithMutateFunc(func(evt *event.Event) {
 		evt.SetParam(params.NTStatus, params.U32(status))
@@ -620,7 +624,7 @@ func (p *Probe) cleanupFile(rec *etw.EventRecord, pub TracePublisher) error {
 			event.NewParam(params.NTStatus, params.Status, params.U32(req.status)),
 			event.NewParam(params.Callstack, params.Slice, params.Addresses(req.stack)),
 		)
-		defer req.rec.ReleasePool()
+		defer req.release()
 		delete(p.enqueuedDeleteOnClose, object)
 		return pub.Publish(rec, WithInitFunc(func(e *event.Event) { e.Init(req.rec, event.DeleteFile, pars) }))
 	}
