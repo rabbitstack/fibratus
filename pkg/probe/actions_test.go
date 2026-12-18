@@ -25,6 +25,8 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/policy"
+	"github.com/rabbitstack/fibratus/pkg/rulemodel"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	log "github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
@@ -45,7 +47,7 @@ func capture(t *testing.T, level log.Level) func() []*log.Entry {
 	return func() []*log.Entry {
 		var entries []*log.Entry
 		for _, e := range hook.AllEntries() {
-			if strings.HasPrefix(e.Message, "sending alert:") || strings.HasPrefix(e.Message, "msg-") {
+			if strings.HasPrefix(e.Message, "rule fired=") || strings.HasPrefix(e.Message, "msg-") {
 				entries = append(entries, e)
 			}
 		}
@@ -62,10 +64,10 @@ func TestHandleLogAction(t *testing.T) {
 		message string
 		skipped bool
 	}{
-		{"default message and level", log.DebugLevel, &policy.LogAction{}, log.InfoLevel, "sending alert: [r]. Text: ", false},
+		{"default message and level", log.DebugLevel, &policy.LogAction{}, log.InfoLevel, "rule fired=[r] event(s)=", false},
 		{"custom message", log.DebugLevel, &policy.LogAction{Message: "msg-custom"}, log.InfoLevel, "msg-custom", false},
 		{"level is case insensitive", log.DebugLevel, &policy.LogAction{Level: "WARN", Message: "msg-custom"}, log.WarnLevel, "msg-custom", false},
-		{"custom level keeps default message", log.DebugLevel, &policy.LogAction{Level: "error"}, log.ErrorLevel, "sending alert: [r]", false},
+		{"custom level keeps default message", log.DebugLevel, &policy.LogAction{Level: "error"}, log.ErrorLevel, "rule fired=[r]", false},
 		{"debug level", log.DebugLevel, &policy.LogAction{Level: "debug", Message: "msg-debug"}, log.DebugLevel, "msg-debug", false},
 		{"fatal falls back to info", log.DebugLevel, &policy.LogAction{Level: "fatal", Message: "msg-x"}, log.InfoLevel, "msg-x", false},
 		{"panic falls back to info", log.DebugLevel, &policy.LogAction{Level: "panic", Message: "msg-x"}, log.InfoLevel, "msg-x", false},
@@ -98,6 +100,19 @@ func TestHandleLogAction(t *testing.T) {
 			assert.Contains(t, got[0].Message, evt.String())
 		}
 	})
+}
+
+func TestHandleLogActionText(t *testing.T) {
+	rule, err := rules.NewRule(&policy.RuleDef{
+		ID: "t", Name: "t", Condition: "evt.name = 'CreateProcess'", Output: "process %ps.name started",
+	}, nil, rulemodel.New())
+	require.NoError(t, err)
+
+	entries := capture(t, log.InfoLevel)
+	handleLogAction(rule, &policy.LogAction{}, []*event.Event{psEvent(100, "a")})
+	got := entries()
+	require.Len(t, got, 1)
+	assert.Contains(t, got[0].Message, "rule fired=[t] text=process a started event(s)=")
 }
 
 func TestHandleActionsLog(t *testing.T) {
