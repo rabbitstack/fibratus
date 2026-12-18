@@ -1,7 +1,7 @@
 //go:build windows
 
 /*
- * Copyright 2019-2020 by Nedim Sabic Sabic
+ * Copyright 2026 by Nedim Sabic Sabic
  * Copyright 2026 by Mostafa Moradian
  * https://www.fibratus.io
  * All Rights Reserved.
@@ -27,11 +27,12 @@ import (
 	"github.com/rabbitstack/fibratus/cmd/fibratus/app/list"
 	"github.com/rabbitstack/fibratus/cmd/fibratus/app/replay"
 	"github.com/rabbitstack/fibratus/cmd/fibratus/app/rules"
+	"github.com/rabbitstack/fibratus/cmd/fibratus/app/run"
 	"github.com/rabbitstack/fibratus/cmd/fibratus/app/service"
 	"github.com/rabbitstack/fibratus/cmd/fibratus/app/stats"
 	"github.com/rabbitstack/fibratus/cmd/fibratus/app/systray"
 )
 
 func registerCommands() {
-	RootCmd.AddCommand(capture.Command, replay.Command, service.Command, stats.Command, config.Command, list.Command, rules.Command, systray.Command, runCmd, sensorCmd, docsCmd, versionCmd)
+	RootCmd.AddCommand(capture.Command, replay.Command, service.Command, stats.Command, config.Command, list.Command, rules.Command, systray.Command, run.Command, sensorCmd, docsCmd, versionCmd)
 }

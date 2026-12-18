@@ -1,7 +1,7 @@
 //go:build linux
 
 /*
- * Copyright 2019-2020 by Nedim Sabic Sabic
+ * Copyright 2026 by Nedim Sabic Sabic
  * Copyright 2026 by Mostafa Moradian
  * https://www.fibratus.io
  * All Rights Reserved.
@@ -25,9 +25,10 @@ import (
 	"github.com/rabbitstack/fibratus/cmd/fibratus/app/config"
 	"github.com/rabbitstack/fibratus/cmd/fibratus/app/list"
 	"github.com/rabbitstack/fibratus/cmd/fibratus/app/rules"
+	"github.com/rabbitstack/fibratus/cmd/fibratus/app/run"
 	"github.com/rabbitstack/fibratus/cmd/fibratus/app/stats"
 )
 
 func registerCommands() {
-	RootCmd.AddCommand(runCmd, sensorCmd, rules.Command, config.Command, list.Command, stats.Command, docsCmd, versionCmd)
+	RootCmd.AddCommand(run.Command, sensorCmd, rules.Command, config.Command, list.Command, stats.Command, docsCmd, versionCmd)
 }

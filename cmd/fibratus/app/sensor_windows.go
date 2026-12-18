@@ -35,10 +35,10 @@ var sensorCmd = &cobra.Command{
 	RunE:   runSensor,
 }
 
-var c = config.NewWithOpts(config.WithSensor())
+var cfg = config.NewWithOpts(config.WithSensor())
 
 func init() {
-	c.MustViperize(sensorCmd)
+	cfg.MustViperize(sensorCmd)
 }
 
 func runSensor(_ *cobra.Command, _ []string) error {
@@ -51,7 +51,7 @@ func runSensor(_ *cobra.Command, _ []string) error {
 	if !isService {
 		opts = append(opts, app.WithSignals())
 	}
-	sensor, err := app.NewSensor(c, opts...)
+	sensor, err := app.NewSensor(cfg, opts...)
 	if err != nil {
 		return err
 	}
