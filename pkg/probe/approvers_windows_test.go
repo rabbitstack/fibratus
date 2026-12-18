@@ -148,7 +148,7 @@ func TestIsExecutablePathApproved(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			psnap := new(ps.SnapshotterMock)
 			if tt.lookup {
-				psnap.On("Find", tt.pid).Return(tt.proc, tt.found).Once()
+				psnap.On("Contains", tt.pid).Return(tt.proc, tt.found).Once()
 			}
 			p := &Probe{rs: tt.rs, psnap: psnap}
 
@@ -156,8 +156,11 @@ func TestIsExecutablePathApproved(t *testing.T) {
 			assert.Equal(t, tt.approvals, p.stats.Approver.ProcessApprovals.Load(), "approvals")
 			assert.Equal(t, tt.rejections, p.stats.Approver.ProcessRejections.Load(), "rejections")
 			psnap.AssertExpectations(t)
+			// the approver runs on the record callback, so it must never
+			// fall back to the expensive OS query that Find performs
+			psnap.AssertNotCalled(t, "Find", mock.Anything)
 			if !tt.lookup {
-				psnap.AssertNotCalled(t, "Find", mock.Anything)
+				psnap.AssertNotCalled(t, "Contains", mock.Anything)
 			}
 		})
 	}
@@ -240,7 +243,7 @@ func TestProcessEventApprovers(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				psnap := new(ps.SnapshotterMock)
-				psnap.On("Find", mock.Anything).Return(&pstypes.PS{Exe: `C:\Users\cmd.exe`}, true)
+				psnap.On("Contains", mock.Anything).Return(&pstypes.PS{Exe: `C:\Users\cmd.exe`}, true)
 				p := newTestProbe(t, testConfig(), psnap)
 				p.rs = rulesWith(config.Approvers{Executables: map[string][]string{"IMATCHES": {`c:\windows\*`}}})
 				pub := &fakePublisher{t: t, skipParse: true}
