@@ -323,12 +323,6 @@ func (c *CLI) Run(args []string) error {
 			return err
 		}
 
-		// load alert senders so emitting alerts is possible from filaments
-		err = alertsender.LoadAll(c.config.Alertsenders)
-		if err != nil {
-			log.Warnf("couldn't load alertsenders: %v", err)
-		}
-
 		go func() {
 			if err := c.filament.Run(); err != nil {
 				log.Errorf("filament failed: %v", err)
@@ -347,7 +341,6 @@ func (c *CLI) Run(args []string) error {
 			c.config.Aggregator,
 			c.config.Output,
 			c.config.Transformers,
-			c.config.Alertsenders,
 		)
 		if err != nil {
 			return err
@@ -451,7 +444,6 @@ func (c *CLI) ReadCapture(ctx context.Context, args []string) error {
 			c.config.Aggregator,
 			c.config.Output,
 			c.config.Transformers,
-			c.config.Alertsenders,
 		)
 		if err != nil {
 			return err

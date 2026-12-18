@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/aggregator/transformers"
-	"github.com/rabbitstack/fibratus/pkg/alertsender"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/outputs"
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
@@ -35,10 +34,6 @@ import (
 	_ "github.com/rabbitstack/fibratus/pkg/outputs/elasticsearch"
 	_ "github.com/rabbitstack/fibratus/pkg/outputs/http"
 	_ "github.com/rabbitstack/fibratus/pkg/outputs/null"
-
-	// initialize alert senders
-	_ "github.com/rabbitstack/fibratus/pkg/alertsender/mail"
-	_ "github.com/rabbitstack/fibratus/pkg/alertsender/slack"
 
 	// initialize transformers
 	_ "github.com/rabbitstack/fibratus/pkg/aggregator/transformers/remove"
@@ -95,7 +90,6 @@ func NewBuffered(
 	aggConfig Config,
 	outputConfig outputs.Config,
 	transformerConfigs []transformers.Config,
-	alertsenderConfigs []alertsender.Config,
 ) (*BufferedAggregator, error) {
 	flushInterval := max(aggConfig.FlushPeriod, time.Millisecond*250)
 
@@ -114,11 +108,6 @@ func NewBuffered(
 		return nil, err
 	}
 	agg.transforms, err = transformers.LoadAll(transformerConfigs)
-	if err != nil {
-		return nil, err
-	}
-
-	err = alertsender.LoadAll(alertsenderConfigs)
 	if err != nil {
 		return nil, err
 	}
