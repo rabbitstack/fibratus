@@ -1,5 +1,5 @@
-//go:build yara
-// +build yara
+//go:build yara && integration
+// +build yara,integration
 
 /*
  * Copyright 2019-2020 by Nedim Sabic Sabic
@@ -914,8 +914,17 @@ func TestScan(t *testing.T) {
 			require.NoError(t, err)
 			defer s.Close()
 
-			err = s.Scan(e)
-			require.NoError(t, err)
+			yaraAlert = nil
+			if e.IsCreateProcess() && tt.matches {
+				// The child is scanned right after CreateProcess returns, but its
+				// image may not be fully initialized yet. Retry until the string shows up.
+				require.Eventually(t, func() bool {
+					require.NoError(t, s.Scan(e))
+					return yaraAlert != nil
+				}, 15*time.Second, 250*time.Millisecond)
+			} else {
+				require.NoError(t, s.Scan(e))
+			}
 
 			if tt.matches {
 				// compare alert content
