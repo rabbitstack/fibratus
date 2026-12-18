@@ -28,6 +28,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/health"
 	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/probe"
 	"github.com/rabbitstack/fibratus/pkg/rules"
@@ -258,4 +259,47 @@ func TestEngineReloadLoopSurvivesPanics(t *testing.T) {
 	// the loop is still alive after the panic, and the lock is released
 	p.update(nil)
 	waitFor(t, func() bool { return pr.GetRuleSet() != applied })
+}
+
+func TestReloadWatchdog(t *testing.T) {
+	var w reloadWatchdog
+	w.InitHeartbeat(health.RulePolicy)
+	late := int64(reloadStuckAfter + time.Second)
+
+	// the idle engine doesn't beat, so a stale age is not a problem
+	_, healthy := w.IsHealthy(late)
+	assert.True(t, healthy)
+	assert.False(t, w.IsTimeoutEnabled())
+
+	w.begin()
+	require.True(t, w.IsStarted())
+	_, healthy = w.IsHealthy(int64(time.Second))
+	assert.True(t, healthy)
+	reason, healthy := w.IsHealthy(late)
+	assert.False(t, healthy)
+	assert.Contains(t, string(reason), string(reasonReloadStuck))
+
+	w.end()
+	_, healthy = w.IsHealthy(late)
+	assert.True(t, healthy)
+}
+
+func TestEngineReloadIsWatched(t *testing.T) {
+	sv := health.NewSupervisor(health.Config{})
+	pr := newTestProbe(t)
+	p := &fakeProvider{}
+	e := newTestEngine(t, true, p, pr, nil, WithSupervisor(sv))
+	startEngine(t, e)
+
+	reports := sv.Reports()
+	require.Len(t, reports, 1)
+	assert.Equal(t, health.RulePolicy, reports[0].ID)
+	assert.False(t, e.watchdog.reloading.Load(), "the finished reload is not in flight")
+	assert.True(t, e.watchdog.IsStarted())
+
+	require.NoError(t, e.ReloadPolicies(false))
+	assert.False(t, e.watchdog.reloading.Load())
+
+	e.Stop()
+	assert.True(t, e.watchdog.IsTerminated())
 }
