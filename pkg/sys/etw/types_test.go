@@ -400,6 +400,29 @@ func TestCloneEmptyPayload(t *testing.T) {
 	assert.Equal(t, true, c.Buffer != ev.Buffer, "the clone must not alias the original payload")
 }
 
+func TestReleasePoolKeepsBufferCapacity(t *testing.T) {
+	small, backing := newRecord(make([]byte, 100))
+	defer runtime.KeepAlive(backing)
+	large, backing2 := newRecord(make([]byte, 300))
+	defer runtime.KeepAlive(backing2)
+
+	// sync.Pool may drop a released buffer, so retry before giving up
+	var reused bool
+	for range 16 {
+		c, buf := small.Clone()
+		first := unsafe.SliceData(buf)
+		c.ReleasePool(buf)
+
+		c, buf = large.Clone()
+		reused = unsafe.SliceData(buf) == first
+		c.ReleasePool(buf)
+		if reused {
+			break
+		}
+	}
+	assert.True(t, reused, "a larger payload must reuse the released buffer")
+}
+
 func TestExtendedDataBounds(t *testing.T) {
 	// the event claims extended data items, but has no storage for them
 	ev := &EventRecord{ExtendedDataCount: 2}

@@ -21,10 +21,7 @@
 
 package etw
 
-import (
-	"sync"
-	"unsafe"
-)
+import "sync"
 
 const bufSizeHint = 512
 
@@ -60,11 +57,12 @@ func getEventRecord() *EventRecord {
 	return eventRecordPool.Get().(*EventRecord)
 }
 
-// ReleasePool returns both the record and its backing buffer to their pools.
+// ReleasePool returns the record and the payload buffer returned by Clone to
+// their pools. The record holds the payload only as an address, which the GC
+// doesn't trace. Taking the buffer here keeps it reachable up to the release.
 // Call only once the record is fully done being read by all downstream consumers.
-func (r *EventRecord) ReleasePool() {
-	if r.Buffer != 0 && r.BufferLen > 0 {
-		buf := unsafe.Slice((*byte)(unsafe.Pointer(r.Buffer)), r.BufferLen)
+func (r *EventRecord) ReleasePool(buf []byte) {
+	if cap(buf) > 0 {
 		releaseBuf(buf)
 	}
 	*r = EventRecord{} // zero every field before returning to pool
