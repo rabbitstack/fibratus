@@ -22,7 +22,6 @@ import (
 	"expvar"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +35,6 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/sys"
-	"github.com/rabbitstack/fibratus/pkg/util/convert"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/windows"
@@ -452,15 +450,12 @@ func (s *Symbolizer) produceFrame(addr va.Address, e *event.Event) callstack.Fra
 				exports, peOK = s.exps.Exports(mod.Name)
 				m = &module{
 					hasExports: true,
-					exports:    &ModuleExports{exps: make(map[uint32]string)},
+					exports:    &ModuleExports{},
 				}
 				if exports != nil {
 					m.exports = exports
-					m.hasExports = len(m.exports.exps) > 0
-					exportRVAs := convert.MapKeysToSlice(m.exports.exps)
-					if m.hasExports {
-						m.minExportRVA, m.maxExportRVA = slices.Min(exportRVAs), slices.Max(exportRVAs)
-					}
+					m.hasExports = exports.Len() > 0
+					m.minExportRVA, m.maxExportRVA = exports.RVARange()
 				} else {
 					m.hasExports = false
 				}

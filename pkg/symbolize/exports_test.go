@@ -19,6 +19,7 @@
 package symbolize
 
 import (
+	"math"
 	"testing"
 
 	"github.com/rabbitstack/fibratus/pkg/util/va"
@@ -84,8 +85,54 @@ func TestSymbolFromRVA(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.expectedSymbol, func(t *testing.T) {
-			exps := &ModuleExports{exps: tt.exports}
+			exps := newModuleExports(tt.exports)
 			assert.Equal(t, tt.expectedSymbol, exps.SymbolFromRVA(tt.rva))
 		})
+	}
+}
+
+func TestSymbolFromRVABoundaries(t *testing.T) {
+	exps := newModuleExports(map[uint32]string{0: "AtZero", 0x1000: "First", 0x2000: "", 0x3000: "Last"})
+
+	var tests = []struct {
+		rva      va.Address
+		expected string
+	}{
+		{0x10, ""},
+		{0xfff, ""},
+		{0x1000, "First"},
+		{0x1fff, "First"},
+		{0x2000, "?"},
+		{0x3000, "Last"},
+		{0x10000, "Last"},
+		{va.Address(math.MaxUint32) + 1, "Last"},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.expected, exps.SymbolFromRVA(tt.rva), tt.rva.String())
+	}
+
+	lo, hi := exps.RVARange()
+	assert.Equal(t, uint32(0), lo)
+	assert.Equal(t, uint32(0x3000), hi)
+	assert.Equal(t, 4, exps.Len())
+
+	empty := &ModuleExports{}
+	assert.Empty(t, empty.SymbolFromRVA(0x1000))
+	assert.Zero(t, empty.Len())
+	lo, hi = empty.RVARange()
+	assert.Zero(t, lo)
+	assert.Zero(t, hi)
+}
+
+func BenchmarkSymbolFromRVA(b *testing.B) {
+	exps := make(map[uint32]string, 2000)
+	for i := range 2000 {
+		exps[uint32(0x1000+i*0x40)] = "Export"
+	}
+	m := newModuleExports(exps)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		m.SymbolFromRVA(va.Address(0x1000 + 1234*0x40 + 0x10))
 	}
 }
