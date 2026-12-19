@@ -186,6 +186,19 @@ func TestStepLinkID(t *testing.T) {
 	assert.Equal(t, linkKeyOf("archrabbit"), seq.Step(0).LinkID(treeEvent(), ctx))
 }
 
+func TestStepLinkIDDoesNotAllocate(t *testing.T) {
+	ctx := AcquireCtx()
+	defer ctx.Release()
+	for _, link := range []string{"evt.seq", "evt.tid", "evt.host"} {
+		t.Run(link, func(t *testing.T) {
+			step := compileSequence(t, newTreeModel(), `sequence by `+link+` |evt.pid = 1| |evt.pid = 2|`).Step(1)
+			evt := treeEvent()
+			evt.Seq = 1 << 40
+			assert.Zero(t, testing.AllocsPerRun(100, func() { step.LinkID(evt, ctx) }))
+		})
+	}
+}
+
 func TestStepEvalBound(t *testing.T) {
 	seq := compileSequence(t, newTreeModel(), `sequence
 	|evt.pid = 1| as e1

@@ -154,6 +154,15 @@ func (s *Step) LinkID(evt *event.Event, ctx *Context) LinkKey {
 	}
 	ctx.Evt, ctx.Resolvers = evt, s.pred.resolvers
 	if len(s.links) == 1 {
+		// the common links are read without boxing the value
+		switch ev := s.links[0].(type) {
+		case *Uint64Evaluator:
+			return LinkKey{n: ev.Value(ctx), kind: linkUnsigned}
+		case *Uint32Evaluator:
+			return LinkKey{n: uint64(ev.Value(ctx)), kind: linkUnsigned}
+		case *StringEvaluator:
+			return LinkKey{s: ev.Value(ctx), kind: linkString}
+		}
 		return linkKeyOf(s.links[0].Eval(ctx))
 	}
 	values := make([]any, len(s.links))
