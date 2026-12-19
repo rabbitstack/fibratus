@@ -189,15 +189,6 @@ func (f *Frame) CallsiteAssembly(proc windows.Handle, leading bool) string {
 // representing function executions.
 type Callstack []Frame
 
-// Init allocates the initial callstack capacity.
-func (s *Callstack) Init(n int) {
-	if cap(*s) < n {
-		*s = make(Callstack, 0, n)
-		return
-	}
-	*s = (*s)[:0]
-}
-
 // PushFrame pushes a new from to the call stack.
 func (s *Callstack) PushFrame(f Frame) {
 	if f.Module == "" {
@@ -255,11 +246,10 @@ func (s *Callstack) FinalUserspaceFrame() *Frame {
 	}
 
 	for n := s.Depth() - 1; n > 0; n-- {
-		f := (*s)[n]
-		if f.Addr.InSystemRange() {
+		if (*s)[n].Addr.InSystemRange() {
 			continue
 		}
-		return &f
+		return &(*s)[n]
 	}
 
 	return nil
@@ -393,9 +383,24 @@ func (s Callstack) Modules() []string {
 // Symbols returns all symbols comprising the call stack.
 // Each symbol name is prefixed with the source module.
 func (s Callstack) Symbols() []string {
+	// the symbols are slices of one string instead of a string per frame
 	syms := make([]string, len(s))
+	var n int
 	for i, f := range s {
-		syms[i] = filepath.Base(f.Module) + "!" + f.Symbol
+		syms[i] = filepath.Base(f.Module)
+		n += len(syms[i]) + 1 + len(f.Symbol)
+	}
+	var b strings.Builder
+	b.Grow(n)
+	for i, f := range s {
+		b.WriteString(syms[i])
+		b.WriteByte('!')
+		b.WriteString(f.Symbol)
+	}
+	buf := b.String()
+	for i, f := range s {
+		n = len(syms[i]) + 1 + len(f.Symbol)
+		syms[i], buf = buf[:n], buf[n:]
 	}
 	return syms
 }

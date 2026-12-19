@@ -31,7 +31,7 @@ func TestCallstack(t *testing.T) {
 	var callstack Callstack
 	callstack.Init(9)
 
-	assert.Equal(t, 9, cap(callstack))
+	assert.Equal(t, 16, cap(callstack))
 
 	callstack.PushFrame(Frame{Addr: 0x2638e59e0a5, Offset: 0, Symbol: "?", Module: "unbacked"})
 	callstack.PushFrame(Frame{Addr: 0x7ffb313853b2, Offset: 0x10a, Symbol: "Java_java_lang_ProcessImpl_create", Module: "C:\\Program Files\\JetBrains\\GoLand 2021.2.3\\jbr\\bin\\java.dll"})
@@ -181,4 +181,53 @@ func callstackFromFrames(frames ...Frame) Callstack {
 		c.PushFrame(frame)
 	}
 	return c
+}
+
+func TestFinalUserspaceFrameDoesNotCopy(t *testing.T) {
+	s := callstackFromFrames(
+		Frame{Addr: 0x7ffff0f3bf6c, Module: "C:\\Windows\\System32\\ntdll.dll", Symbol: "RtlUserThreadStart"},
+		Frame{Addr: 0x7ffff0fe1204, Module: "C:\\Windows\\System32\\ntdll.dll", Symbol: "ZwCreateUserProcess"},
+		Frame{Addr: 0xfffff8028deeed1d, Module: "C:\\WINDOWS\\system32\\ntoskrnl.exe", Symbol: "NtCreateUserProcess"})
+
+	f := s.FinalUserspaceFrame()
+	require.NotNil(t, f)
+	assert.Same(t, &s[1], f)
+	assert.Zero(t, testing.AllocsPerRun(100, func() { s.FinalUserspaceFrame() }))
+}
+
+func TestCallstackSymbols(t *testing.T) {
+	s := callstackFromFrames(
+		Frame{Addr: 0x7ffff0f3bf6c, Module: "C:\\Windows\\System32\\ntdll.dll", Symbol: "RtlUserThreadStart"},
+		Frame{Addr: 0x2638e59e0a5, Module: unbacked, Symbol: "?"},
+		Frame{Addr: 0x7ffff0fe1204, Module: "", Symbol: ""})
+
+	assert.Equal(t, []string{"ntdll.dll!RtlUserThreadStart", "unbacked!?", "unbacked!"}, s.Symbols())
+	assert.Empty(t, Callstack{}.Symbols())
+}
+
+func BenchmarkCallstackSymbols(b *testing.B) {
+	s := callstackFromFrames(
+		Frame{Addr: 0x7ffff0f3bf6c, Module: "C:\\Windows\\System32\\ntdll.dll", Symbol: "RtlUserThreadStart"},
+		Frame{Addr: 0x7ffff03ee8d7, Module: "C:\\Windows\\System32\\kernel32.dll", Symbol: "BaseThreadInitThunk"},
+		Frame{Addr: 0x7ffff0c78788, Module: "C:\\Windows\\System32\\rpcrt4.dll", Symbol: "NdrServerCallNdr64"},
+		Frame{Addr: 0x7fffee58d16a, Module: "C:\\Windows\\System32\\KernelBase.dll", Symbol: "CreateProcessInternalW"},
+		Frame{Addr: 0x7ffff0fe1204, Module: "C:\\Windows\\System32\\ntdll.dll", Symbol: "ZwCreateUserProcess"},
+		Frame{Addr: 0xfffff8028deeed1d, Module: "C:\\WINDOWS\\system32\\ntoskrnl.exe", Symbol: "NtCreateUserProcess"})
+
+	b.ReportAllocs()
+	for b.Loop() {
+		s.Symbols()
+	}
+}
+
+func BenchmarkFinalUserspaceFrame(b *testing.B) {
+	s := callstackFromFrames(
+		Frame{Addr: 0x7ffff0f3bf6c, Module: "C:\\Windows\\System32\\ntdll.dll", Symbol: "RtlUserThreadStart"},
+		Frame{Addr: 0x7ffff0fe1204, Module: "C:\\Windows\\System32\\ntdll.dll", Symbol: "ZwCreateUserProcess"},
+		Frame{Addr: 0xfffff8028deeed1d, Module: "C:\\WINDOWS\\system32\\ntoskrnl.exe", Symbol: "NtCreateUserProcess"})
+
+	b.ReportAllocs()
+	for b.Loop() {
+		s.FinalUserspaceFrame()
+	}
 }
