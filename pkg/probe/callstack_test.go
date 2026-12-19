@@ -28,6 +28,7 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"github.com/stretchr/testify/assert"
@@ -392,4 +393,85 @@ func TestCallstackLinkerHandlerErrorStillRemovesEntry(t *testing.T) {
 
 	assert.Len(t, h.events, 1)
 	assert.Empty(t, l.buckets)
+}
+
+func TestCallstackLinkerReusesParkedEvents(t *testing.T) {
+	l, h := newTestLinker(t)
+	first := newFileEvent(baseTime)
+
+	require.Nil(t, l.Put(first))
+	parked := l.buckets[first.RawTimestamp()]
+	l.Link(first.RawTimestamp(), 1000, 1001, testStack())
+
+	require.Len(t, h.events, 1)
+	require.Len(t, l.free, 1)
+	assert.Same(t, parked, l.free[0])
+	assert.Empty(t, parked.Params, "the dispatched event is reset")
+
+	second := newFileEvent(baseTime.Add(time.Millisecond))
+	require.Nil(t, l.Put(second))
+	assert.Same(t, parked, l.buckets[second.RawTimestamp()])
+	assert.Empty(t, l.free)
+
+	l.Link(second.RawTimestamp(), 1000, 1001, testStack())
+	require.Len(t, h.events, 2)
+	assert.Equal(t, `C:\Temp\file.txt`, h.events[1].GetParamAsString(params.FilePath))
+	assert.Equal(t, second.Timestamp, h.events[1].Timestamp)
+}
+
+func TestCallstackLinkerParksSurrogateOnce(t *testing.T) {
+	l, _ := newTestLinker(t)
+	proc := newProcessEvent(baseTime, 200, 10, 20)
+
+	require.Nil(t, l.Put(proc))
+	assert.Same(t, l.procs[200], l.buckets[proc.RawTimestamp()])
+}
+
+func TestCallstackLinkerRecyclesEvicted(t *testing.T) {
+	l, h := newTestLinker(t)
+	e := newFileEvent(baseTime)
+	e.PS = &pstypes.PS{Name: "cmd.exe"}
+
+	require.Nil(t, l.Put(e))
+	l.doPeriodic(e.Timestamp.Add(maxStackWait * 2).UnixNano())
+
+	require.Len(t, h.events, 1)
+	assert.Equal(t, event.CreateFile, h.events[0].Type)
+	assert.Len(t, l.free, 1)
+	assert.Equal(t, uint64(1), l.probe.stats.Callstack.Flushes.Load())
+	assert.Contains(t, l.probe.stats.Callstack.Procs(), "cmd.exe")
+}
+
+func TestCallstackLinkerFreeListIsBounded(t *testing.T) {
+	l, _ := newTestLinker(t)
+	for i := range maxFreeEvents + 10 {
+		e := newFileEvent(baseTime.Add(time.Duration(i) * time.Microsecond))
+		require.Nil(t, l.Put(e))
+	}
+	for ts := range l.buckets {
+		l.Link(ts, 1000, 1001, testStack())
+	}
+	assert.Len(t, l.free, maxFreeEvents)
+}
+
+// discardHandler drops the events, so the benchmarks measure only the linker.
+type discardHandler struct{}
+
+func (discardHandler) HandleEvent(*event.Event) error { return nil }
+
+func (discardHandler) ID() probehandlers.ID { return probehandlers.RuleEngine }
+
+func BenchmarkCallstackLinkerParkAndLink(b *testing.B) {
+	p := &Probe{}
+	p.AddEventHandler(discardHandler{})
+	l := NewCallstackLinker(p)
+	e := newFileEvent(baseTime)
+	ts := e.RawTimestamp()
+	stack := testStack()
+
+	b.ReportAllocs()
+	for b.Loop() {
+		l.Put(e)
+		l.Link(ts, 1000, 1001, stack)
+	}
 }
