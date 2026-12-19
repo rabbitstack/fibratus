@@ -22,10 +22,12 @@
 package etw
 
 import (
-	"github.com/rabbitstack/fibratus/pkg/errors"
-	"golang.org/x/sys/windows"
+	"fmt"
 	"os"
 	"unsafe"
+
+	"github.com/rabbitstack/fibratus/pkg/errors"
+	"golang.org/x/sys/windows"
 )
 
 //go:generate go run golang.org/x/sys/windows/mkwinsyscall -output zsyscall_windows.go etw.go
@@ -85,12 +87,52 @@ type TraceHandle uintptr
 // IsValid determines if the trace handle is valid
 func (trace TraceHandle) IsValid() bool { return trace != 0 && trace != 0xffffffffffffffff }
 
+// maxSessionNameSize is the longest session or log file name, in UTF-16
+// code units, including the terminating null character.
+const maxSessionNameSize = 1024
+
+// traceProperties is the properties block the trace control functions read
+// and write. ETW copies the session and log file names past the fixed part
+// at the offsets the header names, and trusts Wnode.BufferSize as the size
+// of the block, so the room for the names must be part of the allocation.
+type traceProperties struct {
+	EventTraceProperties
+	loggerName  [maxSessionNameSize]uint16
+	logFileName [maxSessionNameSize]uint16
+}
+
+func newTraceProperties(props EventTraceProperties) *traceProperties {
+	p := &traceProperties{EventTraceProperties: props}
+	p.Wnode.BufferSize = uint32(unsafe.Sizeof(*p))
+	p.LoggerNameOffset = uint32(unsafe.Offsetof(p.loggerName))
+	p.LogFileNameOffset = uint32(unsafe.Offsetof(p.logFileName))
+	return p
+}
+
+// validateSessionName rejects names that don't fit the properties block.
+func validateSessionName(name string) error {
+	n, err := windows.UTF16FromString(name)
+	if err != nil {
+		return fmt.Errorf("invalid trace session name %q: %v", name, err)
+	}
+	if len(n) > maxSessionNameSize {
+		return fmt.Errorf("trace session name exceeds %d characters", maxSessionNameSize-1)
+	}
+	return nil
+}
+
 // StartTrace registers and starts an event tracing session for the specified provider. The trace assumes there will
 // be a real-time event consumer responsible for collecting and processing events. If the function succeeds, it returns
-// the handle to the tracing session.
+// the handle to the tracing session. The properties block sizes and name offsets are set by this function.
 func StartTrace(name string, props EventTraceProperties) (TraceHandle, error) {
+	if err := validateSessionName(name); err != nil {
+		return TraceHandle(0), err
+	}
+	p := newTraceProperties(props)
+	// a real-time session logs to no file, which ETW expects as a zero offset
+	p.LogFileNameOffset = 0
 	var handle TraceHandle
-	err := startTrace(&handle, name, &props)
+	err := startTrace(&handle, name, &p.EventTraceProperties)
 	if err == nil {
 		return handle, nil
 	}
@@ -115,42 +157,31 @@ func StartTrace(name string, props EventTraceProperties) (TraceHandle, error) {
 // ControlTrace performs various operation on the specified event tracing session, such as updating, flushing or stopping
 // the session.
 func ControlTrace(handle TraceHandle, name string, guid windows.GUID, operation TraceOperation) error {
-	props := &EventTraceProperties{
-		Wnode: WnodeHeader{
-			BufferSize: uint32(unsafe.Sizeof(EventTraceProperties{})) + uint32(2*len(name)),
-			GUID:       guid,
-		},
-	}
-	err := controlTrace(handle, name, props, operation)
-	if err != nil && err != windows.ERROR_MORE_DATA {
-		return os.NewSyscallError("ControlTrace", err)
-	}
-	return nil
+	_, err := controlTraceProps(handle, name, guid, operation)
+	return err
 }
 
-// maxSessionNameSize is the longest session or log file name, in characters.
-const maxSessionNameSize = 1024
-
-// queryProps is the properties block of a query. ETW writes the session and
-// log file names after the fixed part, so their room must be reserved.
-type queryProps struct {
-	EventTraceProperties
-	loggerName  [maxSessionNameSize]uint16
-	logFileName [maxSessionNameSize]uint16
+func controlTraceProps(handle TraceHandle, name string, guid windows.GUID, operation TraceOperation) (*traceProperties, error) {
+	if err := validateSessionName(name); err != nil {
+		return nil, err
+	}
+	p := newTraceProperties(EventTraceProperties{Wnode: WnodeHeader{GUID: guid}})
+	err := controlTrace(handle, name, &p.EventTraceProperties, operation)
+	if err != nil && err != windows.ERROR_MORE_DATA {
+		return nil, os.NewSyscallError("ControlTrace", err)
+	}
+	return p, nil
 }
 
 // QueryTrace returns the current properties and statistics of the session,
 // such as the lost events and the free buffers. The counters are cumulative
 // since the session started.
 func QueryTrace(name string) (EventTraceProperties, error) {
-	var props queryProps
-	props.Wnode.BufferSize = uint32(unsafe.Sizeof(props))
-	props.LoggerNameOffset = uint32(unsafe.Offsetof(props.loggerName))
-	props.LogFileNameOffset = uint32(unsafe.Offsetof(props.logFileName))
-	if err := controlTrace(TraceHandle(0), name, &props.EventTraceProperties, Query); err != nil {
-		return EventTraceProperties{}, os.NewSyscallError("ControlTrace", err)
+	p, err := controlTraceProps(TraceHandle(0), name, windows.GUID{}, Query)
+	if err != nil {
+		return EventTraceProperties{}, err
 	}
-	return props.EventTraceProperties, nil
+	return p.EventTraceProperties, nil
 }
 
 // StopTrace stops the provided trace.
