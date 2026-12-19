@@ -74,8 +74,10 @@ func TestConvertDosDevice(t *testing.T) {
 	}
 	assert.Contains(t, files, filename)
 
-	m.cache["\\Device\\HarddiskVolume1"] = "C:"
-	m.cache["\\Device\\HarddiskVolume5"] = "\\Device\\HarddiskVolume5"
+	// a fresh mapper, so the conversions above aren't served from its cache
+	m = newDevMapper()
+	m.addDevice("\\Device\\HarddiskVolume1", "C:")
+	m.addDevice("\\Device\\HarddiskVolume5", "\\Device\\HarddiskVolume5")
 	m.sysroot = "C:\\Windows"
 
 	var tests = []struct {
@@ -94,5 +96,67 @@ func TestConvertDosDevice(t *testing.T) {
 		t.Run(tt.inputFilename, func(t *testing.T) {
 			assert.Equal(t, tt.expectedFilename, m.Convert(tt.inputFilename))
 		})
+	}
+}
+
+func TestConvertMatchesWholeDevice(t *testing.T) {
+	m := newDevMapper()
+	m.devs = nil
+	m.addDevice(`\Device\HarddiskVolume1`, "C:")
+	m.addDevice(`\Device\HarddiskVolume12`, "D:")
+	m.addDevice(`\Device\HarddiskVolume3`, "E:")
+	m.addDevice(`\Device\HarddiskVolume3`, "F:")
+	m.addDevice(`\Device\LanmanRedirector\;Z:000000000003e7f9\server\share`, "Z:")
+
+	var tests = []struct {
+		path string
+		want string
+	}{
+		{`\Device\HarddiskVolume1\Windows\notepad.exe`, `C:\Windows\notepad.exe`},
+		{`\Device\HarddiskVolume12\Windows\notepad.exe`, `D:\Windows\notepad.exe`},
+		{`\Device\HarddiskVolume3\Windows\notepad.exe`, `F:\Windows\notepad.exe`},
+		{`\Device\HarddiskVolume1`, "C:"},
+		{`\Device\HarddiskVolume2\Windows\notepad.exe`, `\Device\HarddiskVolume2\Windows\notepad.exe`},
+		{`\Device\LanmanRedirector\;Z:000000000003e7f9\server\share\a.txt`, `\Device\LanmanRedirector\;Z:000000000003e7f9\server\share\a.txt`},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, m.Convert(tt.path), tt.path)
+	}
+	assert.Len(t, m.devs, 3)
+}
+
+func TestConvertCachesConversions(t *testing.T) {
+	m := newDevMapper()
+	m.addDevice("\\Device\\HarddiskVolume1", "C:")
+	m.sysroot = "C:\\Windows"
+
+	for _, path := range []string{"\\Device\\HarddiskVolume1\\Windows\\System32\\ntdll.dll", "\\SystemRoot\\System32\\ntdll.dll"} {
+		assert.Equal(t, "C:\\Windows\\System32\\ntdll.dll", m.Convert(path))
+		assert.Zero(t, testing.AllocsPerRun(100, func() { m.Convert(path) }))
+	}
+}
+
+func TestConvertCacheCollision(t *testing.T) {
+	m := newDevMapper()
+	m.addDevice("\\Device\\HarddiskVolume1", "C:")
+	// more distinct paths than slots evict each other, but never mix up
+	for i := range convCacheSize * 2 {
+		path := fmt.Sprintf("\\Device\\HarddiskVolume1\\dir\\%d.dll", i)
+		assert.Equal(t, fmt.Sprintf("C:\\dir\\%d.dll", i), m.Convert(path))
+	}
+	for i := range convCacheSize * 2 {
+		path := fmt.Sprintf("\\Device\\HarddiskVolume1\\dir\\%d.dll", i)
+		assert.Equal(t, fmt.Sprintf("C:\\dir\\%d.dll", i), m.Convert(path))
+	}
+}
+
+func BenchmarkConvert(b *testing.B) {
+	m := newDevMapper()
+	m.addDevice("\\Device\\HarddiskVolume1", "C:")
+	path := "\\Device\\HarddiskVolume1\\Windows\\System32\\kernelbase.dll"
+
+	b.ReportAllocs()
+	for b.Loop() {
+		m.Convert(path)
 	}
 }
