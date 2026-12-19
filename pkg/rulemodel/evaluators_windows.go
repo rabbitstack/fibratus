@@ -80,6 +80,18 @@ var finalFramesResolver = eval.NewResolver("callstack.final_frames", func(e *eve
 
 func callstackOf(ctx *eval.Context) finalFrames { return finalFramesResolver.Of(ctx, ctx.Evt) }
 
+// callstackModulesResolver and callstackSymbolsResolver build the modules and
+// the symbols of the callstack once per event. Many rules of the same bucket
+// read them, and each build walks every frame.
+var (
+	callstackModulesResolver = eval.NewResolver("callstack.modules", func(e *event.Event) []string {
+		return e.Callstack.Modules()
+	})
+	callstackSymbolsResolver = eval.NewResolver("callstack.symbols", func(e *event.Event) []string {
+		return e.Callstack.Symbols()
+	})
+)
+
 // finalUserSignature resolves the signature of the module that backs the final
 // user frame. It returns nil if there is no frame, no module or no signature,
 // and when the process state is missing.
@@ -734,16 +746,17 @@ func init() {
 				return nil, fmt.Errorf("the argument must be a number: %w", err)
 			}
 		}
-		return &eval.AnyEvaluator{
-			Get: func(ctx *eval.Context) any {
-				e := ctx.Evt
-				if n < 0 {
-					return e.Callstack.Modules()
-				}
-				if n > e.Callstack.Depth() {
-					return ""
-				}
-				return e.Callstack.FrameAt(n).Module
+		if n < 0 {
+			return &eval.StringSliceEvaluator{
+				Get: func(ctx *eval.Context) []string {
+					return callstackModulesResolver.Of(ctx, ctx.Evt)
+				},
+				Field: fields.ThreadCallstackModules,
+			}, nil
+		}
+		return &eval.StringEvaluator{
+			Get: func(ctx *eval.Context) string {
+				return ctx.Evt.Callstack.FrameAt(n).Module
 			},
 			Field: fields.ThreadCallstackModules,
 		}, nil
@@ -759,16 +772,17 @@ func init() {
 				return nil, fmt.Errorf("the argument must be a number: %w", err)
 			}
 		}
-		return &eval.AnyEvaluator{
-			Get: func(ctx *eval.Context) any {
-				e := ctx.Evt
-				if n < 0 {
-					return e.Callstack.Symbols()
-				}
-				if n > e.Callstack.Depth() {
-					return ""
-				}
-				return e.Callstack.FrameAt(n).Symbol
+		if n < 0 {
+			return &eval.StringSliceEvaluator{
+				Get: func(ctx *eval.Context) []string {
+					return callstackSymbolsResolver.Of(ctx, ctx.Evt)
+				},
+				Field: fields.ThreadCallstackSymbols,
+			}, nil
+		}
+		return &eval.StringEvaluator{
+			Get: func(ctx *eval.Context) string {
+				return ctx.Evt.Callstack.FrameAt(n).Symbol
 			},
 			Field: fields.ThreadCallstackSymbols,
 		}, nil

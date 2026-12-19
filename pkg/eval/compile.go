@@ -154,6 +154,7 @@ func (t *Tree) compileNode(expr ast.Expr) (Evaluator, error) {
 func (*Tree) compileComparison(op lexer.Token, lhs, rhs Evaluator) *Comparison {
 	c := &Comparison{Op: op, LHS: lhs, RHS: rhs, matcher: newStringMatcher(op)}
 	c.lstr, _ = lhs.(*StringEvaluator)
+	c.lstrs, _ = lhs.(*StringSliceEvaluator)
 	return c
 }
 
@@ -353,14 +354,19 @@ type Comparison struct {
 	Op       lexer.Token
 	LHS, RHS OperandEvaluator
 	matcher  StringMatcher
-	// lstr is LHS when it reads a string field. The string is compared
-	// without boxing it, which would allocate on every evaluation.
-	lstr *StringEvaluator
+	// lstr and lstrs are LHS when it reads a string or a string slice field.
+	// The value is compared without boxing it, which would allocate on every
+	// evaluation.
+	lstr  *StringEvaluator
+	lstrs *StringSliceEvaluator
 }
 
 func (c *Comparison) Eval(ctx *Context) any {
-	if c.lstr != nil {
+	switch {
+	case c.lstr != nil:
 		return c.str(c.Op, c.lstr.Value(ctx), c.RHS.Eval(ctx))
+	case c.lstrs != nil:
+		return c.strings(c.Op, c.lstrs.Value(ctx), c.RHS.Eval(ctx))
 	}
 	lhs, rhs := c.LHS.Eval(ctx), c.RHS.Eval(ctx)
 	switch {

@@ -449,6 +449,33 @@ func TestStringFieldComparisonDoesNotAllocate(t *testing.T) {
 	}
 }
 
+func TestStringSliceFieldComparisonDoesNotAllocate(t *testing.T) {
+	tests := []struct {
+		expr    string
+		matches bool
+	}{
+		{`ps.args in ('-k', '-s')`, true},
+		{`ps.args in ('-s')`, false},
+		{`ps.args iin ('DCOMLAUNCH')`, true},
+		{`ps.args imatches ('dcom*')`, true},
+		{`ps.args matches ('Dcom*')`, true},
+		{`ps.args contains ('Launch')`, true},
+	}
+	evt := treeEvent()
+	for _, tt := range tests {
+		t.Run(tt.expr, func(t *testing.T) {
+			p, err := NewProgram("strs", tt.expr, WithModel(newTreeModel()))
+			require.NoError(t, err)
+			pred := p.GetPredicate()
+			ctx := AcquireCtx()
+			defer ctx.Release()
+
+			assert.Equal(t, tt.matches, pred.Eval(evt, ctx))
+			assert.Zero(t, testing.AllocsPerRun(100, func() { pred.Eval(evt, ctx) }))
+		})
+	}
+}
+
 func TestStringFieldComparisonNotAccessible(t *testing.T) {
 	m := newTreeModel()
 	m.evaluators[fields.EvtHost].(*StringEvaluator).SetAccessible(func(*event.Event) bool { return false })
