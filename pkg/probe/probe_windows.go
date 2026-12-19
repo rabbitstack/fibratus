@@ -386,7 +386,7 @@ func (p *Probe) ProcessEvent(rec *etw.EventRecord, pub TracePublisher) error {
 		p.stats.FileRundowns.Add(1)
 		object := rec.ReadUint64(0)
 		path := fs.GetDevMapper().Convert(rec.ConsumeUTF16String(8))
-		p.filePathResolver[object] = FileInfo{Path: path, Type: fs.GetFileType(path, 0)}
+		p.filePathResolver[object] = FileInfo{Path: path, Type: fs.GetFileType(path, 0, 0)}
 		return nil
 	case event.StackWalk:
 		// I/O requests are held aside until FileOpEnd, so their callstacks are parked
@@ -520,7 +520,7 @@ func (p *Probe) completeIORequest(rec *etw.EventRecord, pub TracePublisher) erro
 
 	f := FileInfo{
 		Path:            path,
-		Type:            fs.GetFileType(path, opts&0xFFFFFF),
+		Type:            fs.GetFileType(path, opts&0xFFFFFF, status),
 		IsReparse:       isReparse,
 		IsRemount:       isRemount,
 		IsReparseGlobal: isReparseGlobal,
