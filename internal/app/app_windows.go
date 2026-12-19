@@ -172,6 +172,11 @@ func (s *Sensor) Run() error {
 
 	s.server.Start()
 
+	// the static drive mappings still resolve the paths if the registration fails
+	if err := fs.GetDevMapper().Watch(); err != nil {
+		log.Warn(err)
+	}
+
 	if err := s.probe.Start(); err != nil {
 		return err
 	}
@@ -237,6 +242,9 @@ func (s *Sensor) Shutdown() error {
 		s.symbolizer.Close()
 	}
 	errs := s.close()
+	if err := fs.GetDevMapper().Unwatch(); err != nil {
+		errs = append(errs, err)
+	}
 	if s.hsnap != nil {
 		if err := s.hsnap.Close(); err != nil {
 			errs = append(errs, err)
