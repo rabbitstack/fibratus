@@ -208,10 +208,13 @@ cap:
 
 # Tweaks for controlling the behaviour of the event source.
 eventsource:
-  # Determines the maximum number of buffers allocated for the event tracing session's buffer pool
+  # Determines the maximum number of buffers allocated for the event tracing session's buffer pool.
+  # The pool of each session is capped at 128 MB
   #max-buffers:
 
-  # Determines the minimum number of buffers allocated for the event tracing session's buffer pool
+  # Determines the minimum number of buffers allocated for the event tracing session's buffer pool.
+  # It is never lower than two buffers per processor. Buffers shrink on large hosts to keep the
+  # minimum pool within 64 MB
   #min-buffers:
 
   # Specifies how often the trace buffers are forcibly flushed
