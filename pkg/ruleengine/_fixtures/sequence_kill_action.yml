@@ -1,0 +1,13 @@
+name: Kill sequence victim process
+id: 272902be-76e9-4ee7-a48a-6275fa571cf4
+version: 1.0.0
+condition: >
+  sequence
+  maxspan 1h
+  |evt.name = 'CreateProcess' and ps.name = 'seqvictim.exe'| by ps.pid
+  |evt.name = 'CreateFile' and file.extension = '.exe'| by ps.pid
+output: "%1.ps.name dropped %2.file.path"
+severity: high
+action:
+  - name: kill
+min-engine-version: 2.0.0

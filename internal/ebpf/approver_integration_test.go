@@ -28,8 +28,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/filter"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,7 +55,7 @@ func TestApproverDecisionsMatchLoadedPrograms(t *testing.T) {
 
 	// Written as a matches pattern rather than startswith so the rewrite into
 	// the LPM trie is covered too.
-	plan := filter.PlanFromFilter(mustCompile(t,
+	plan := rules.PlanFromProgram(mustCompile(t,
 		"evt.name = 'openat' and file.path matches '"+dir+"/*'"))
 	got := watchOpens(t, plan, allowed)
 
@@ -80,7 +82,7 @@ const deniedPath = "/etc/hostname"
 // goes through a bounded LRU map, so on a loaded machine any single open can
 // lose its scratch entry and arrive with no path at all. Retrying keeps the
 // assertions about the approver rather than about that.
-func watchOpens(t *testing.T, plan *filter.ApproverPlan, allowed string) openWatch {
+func watchOpens(t *testing.T, plan *rules.ApproverPlan, allowed string) openWatch {
 	t.Helper()
 	capture := startCapture(t, plan, event.Execve, event.Exit, event.Clone, event.Openat)
 
@@ -141,7 +143,7 @@ func TestApproverGenerationFlipAndFailedReload(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ldr.Close() })
 
-	plan := filter.PlanFromFilter(mustCompile(t, "evt.name = 'openat' and file.path startswith '/tmp'"))
+	plan := rules.PlanFromProgram(mustCompile(t, "evt.name = 'openat' and file.path startswith '/tmp'"))
 	require.NoError(t, ldr.populateApprovers(plan))
 	gen, err := ldr.approverGen()
 	require.NoError(t, err)
@@ -152,23 +154,23 @@ func TestApproverGenerationFlipAndFailedReload(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint32(0), gen)
 
-	oversized := filter.BuildApproverPlan(manyPrefixFilters(t, 300))
+	oversized := rules.BuildApproverPlan(manyPrefixFilters(t, 300))
 	require.Error(t, ldr.populateApprovers(oversized))
 	still, err := ldr.approverGen()
 	require.NoError(t, err)
 	require.Equal(t, gen, still)
 }
 
-func mustCompile(t *testing.T, expr string) filter.Filter {
+func mustCompile(t *testing.T, expr string) *eval.Program {
 	t.Helper()
-	f := filter.New(expr, testConfig())
-	require.NoError(t, f.Compile())
-	return f
+	f, err := filter.New(expr)
+	require.NoError(t, err)
+	return f.Program()
 }
 
-func manyPrefixFilters(t *testing.T, n int) []filter.Filter {
+func manyPrefixFilters(t *testing.T, n int) []*eval.Program {
 	t.Helper()
-	out := make([]filter.Filter, 0, n)
+	out := make([]*eval.Program, 0, n)
 	for i := 0; i < n; i++ {
 		expr := "evt.name = 'openat' and file.path startswith '" + "/t" + itoa3(i) + "'"
 		out = append(out, mustCompile(t, expr))

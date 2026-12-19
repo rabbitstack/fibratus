@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -39,6 +40,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/health"
 	"github.com/rabbitstack/fibratus/pkg/pipeline"
 	"github.com/rabbitstack/fibratus/pkg/ps"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/sys/etw"
 	"github.com/rabbitstack/fibratus/pkg/util/cmdline"
@@ -83,6 +85,9 @@ const (
 type Probe struct {
 	PlatformProbe
 
+	// firewall carries out the isolate rule action
+	firewall *NetworkFirewall
+
 	kernelTrace *Trace[*libetw.KernelTrace]
 	userTrace   *Trace[*libetw.UserTrace]
 
@@ -113,7 +118,18 @@ type Probe struct {
 
 	errs chan error
 
-	rs *config.RulesCompileResult
+	// enabledEventTypes marks the event types that pass when the rule engine runs.
+	// The table is immutable and is replaced as a whole on every rule set reload,
+	// so the trace callbacks read it with a single atomic load and never contend
+	// on a lock.
+	enabledEventTypes atomic.Pointer[[event.MaxEvent]bool]
+
+	// approvers narrow down the events of the enabled types. They are
+	// recomputed each time the rule set is applied.
+	approvers                atomic.Pointer[approverSet]
+	fileApproverProvider     FileApproverProvider
+	registryApproverProvider RegistryApproverProvider
+	processApproverProvider  ProcessApproverProvider
 
 	pipeline *pipeline.Pipeline
 
@@ -141,30 +157,22 @@ type ioRequest struct {
 // call copies the request, so the buffer stays reachable until the caller returns.
 func (r ioRequest) release() { r.rec.ReleasePool(r.buf) }
 
-// Init configures the trace sessions. If the rules compile result is given, the
-// kernel event flags and user providers are derived from the events referenced by
-// the ruleset, and the remaining events are dropped. Otherwise, the event source
-// configuration decides which providers are enabled. Init must be called before
-// Start.
-func (p *Probe) Init(rs *config.RulesCompileResult) error {
+// Init configures the trace sessions. If the rule set is applied, the kernel
+// event flags and user providers are derived from the events referenced by the
+// rules. Otherwise, the event source configuration decides which providers are
+// enabled. Init must be called after the rule set is applied, and before Start.
+func (p *Probe) Init() error {
 	var enableDNS bool
 	var enableRegistry bool
 	var enableAuditAPI bool
 	var enableDeviceIO bool
 
-	p.rs = rs
-	if rs != nil {
-		// Configure drop types if the rule engine is enabled, which is
-		// the default for sensor mode. For any event not present in the
-		// rule set, the bitmap rejects it is offloaded from the session
-		// buffers
-		p.addDropTypes()
+	if rs := p.rs.Load(); rs != nil {
 		p.kernelTrace.Trace.SetKernelEventFlags(p.toKernelEventFlags(rs))
-
-		enableDNS = rs.HasDNSEvents
-		enableRegistry = rs.HasRegistryEvents
-		enableAuditAPI = rs.HasAuditAPIEvents
-		enableDeviceIO = rs.HasDeviceIOEvents
+		enableDNS = rs.ContainsSubcategory(event.DNS)
+		enableRegistry = rs.ContainsCategory(event.Registry)
+		enableAuditAPI = rs.ContainsEventType(event.OpenProcess, event.OpenThread, event.SetThreadContext, event.CreateSymbolicLinkObject)
+		enableDeviceIO = rs.ContainsEventType(event.CreateIoDevice, event.DeviceIoControl)
 	} else {
 		enableDNS = p.config.EventSource.EnableDNSEvents
 		enableRegistry = p.config.EventSource.EnableRegistryEvents
@@ -204,60 +212,70 @@ func (p *Probe) Init(rs *config.RulesCompileResult) error {
 	return nil
 }
 
-// addDropTypes adds to the drop mask every event type that isn't referenced by
-// the ruleset. State events, process, thread, and module lifecycle events, and the
-// events feeding the enabled Yara scanners are never dropped.
-func (p *Probe) addDropTypes() {
-	types := slices.Clone(event.AllTypes())
-	p.config.EventSource.AddDropTypes(slices.DeleteFunc(types, func(t event.Type) bool {
-		if t.OnlyState() || t.StateSnapshot() {
-			// State events are always accepted
-			return true
-		}
+// ApplyRuleSet recomputes the approvers and the enabled event types from the
+// rule set. The approvers are stored first, so an event of a newly enabled
+// type is never approved by the approvers of the previous rule set. The trace
+// sessions are configured once, so the rule set applied after they start
+// can't enable the providers they lack.
+// State events, process, thread, and module lifecycle events, and the events
+// feeding the enabled Yara scanner are never dropped.
+func (p *Probe) ApplyRuleSet(rs *rules.RuleSet) error {
+	approvers := rs.GetApprovers()
+	p.approvers.Store(newApproverSet(approvers))
+	enabled := new([event.MaxEvent]bool)
 
+	for _, t := range event.AllTypes() {
+		if t.OnlyState() || t.StateSnapshot() {
+			enabled[t] = true
+		}
 		if t == event.CreateProcess || t == event.TerminateProcess || t == event.CreateThread ||
 			t == event.LoadModule || t == event.UnloadModule || t == event.TerminateThread {
-			// Fundamental events are always accepted
-			return true
+			enabled[t] = true
 		}
 
 		if p.config.Yara.Enabled {
-			// Allow events required for memory/file scanning
 			switch {
 			case t == event.MapViewOfSection && !p.config.Yara.SkipMmaps:
-				return true
+				enabled[t] = true
 			case t == event.VirtualAlloc && !p.config.Yara.SkipAllocs:
-				return true
+				enabled[t] = true
 			case t == event.CreateFile && !p.config.Yara.SkipFiles:
-				return true
+				enabled[t] = true
 			case t == event.RegSetValue && !p.config.Yara.SkipRegistry:
-				return true
+				enabled[t] = true
 			}
 		}
 
-		return p.rs.ContainsEvent(t)
-	})...)
+		if !enabled[t] {
+			enabled[t] = rs.ContainsEventType(t)
+		}
+	}
+
+	p.enabledEventTypes.Store(enabled)
+	p.rs.Store(rs)
+	log.Infof("rule set applied. approvers: %s", approvers)
+	return nil
 }
 
-// toKernelEventFlags computes the NT Kernel Logger enable flags from the rules
-// compile result and the Yara configuration. Process, module, and thread events
-// are always enabled, as they are essential for building the process state.
-func (p *Probe) toKernelEventFlags(rs *config.RulesCompileResult) etw.EventTraceFlags {
+// toKernelEventFlags computes the NT Kernel Logger enable flags from the rule
+// set and the Yara configuration. Process, module, and thread events are
+// always enabled, as they are essential for building the process state.
+func (p *Probe) toKernelEventFlags(rs *rules.RuleSet) etw.EventTraceFlags {
 	eventFlags := etw.Process | etw.Module | etw.Thread
 
-	if rs.HasNetworkEvents {
+	if rs.ContainsCategory(event.Network) {
 		eventFlags |= etw.NetTCPIP
 	}
-	if rs.HasFileEvents || (p.config.Yara.Enabled && !p.config.Yara.SkipFiles) {
+	if rs.ContainsCategory(event.File) || (p.config.Yara.Enabled && !p.config.Yara.SkipFiles) {
 		eventFlags |= etw.DiskFileIO | etw.FileIO | etw.FileIOInit
 	}
-	if rs.HasVAMapEvents || (p.config.Yara.Enabled && !p.config.Yara.SkipMmaps) {
+	if rs.ContainsEventType(event.MapViewOfSection, event.UnmapViewOfSection) || (p.config.Yara.Enabled && !p.config.Yara.SkipMmaps) {
 		eventFlags |= etw.VaMap
 	}
-	if rs.HasMemEvents || (p.config.Yara.Enabled && !p.config.Yara.SkipAllocs) {
+	if rs.ContainsEventType(event.VirtualAlloc, event.VirtualFree) || (p.config.Yara.Enabled && !p.config.Yara.SkipAllocs) {
 		eventFlags |= etw.VirtualAlloc
 	}
-	if rs.HasRegistryEvents || (p.config.Yara.Enabled && !p.config.Yara.SkipRegistry) {
+	if rs.ContainsCategory(event.Registry) || (p.config.Yara.Enabled && !p.config.Yara.SkipRegistry) {
 		eventFlags |= etw.Registry
 	}
 
@@ -339,6 +357,10 @@ func (p *Probe) Close() error {
 	p.userTrace.MarkTerminated()
 	p.kernelTrace.MarkTerminated()
 
+	if err := p.firewall.Close(); err != nil {
+		log.Warnf("unable to lift the host isolation: %v", err)
+	}
+
 	// Flush and stop the user trace
 	if err := p.userTrace.Shutdown(); err != nil {
 		return err
@@ -368,7 +390,12 @@ func (p *Probe) ProcessEvent(rec *etw.EventRecord, pub TracePublisher) error {
 		return nil
 	}
 
-	if p.config.EventSource.HasDropType(t) {
+	if enabledEventTypes := p.enabledEventTypes.Load(); enabledEventTypes != nil {
+		if !enabledEventTypes[t] {
+			p.stats.EventsExcluded.Add(1)
+			return nil
+		}
+	} else if p.config.EventSource.HasDropType(t) {
 		p.stats.EventsExcluded.Add(1)
 		return nil
 	}
@@ -420,7 +447,7 @@ func (p *Probe) ProcessEvent(rec *etw.EventRecord, pub TracePublisher) error {
 		return pub.Publish(rec, WithMutateFunc(func(evt *event.Event) { p.addFileInfoFromFCB(rec, evt) }))
 	case event.RegOpenKey, event.RegCreateKey, event.RegDeleteKey, event.RegQueryKey, event.RegQueryValue, event.RegSetValue, event.RegDeleteValue:
 		path := p.resolveKCBPath(rec)
-		if (t == event.RegOpenKey || t == event.RegQueryKey || t == event.RegQueryValue) && !p.isRegistyPathApproved(path) {
+		if (t == event.RegOpenKey || t == event.RegQueryKey || t == event.RegQueryValue) && !p.isRegistryPathApproved(path) {
 			return nil
 		}
 		return pub.Publish(rec, WithMutateFunc(func(evt *event.Event) { evt.SetParam(params.RegPath, params.Str(path)) }))
@@ -528,7 +555,8 @@ func (p *Probe) completeIORequest(rec *etw.EventRecord, pub TracePublisher) erro
 	}
 	p.filePathResolver[object] = f
 
-	if !p.isFileApproved(path, disposition) {
+	// the approvers only narrow down the file opens
+	if disposition == windows.FILE_OPEN && !p.isFileApproved(path) {
 		if req.stack != nil {
 			req.stack.ReleasePool()
 		}
@@ -1209,6 +1237,8 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, super
 		deviceStore: device.NewStore(),
 		supervisor:  supervisor,
 	}
+	p.processKiller = NewProcessKiller(NewProcessKillerOS())
+	p.firewall = NewNetworkFirewall()
 
 	pipeConfig := pipeline.DefaultConfig(2)
 	pipeConfig.Sink = p

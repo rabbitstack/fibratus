@@ -41,9 +41,11 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/fs"
 	"github.com/rabbitstack/fibratus/pkg/network"
 	"github.com/rabbitstack/fibratus/pkg/pipeline"
+	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/sys/etw"
 	"github.com/rabbitstack/fibratus/pkg/util/device"
@@ -104,13 +106,12 @@ func (f *fakePublisher) Publish(rec *etw.EventRecord, options ...PubOption) erro
 
 func testConfig() *config.Config {
 	cfg := &config.Config{}
-	cfg.Filters = &config.Filters{}
 	cfg.EventSource.Init()
 	return cfg
 }
 
 // newTestProbe builds a probe whose trace sessions are never started.
-func newTestProbe(t *testing.T, cfg *config.Config, psnap ps.Snapshotter) *Probe {
+func newTestProbe(t testing.TB, cfg *config.Config, psnap ps.Snapshotter) *Probe {
 	t.Helper()
 	p, err := New(context.Background(), psnap, cfg, nil)
 	require.NoError(t, err)
@@ -295,7 +296,7 @@ func TestInitProviders(t *testing.T) {
 	tests := []struct {
 		name   string
 		config func(c *config.Config)
-		rs     *config.RulesCompileResult
+		rules  []string
 		want   []windows.GUID
 	}{
 		{
@@ -317,8 +318,8 @@ func TestInitProviders(t *testing.T) {
 				c.EventSource.EnableDNSEvents = true
 				c.EventSource.EnableRegistryEvents = true
 			},
-			rs:   &config.RulesCompileResult{HasAuditAPIEvents: true},
-			want: []windows.GUID{etw.WindowsKernelProcessGUID, etw.KernelAuditAPICallsGUID},
+			rules: []string{"evt.name = 'OpenProcess'"},
+			want:  []windows.GUID{etw.WindowsKernelProcessGUID, etw.KernelAuditAPICallsGUID},
 		},
 		{
 			name: "device provider from config",
@@ -328,9 +329,9 @@ func TestInitProviders(t *testing.T) {
 			want: []windows.GUID{etw.WindowsKernelProcessGUID, etw.AttackSurfaceMonitorGUID},
 		},
 		{
-			name: "device provider from rules",
-			rs:   &config.RulesCompileResult{HasDeviceIOEvents: true},
-			want: []windows.GUID{etw.WindowsKernelProcessGUID, etw.AttackSurfaceMonitorGUID},
+			name:  "device provider from rules",
+			rules: []string{"evt.name = 'CreateIoDevice'"},
+			want:  []windows.GUID{etw.WindowsKernelProcessGUID, etw.AttackSurfaceMonitorGUID},
 		},
 	}
 
@@ -341,7 +342,10 @@ func TestInitProviders(t *testing.T) {
 				tt.config(cfg)
 			}
 			p := newTestProbe(t, cfg, new(ps.SnapshotterMock))
-			require.NoError(t, p.Init(tt.rs))
+			if tt.rules != nil {
+				applyRules(t, p, tt.rules...)
+			}
+			require.NoError(t, p.Init())
 
 			got := userProviders(p)
 			assert.Len(t, got, len(tt.want))
@@ -359,7 +363,7 @@ func TestInitAuditAPICallstacks(t *testing.T) {
 			cfg.EventSource.EnableAuditAPIEvents = true
 			cfg.EventSource.StackEnrichment = enrich
 			p := newTestProbe(t, cfg, new(ps.SnapshotterMock))
-			require.NoError(t, p.Init(nil))
+			require.NoError(t, p.Init())
 			assert.Equal(t, enrich, userProviders(p)[etw.KernelAuditAPICallsGUID])
 		})
 	}
@@ -385,7 +389,8 @@ func TestInitDeviceProvider(t *testing.T) {
 			cfg := testConfig()
 			cfg.EventSource.StackEnrichment = enrich
 			p := newTestProbe(t, cfg, new(ps.SnapshotterMock))
-			require.NoError(t, p.Init(&config.RulesCompileResult{HasDeviceIOEvents: true}))
+			applyRules(t, p, "evt.name in ('CreateIoDevice', 'DeviceIoControl')")
+			require.NoError(t, p.Init())
 			require.NotNil(t, p.deviceStore)
 
 			var provider *libetw.ProviderInfo
@@ -402,25 +407,29 @@ func TestInitDeviceProvider(t *testing.T) {
 	}
 }
 
-func TestInitDropTypes(t *testing.T) {
+func TestApplyRuleSetEnabledTypes(t *testing.T) {
 	t.Run("nothing is dropped without rules", func(t *testing.T) {
 		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
-		require.NoError(t, p.Init(nil))
+		require.NoError(t, p.Init())
+		assert.Nil(t, p.enabledEventTypes.Load())
 		for _, typ := range event.AllTypes() {
-			assert.False(t, p.config.EventSource.HasDropType(typ), typ.String())
+			assert.True(t, isEnabled(p, typ), typ.String())
 		}
 	})
 
 	t.Run("types absent from rules are dropped", func(t *testing.T) {
 		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
-		require.NoError(t, p.Init(&config.RulesCompileResult{UsedEvents: []event.Type{event.OpenProcess, event.Connect}}))
+		applyRules(t, p, "evt.name in ('OpenProcess', 'Connect')")
+		require.NoError(t, p.Init())
 
 		for _, typ := range []event.Type{event.OpenProcess, event.Connect, event.CreateProcess, event.TerminateProcess,
 			event.CreateThread, event.TerminateThread, event.LoadModule, event.UnloadModule, event.FileOpEnd, event.StackWalk} {
-			assert.False(t, p.config.EventSource.HasDropType(typ), "%s must be accepted", typ)
+			assert.True(t, isEnabled(p, typ), "%s must be accepted", typ)
 		}
 		for _, typ := range []event.Type{event.CreateFile, event.WriteFile, event.RegSetValue, event.VirtualAlloc, event.MapViewOfSection} {
-			assert.True(t, p.config.EventSource.HasDropType(typ), "%s must be dropped", typ)
+			assert.False(t, isEnabled(p, typ), "%s must be dropped", typ)
+			// the configuration only holds what the user asked to drop
+			assert.False(t, p.config.EventSource.HasDropType(typ))
 		}
 	})
 
@@ -439,9 +448,10 @@ func TestInitDropTypes(t *testing.T) {
 			cfg := testConfig()
 			cfg.Yara = tt.yara
 			p := newTestProbe(t, cfg, new(ps.SnapshotterMock))
-			require.NoError(t, p.Init(&config.RulesCompileResult{}))
+			applyRules(t, p)
+			require.NoError(t, p.Init())
 			for _, typ := range []event.Type{event.CreateFile, event.MapViewOfSection, event.VirtualAlloc, event.RegSetValue} {
-				assert.Equal(t, tt.drop, p.config.EventSource.HasDropType(typ), typ.String())
+				assert.Equal(t, tt.drop, !isEnabled(p, typ), typ.String())
 			}
 		})
 	}
@@ -453,16 +463,16 @@ func TestToKernelEventFlags(t *testing.T) {
 
 	tests := []struct {
 		name string
-		rs   config.RulesCompileResult
+		rule string
 		yara yara.Config
 		want etw.EventTraceFlags
 	}{
 		{name: "base flags", want: base},
-		{name: "network", rs: config.RulesCompileResult{HasNetworkEvents: true}, want: base | etw.NetTCPIP},
-		{name: "file", rs: config.RulesCompileResult{HasFileEvents: true}, want: base | file},
-		{name: "vamap", rs: config.RulesCompileResult{HasVAMapEvents: true}, want: base | etw.VaMap},
-		{name: "memory", rs: config.RulesCompileResult{HasMemEvents: true}, want: base | etw.VirtualAlloc},
-		{name: "registry", rs: config.RulesCompileResult{HasRegistryEvents: true}, want: base | etw.Registry},
+		{name: "network", rule: "evt.name = 'Connect'", want: base | etw.NetTCPIP},
+		{name: "file", rule: "evt.name = 'CreateFile'", want: base | file},
+		{name: "vamap", rule: "evt.name = 'MapViewOfSection'", want: base | etw.VaMap},
+		{name: "memory", rule: "evt.name = 'VirtualAlloc'", want: base | etw.VirtualAlloc},
+		{name: "registry", rule: "evt.name = 'RegSetValue'", want: base | etw.Registry},
 		{name: "yara", yara: yara.Config{Enabled: true}, want: base | file | etw.VaMap | etw.VirtualAlloc | etw.Registry},
 		{name: "yara skips", yara: yara.Config{Enabled: true, SkipFiles: true, SkipMmaps: true, SkipAllocs: true, SkipRegistry: true}, want: base},
 	}
@@ -471,7 +481,11 @@ func TestToKernelEventFlags(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &Probe{}
 			p.config = &config.Config{Yara: tt.yara}
-			assert.Equal(t, tt.want, p.toKernelEventFlags(&tt.rs))
+			rs := rules.NewRuleSet(nil)
+			if tt.rule != "" {
+				require.NoError(t, rs.AddRule(&policy.RuleDef{ID: "r", Name: "r", Condition: tt.rule}, nil))
+			}
+			assert.Equal(t, tt.want, p.toKernelEventFlags(rs))
 		})
 	}
 }

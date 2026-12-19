@@ -25,7 +25,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"sync"
 
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
@@ -35,8 +34,6 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/probe"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/util/signals"
-	"github.com/rabbitstack/fibratus/pkg/util/version"
-	log "github.com/sirupsen/logrus"
 )
 
 // ErrAlreadyRunning signals a Fibratus process is already running in the system.
@@ -82,18 +79,16 @@ func (o opts) sigs() chan struct{} {
 }
 
 // newApp builds the API server and the probe. The caller provides the process
-// snapshotter and the compiled rules, since both depend on the platform and the
-// flavour of the application. The supervisor is optional.
-func newApp(cfg *config.Config, psnap ps.Snapshotter, rs *config.RulesCompileResult, sigs chan struct{}, supervisor *health.Supervisor) (*App, error) {
+// snapshotter, since it depends on the platform and the flavour of the application.
+// The probe is not initialized. The caller does that once the rule set is applied.
+// The supervisor is optional.
+func newApp(cfg *config.Config, psnap ps.Snapshotter, sigs chan struct{}, supervisor *health.Supervisor) (*App, error) {
 	server, err := api.NewServer(cfg)
 	if err != nil {
 		return nil, err
 	}
 	p, err := probe.New(context.Background(), psnap, cfg, supervisor)
 	if err != nil {
-		return nil, err
-	}
-	if err := p.Init(rs); err != nil {
 		return nil, err
 	}
 	if supervisor != nil {
@@ -104,16 +99,13 @@ func newApp(cfg *config.Config, psnap ps.Snapshotter, rs *config.RulesCompileRes
 	return &App{config: cfg, probe: p, psnap: psnap, server: server, signals: sigs, supervisor: supervisor}, nil
 }
 
-// init takes the single instance lock and logs the startup banner.
+// init takes the single instance lock.
 func (app *App) init() error {
 	instance, err := singleInstance()
 	if err != nil {
 		return err
 	}
 	app.instance = instance
-
-	log.Infof("bootstrapping with pid %d. Version: %s", os.Getpid(), version.Get())
-	log.Infof("configuration options: %s", app.config.Print())
 
 	return nil
 }

@@ -23,6 +23,7 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/util/log"
+	"github.com/rabbitstack/fibratus/pkg/util/version"
 	"github.com/sirupsen/logrus"
 )
 
@@ -31,6 +32,16 @@ import (
 // loading fails. In this situation, the default config flag values are used
 // to tweak any of the internal behaviours.
 func InitConfigAndLogger(cfg *config.Config) error {
+	return initConfigAndLogger(cfg, false)
+}
+
+// initSensorConfig initializes the configuration and the logger of the sensor
+// and the CLI. The startup banner is the first line the logger writes.
+func initSensorConfig(cfg *config.Config) error {
+	return initConfigAndLogger(cfg, true)
+}
+
+func initConfigAndLogger(cfg *config.Config, banner bool) error {
 	err := cfg.TryLoadFile(cfg.File())
 	notExists := os.IsNotExist(err)
 	if err != nil && !notExists {
@@ -46,6 +57,10 @@ func InitConfigAndLogger(cfg *config.Config) error {
 	}
 	if err := log.InitFromConfig(cfg.Log, "fibratus.log"); err != nil {
 		return err
+	}
+	if banner {
+		logrus.Infof("bootstrapping with pid %d. Version: %s", os.Getpid(), version.Get())
+		logrus.Infof("configuration options: %s", cfg.Print())
 	}
 	if notExists {
 		logrus.Infof("configuration file "+

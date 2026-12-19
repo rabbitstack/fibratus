@@ -83,7 +83,6 @@ func testConfig() *config.Config {
 	cfg.EventSource.EnableNetEvents = true
 	cfg.EventSource.EnableMemEvents = true
 	cfg.EventSource.Init()
-	cfg.Filters = &config.Filters{}
 	return cfg
 }
 
@@ -221,7 +220,7 @@ func TestCloseRightAfterStartingPipeline(t *testing.T) {
 func TestEnabledTypes(t *testing.T) {
 	t.Run("everything", func(t *testing.T) {
 		p, _ := newTestProbe(t, testConfig())
-		require.NoError(t, p.Init(nil))
+		require.NoError(t, p.Init())
 		assert.ElementsMatch(t, event.AllTypes(), p.enabledTypes())
 	})
 
@@ -240,7 +239,8 @@ func TestEnabledTypes(t *testing.T) {
 
 	t.Run("narrowed by rules", func(t *testing.T) {
 		p, _ := newTestProbe(t, testConfig())
-		require.NoError(t, p.Init(&config.RulesCompileResult{UsedEvents: []event.Type{event.Connect}}))
+		applyRules(t, p, "evt.name = 'connect'")
+		require.NoError(t, p.Init())
 		assert.ElementsMatch(t,
 			[]event.Type{event.Execve, event.Exit, event.Clone, event.Connect},
 			p.enabledTypes())

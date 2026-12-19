@@ -125,3 +125,32 @@ func TestAlertJSON(t *testing.T) {
 
 	require.Equal(t, expectedJSON, string(b))
 }
+
+func TestNewAlertWithOps(t *testing.T) {
+	evts := []*event.Event{{}}
+
+	t.Run("mandatory only", func(t *testing.T) {
+		a := NewAlertWithOps("title", "text", "id")
+		require.Equal(t, Alert{ID: "id", Title: "title", Text: "text"}, a)
+	})
+
+	t.Run("all options", func(t *testing.T) {
+		a := NewAlertWithOps("title", "text", "id",
+			WithSeverity(High),
+			WithTags([]string{"a", "b"}),
+			WithLabels(map[string]string{"k": "v"}),
+			WithDescription("desc"),
+			WithEvents(evts),
+		)
+		require.Equal(t, Alert{
+			ID:          "id",
+			Title:       "title",
+			Text:        "text",
+			Severity:    High,
+			Tags:        []string{"a", "b"},
+			Labels:      map[string]string{"k": "v"},
+			Description: "desc",
+			Events:      evts,
+		}, a)
+	})
+}
