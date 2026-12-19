@@ -45,7 +45,7 @@ const (
 	maxBuffers           = "eventsource.max-buffers"
 	flushInterval        = "eventsource.flush-interval"
 
-	maxBufferSize = uint32(512)
+	defaultBufferSize = uint32(512)
 )
 
 var (
@@ -118,7 +118,7 @@ func (c *EventSourceConfig) AddFlags(flags *pflag.FlagSet) {
 	flags.Bool(enableDNSEvents, true, "Determines whether DNS events are collected")
 	flags.Bool(enableDeviceIOEvents, true, "Determines whether device creation and I/O control events are collected")
 	flags.Bool(stackEnrichment, true, "Indicates if stack enrichment is enabled")
-	flags.Int(bufferSize, int(maxBufferSize), "Represents the trace buffer size in kilobytes")
+	flags.Int(bufferSize, int(defaultBufferSize), "Represents the trace buffer size in kilobytes")
 	flags.Int(minBuffers, int(defaultMinBuffers), "Determines the minimum trace buffer count")
 	flags.Int(maxBuffers, int(defaultMaxBuffers), "Determines the maximum trace buffer count")
 	flags.Duration(flushInterval, defaultFlushInterval, "Specifies how often trace buffers are flushed")

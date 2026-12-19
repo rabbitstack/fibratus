@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"runtime"
 	"time"
-	"unsafe"
 
 	"github.com/rabbitstack/fibratus/pkg/config"
 	errs "github.com/rabbitstack/fibratus/pkg/errors"
@@ -36,17 +35,6 @@ import (
 
 // callbackNext is the return callback value which indicates that callback execution should progress
 const callbackNext = uintptr(1)
-
-const (
-	// maxBufferSize specifies the maximum buffer size for event tracing session buffer
-	maxBufferSize = 1024
-
-	maxLoggerNameSize  = 128
-	maxLogfileNameSize = 1024
-
-	// maxTracePropsSize must make room for logger name and log file name
-	maxTracePropsSize = 2 * (maxLoggerNameSize + maxLogfileNameSize)
-)
 
 // EventCallback is the function alias for ETW callback.
 type EventCallback func(*etw.EventRecord) error
@@ -369,10 +357,6 @@ func (t *KernelTrace) Start() error {
 }
 
 func (t *KernelTrace) start() error {
-	if len(t.name) > maxLoggerNameSize {
-		return fmt.Errorf("trace name [%s] is too long", t.name)
-	}
-
 	props := initEventTraceProps(t.config.EventSource)
 
 	props.Wnode.GUID = t.guid
@@ -456,10 +440,6 @@ func (t *UserTrace) Start() error {
 }
 
 func (t *UserTrace) start() error {
-	if len(t.name) > maxLoggerNameSize {
-		return fmt.Errorf("trace name [%s] is too long", t.name)
-	}
-
 	props := initEventTraceProps(t.config.EventSource)
 
 	log.Debug("starting user trace session")
@@ -536,36 +516,20 @@ func (t *UserTrace) CaptureState() error {
 // influences the behaviour of event publishing to the trace session
 // buffers.
 func initEventTraceProps(c config.EventSourceConfig) etw.EventTraceProperties {
-	bufferSize := min(c.BufferSize, maxBufferSize)
+	pool := sizeBufferPool(c, runtime.NumCPU())
+	log.Debugf("trace buffer pool: %d KB buffers, %d min, %d max", pool.size, pool.min, pool.max)
 
-	// validate min/max buffers. The minimal
-	// number of buffers is 2 per CPU logical core
-	minBuffers := c.MinBuffers
-	if minBuffers < uint32(runtime.NumCPU()*2) {
-		minBuffers = uint32(runtime.NumCPU() * 2)
-	}
-	maxBuffers := c.MaxBuffers
-	maxBuffersAllowed := minBuffers + 20
-	if maxBuffers > maxBuffersAllowed {
-		maxBuffers = maxBuffersAllowed
-	}
-	if minBuffers > maxBuffers {
-		minBuffers = maxBuffers - 20
-	}
 	flushTimer := max(c.FlushTimer, time.Second)
-
-	mode := uint32(etw.ProcessTraceModeRealtime)
 
 	return etw.EventTraceProperties{
 		Wnode: etw.WnodeHeader{
-			BufferSize:    uint32(unsafe.Sizeof(etw.EventTraceProperties{})) + maxTracePropsSize,
 			Flags:         etw.WnodeTraceFlagGUID,
 			ClientContext: 2, // System time: The system time provides a time stamp that tracks changes to the system's clock
 		},
-		BufferSize:     bufferSize,
-		LogFileMode:    mode,
-		MinimumBuffers: minBuffers,
-		MaximumBuffers: maxBuffers,
+		BufferSize:     pool.size,
+		LogFileMode:    uint32(etw.ProcessTraceModeRealtime),
+		MinimumBuffers: pool.min,
+		MaximumBuffers: pool.max,
 		FlushTimer:     uint32(flushTimer.Seconds()),
 	}
 }
