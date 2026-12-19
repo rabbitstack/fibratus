@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/time/rate"
 )
 
@@ -1035,5 +1036,33 @@ func TestGetFileType(t *testing.T) {
 		t.Run(tt.filename, func(t *testing.T) {
 			assert.Equal(t, tt.wants, GetFileType(tt.filename, tt.opts))
 		})
+	}
+}
+
+func TestParsePEReusesBuffer(t *testing.T) {
+	s := newTestStore()
+
+	exe, err := s.parsePE(system32(t, "cmd.exe"), true)
+	require.NoError(t, err)
+	want := exe.String()
+
+	// the second file is read into the buffer the first one was parsed from
+	dll, err := s.parsePE(system32(t, "kernel32.dll"), true)
+	require.NoError(t, err)
+
+	assert.Equal(t, want, exe.String())
+	assert.True(t, exe.IsExecutable)
+	assert.True(t, dll.IsDLL)
+}
+
+func BenchmarkParsePE(b *testing.B) {
+	s := newTestStore()
+	path := filepath.Join(os.Getenv("SystemRoot"), "System32", "kernel32.dll")
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := s.parsePE(path, true); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

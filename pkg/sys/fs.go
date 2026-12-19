@@ -141,14 +141,15 @@ func newOverlapped(ev windows.Handle, off uint64) *windows.Overlapped {
 // of bytes to read and the timeout after which the I/O operation
 // is cancelled.
 func ReadFile(path string, size int, timeout time.Duration) ([]byte, error) {
-	return ReadFileWithPredicate(path, size, 0, timeout, nil)
+	return ReadFileWithPredicate(path, nil, size, 0, timeout, nil)
 }
 
 // ReadFileWithPredicate opens the file once and reads its first probeSize bytes. If
 // accept predicate is non-nil and returns an error, the read stops there and that
 // error is returned. Otherwise the rest of the file is read, up to size bytes in total.
-// The buffer is never larger than the file.
-func ReadFileWithPredicate(path string, size, probeSize int, timeout time.Duration, accept func(head []byte) error) ([]byte, error) {
+// The file is read into dst if it has the capacity, otherwise into a new buffer that
+// is never larger than the file.
+func ReadFileWithPredicate(path string, dst []byte, size, probeSize int, timeout time.Duration, accept func(head []byte) error) ([]byte, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
@@ -198,13 +199,16 @@ func ReadFileWithPredicate(path string, size, probeSize int, timeout time.Durati
 		first = probeSize
 	}
 
-	head := make([]byte, first)
-	n, err := readFileAt(handle, ev, head, 0, timeout)
+	buf := dst[:0]
+	if cap(buf) < first {
+		buf = make([]byte, 0, first)
+	}
+	n, err := readFileAt(handle, ev, buf[:first], 0, timeout)
 	if err != nil {
 		return nil, err
 	}
 
-	head = head[:n]
+	head := buf[:n]
 	if accept != nil {
 		if err := accept(head); err != nil {
 			return nil, err
@@ -214,8 +218,12 @@ func ReadFileWithPredicate(path string, size, probeSize int, timeout time.Durati
 		return head, nil
 	}
 
-	buf := make([]byte, total)
-	copy(buf, head)
+	// grow only after the head is accepted, so rejected files cost the probe
+	if cap(buf) < total {
+		buf = make([]byte, total)
+		copy(buf, head)
+	}
+	buf = buf[:total]
 	m, err := readFileAt(handle, ev, buf[n:], uint64(n), timeout)
 	if err != nil {
 		return nil, err
