@@ -45,6 +45,9 @@ var maxStackWait = time.Second * 2
 // map is scanned for expired entries.
 var evictInterval = time.Millisecond * 500
 
+// maxFreeEvents bounds the parked events the linker keeps for reuse.
+const maxFreeEvents = 1024
+
 // CallstackStats groups callstack linking counters.
 type CallstackStats struct {
 	// Flushes computes overall flushes for unmatched stackwalk events
@@ -110,6 +113,9 @@ type CallstackLinker struct {
 	// stacks holds the stack walks that arrived for reserved events and are waiting to be claimed
 	stacks map[uint64]reservedStack
 
+	// free holds the dispatched parked events for reuse
+	free []*event.Event
+
 	probe *Probe
 }
 
@@ -135,14 +141,40 @@ func (l *CallstackLinker) Put(e *event.Event) *event.Event {
 	// need to be obtained from the surrogate process.
 	// Only track it while it is parked, otherwise the
 	// entry would never be cleaned up
+	c := l.park(e)
 	if e.IsSurrogateProcess() {
-		l.procs[e.Params.GetPid()] = e.Clone()
+		l.procs[e.Params.GetPid()] = c
 	}
 
 	// park the event indexed by timestamp
-	l.buckets[ts] = e.Clone()
+	l.buckets[ts] = c
 
 	return nil
+}
+
+// park copies the event, which the pipeline recycles once the sink returns,
+// into one of the free events.
+func (l *CallstackLinker) park(e *event.Event) *event.Event {
+	var c *event.Event
+	if n := len(l.free); n > 0 {
+		c = l.free[n-1]
+		l.free[n-1] = nil
+		l.free = l.free[:n-1]
+	} else {
+		c = new(event.Event)
+	}
+	e.CopyTo(c)
+	return c
+}
+
+// dispatchParked dispatches the parked event and keeps it for reuse. Handlers
+// must not retain the event past the call, the same as for pipeline events.
+func (l *CallstackLinker) dispatchParked(evt *event.Event) {
+	l.dispatchEvent(evt)
+	evt.Reset()
+	if len(l.free) < maxFreeEvents {
+		l.free = append(l.free, evt)
+	}
 }
 
 // Link receives the stack walk data and attempts to connect the
@@ -165,7 +197,7 @@ func (l *CallstackLinker) Link(ts uint64, pid, tid uint32, addrs va.Callstack) {
 	evt.SetParam(params.Callstack, params.Addresses(addrs))
 
 	l.completeSurrogate(evt, addrs)
-	l.dispatchEvent(evt)
+	l.dispatchParked(evt)
 }
 
 // completeSurrogate obtains the callstack of a CreateProcess event with a
@@ -189,7 +221,7 @@ func (l *CallstackLinker) completeSurrogate(evt *event.Event, addrs va.Callstack
 	delete(l.procs, pid)
 	delete(l.buckets, proc.RawTimestamp())
 	l.probe.stats.Callstack.SurrogateProcessCompletions.Add(1)
-	l.dispatchEvent(proc)
+	l.dispatchParked(proc)
 }
 
 // evictExpired removes entries that have been pending longer than the
@@ -217,7 +249,6 @@ func (l *CallstackLinker) evictExpired() {
 		evt := l.buckets[ts]
 		delete(l.buckets, ts)
 		l.removeSurrogate(evt)
-		l.dispatchEvent(evt)
 
 		l.probe.stats.Callstack.Flushes.Add(1)
 		if evt.PS != nil {
@@ -226,6 +257,8 @@ func (l *CallstackLinker) evictExpired() {
 		}
 		flushes, _ := l.probe.stats.Callstack.FlushesEvents.LoadOrStore(evt.Name(), new(atomic.Uint64))
 		flushes.(*atomic.Uint64).Add(1)
+		// recycling resets the event, so the stats read it first
+		l.dispatchParked(evt)
 	}
 }
 
