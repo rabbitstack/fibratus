@@ -38,6 +38,7 @@ func errnoErr(e syscall.Errno) error {
 }
 
 var (
+	modcfgmgr32 = windows.NewLazySystemDLL("cfgmgr32.dll")
 	moddbghelp  = windows.NewLazySystemDLL("dbghelp.dll")
 	modkernel32 = windows.NewLazySystemDLL("kernel32.dll")
 	modntdll    = windows.NewLazySystemDLL("ntdll.dll")
@@ -48,6 +49,8 @@ var (
 	modwintrust = windows.NewLazySystemDLL("wintrust.dll")
 	modwtsapi32 = windows.NewLazySystemDLL("wtsapi32.dll")
 
+	procCM_Register_Notification             = modcfgmgr32.NewProc("CM_Register_Notification")
+	procCM_Unregister_Notification           = modcfgmgr32.NewProc("CM_Unregister_Notification")
 	procEnumerateLoadedModulesW64            = moddbghelp.NewProc("EnumerateLoadedModulesW64")
 	procSymCleanup                           = moddbghelp.NewProc("SymCleanup")
 	procSymFromAddrW                         = moddbghelp.NewProc("SymFromAddrW")
@@ -110,6 +113,18 @@ var (
 	procWTSQuerySessionInformationW          = modwtsapi32.NewProc("WTSQuerySessionInformationW")
 	procWTSQueryUserToken                    = modwtsapi32.NewProc("WTSQueryUserToken")
 )
+
+func CMRegisterNotification(filter *CMNotifyFilter, ctx uintptr, callback uintptr, notify *HCMNotification) (ret windows.CONFIGRET) {
+	r0, _, _ := syscall.SyscallN(procCM_Register_Notification.Addr(), uintptr(unsafe.Pointer(filter)), uintptr(ctx), uintptr(callback), uintptr(unsafe.Pointer(notify)))
+	ret = windows.CONFIGRET(r0)
+	return
+}
+
+func CMUnregisterNotification(notify HCMNotification) (ret windows.CONFIGRET) {
+	r0, _, _ := syscall.SyscallN(procCM_Unregister_Notification.Addr(), uintptr(notify))
+	ret = windows.CONFIGRET(r0)
+	return
+}
 
 func SymEnumLoadedModules(handle windows.Handle, callback uintptr, ctx uintptr) (b bool) {
 	r0, _, _ := syscall.SyscallN(procEnumerateLoadedModulesW64.Addr(), uintptr(handle), uintptr(callback), uintptr(ctx))

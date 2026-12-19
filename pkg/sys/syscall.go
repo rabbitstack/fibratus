@@ -45,6 +45,8 @@ package sys
 // Device Functions
 //sys EnumDeviceDrivers(imageBase uintptr, size uint32, needed *uint32) (err error) = psapi.EnumDeviceDrivers
 //sys GetDeviceDriverFileName(imageBase uintptr, filename *uint16, size uint32) (n uint32) = psapi.GetDeviceDriverFileNameW
+//sys CMRegisterNotification(filter *CMNotifyFilter, ctx uintptr, callback uintptr, notify *HCMNotification) (ret windows.CONFIGRET) = cfgmgr32.CM_Register_Notification
+//sys CMUnregisterNotification(notify HCMNotification) (ret windows.CONFIGRET) = cfgmgr32.CM_Unregister_Notification
 
 // Windows Terminal Server Functions
 //sys WTSQuerySessionInformationA(handle windows.Handle, sessionID uint32, klass uint8, buf **uint16, size *uint32) (err error) = wtsapi32.WTSQuerySessionInformationW

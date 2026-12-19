@@ -25,8 +25,10 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 var drives = []string{
@@ -75,9 +77,10 @@ func TestConvertDosDevice(t *testing.T) {
 	assert.Contains(t, files, filename)
 
 	// a fresh mapper, so the conversions above aren't served from its cache
-	m = newDevMapper()
-	m.addDevice("\\Device\\HarddiskVolume1", "C:")
-	m.addDevice("\\Device\\HarddiskVolume5", "\\Device\\HarddiskVolume5")
+	m = newTestDevMapper(
+		dosDevice{"\\Device\\HarddiskVolume1", "C:"},
+		dosDevice{"\\Device\\HarddiskVolume5", "\\Device\\HarddiskVolume5"},
+	)
 	m.sysroot = "C:\\Windows"
 
 	var tests = []struct {
@@ -100,13 +103,13 @@ func TestConvertDosDevice(t *testing.T) {
 }
 
 func TestConvertMatchesWholeDevice(t *testing.T) {
-	m := newDevMapper()
-	m.devs = nil
-	m.addDevice(`\Device\HarddiskVolume1`, "C:")
-	m.addDevice(`\Device\HarddiskVolume12`, "D:")
-	m.addDevice(`\Device\HarddiskVolume3`, "E:")
-	m.addDevice(`\Device\HarddiskVolume3`, "F:")
-	m.addDevice(`\Device\LanmanRedirector\;Z:000000000003e7f9\server\share`, "Z:")
+	m := newTestDevMapper(
+		dosDevice{`\Device\HarddiskVolume1`, "C:"},
+		dosDevice{`\Device\HarddiskVolume12`, "D:"},
+		dosDevice{`\Device\HarddiskVolume3`, "E:"},
+		dosDevice{`\Device\HarddiskVolume3`, "F:"},
+		dosDevice{`\Device\LanmanRedirector\;Z:000000000003e7f9\server\share`, "Z:"},
+	)
 
 	var tests = []struct {
 		path string
@@ -122,12 +125,11 @@ func TestConvertMatchesWholeDevice(t *testing.T) {
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, m.Convert(tt.path), tt.path)
 	}
-	assert.Len(t, m.devs, 3)
+	assert.Len(t, m.devs.Load().devs, 3)
 }
 
 func TestConvertCachesConversions(t *testing.T) {
-	m := newDevMapper()
-	m.addDevice("\\Device\\HarddiskVolume1", "C:")
+	m := newTestDevMapper(dosDevice{"\\Device\\HarddiskVolume1", "C:"})
 	m.sysroot = "C:\\Windows"
 
 	for _, path := range []string{"\\Device\\HarddiskVolume1\\Windows\\System32\\ntdll.dll", "\\SystemRoot\\System32\\ntdll.dll"} {
@@ -137,8 +139,7 @@ func TestConvertCachesConversions(t *testing.T) {
 }
 
 func TestConvertCacheCollision(t *testing.T) {
-	m := newDevMapper()
-	m.addDevice("\\Device\\HarddiskVolume1", "C:")
+	m := newTestDevMapper(dosDevice{"\\Device\\HarddiskVolume1", "C:"})
 	// more distinct paths than slots evict each other, but never mix up
 	for i := range convCacheSize * 2 {
 		path := fmt.Sprintf("\\Device\\HarddiskVolume1\\dir\\%d.dll", i)
@@ -150,9 +151,91 @@ func TestConvertCacheCollision(t *testing.T) {
 	}
 }
 
-func BenchmarkConvert(b *testing.B) {
+func TestDevMapperUpdate(t *testing.T) {
+	sys := dosDevice{`\Device\HarddiskVolume1`, "C:"}
+	usb := dosDevice{`\Device\HarddiskVolume9`, "E:"}
+	path := `\Device\HarddiskVolume9\docs\report.docx`
+
+	m := newTestDevMapper(sys)
+	now := time.Now()
+	require.Equal(t, path, m.Convert(path))
+
+	// the plugged device resolves right away
+	assert.Zero(t, m.update([]dosDevice{sys, usb}, now))
+	assert.Equal(t, `E:\docs\report.docx`, m.Convert(path))
+
+	// the removed device keeps resolving for late events
+	expiry := m.update([]dosDevice{sys}, now)
+	assert.Equal(t, now.Add(removalGrace), expiry)
+	assert.Equal(t, `E:\docs\report.docx`, m.Convert(path))
+	assert.Equal(t, expiry, m.update([]dosDevice{sys}, now.Add(removalGrace/2)))
+	assert.Equal(t, `E:\docs\report.docx`, m.Convert(path))
+
+	// and is dropped after the grace period
+	assert.Zero(t, m.update([]dosDevice{sys}, expiry))
+	assert.Equal(t, path, m.Convert(path))
+	assert.Equal(t, []dosDevice{sys}, m.devs.Load().devs)
+	assert.Empty(t, m.removed)
+
+	// a device that returns within the grace period is no longer removed
+	m.update([]dosDevice{sys, usb}, now)
+	m.update([]dosDevice{sys}, now)
+	assert.Zero(t, m.update([]dosDevice{sys, usb}, now))
+	assert.Empty(t, m.removed)
+}
+
+func TestDevMapperUpdateInvalidatesConversions(t *testing.T) {
+	sys := dosDevice{`\Device\HarddiskVolume1`, "C:"}
+	path := `\Device\HarddiskVolume9\docs\report.docx`
+
+	m := newTestDevMapper(sys, dosDevice{`\Device\HarddiskVolume9`, "E:"})
+	require.Equal(t, `E:\docs\report.docx`, m.Convert(path))
+
+	// the volume name is reused by a device mounted under another letter
+	gen := m.devs.Load().gen
+	m.update([]dosDevice{sys, {`\Device\HarddiskVolume9`, "F:"}}, time.Now())
+	assert.Equal(t, gen+1, m.devs.Load().gen)
+	assert.Equal(t, `F:\docs\report.docx`, m.Convert(path))
+
+	// an unchanged scan keeps the cached conversions
+	m.update([]dosDevice{sys, {`\Device\HarddiskVolume9`, "F:"}}, time.Now())
+	assert.Equal(t, gen+1, m.devs.Load().gen)
+}
+
+func TestDevMapperWatch(t *testing.T) {
 	m := newDevMapper()
-	m.addDevice("\\Device\\HarddiskVolume1", "C:")
+	fake := dosDevice{`\Device\HarddiskVolume999`, "Q:"}
+	scanned := m.devs.Load().devs
+
+	// the first scan retains the stale device behind the scanned ones
+	m.devs.Store(&devTable{devs: append([]dosDevice{fake}, scanned...)})
+	require.NoError(t, m.Watch())
+	require.NoError(t, m.Watch())
+	require.Eventually(t, func() bool { return m.devs.Load().gen == 1 }, 5*time.Second, 10*time.Millisecond)
+
+	// the volume notification triggers the rescan
+	m.devs.Store(&devTable{gen: 100, devs: append([]dosDevice{fake}, scanned...)})
+	onVolumeChange(0, 0, 0, 0, 0)
+	require.Eventually(t, func() bool { return m.devs.Load().gen == 101 }, 5*time.Second, 10*time.Millisecond)
+	assert.Equal(t, `Q:\a.txt`, m.Convert(`\Device\HarddiskVolume999\a.txt`))
+
+	require.NoError(t, m.Unwatch())
+	require.NoError(t, m.Unwatch())
+}
+
+// newTestDevMapper returns the mapper with the given devices in place of the scanned ones.
+func newTestDevMapper(devs ...dosDevice) *DevMapper {
+	m := newDevMapper()
+	var table []dosDevice
+	for _, d := range devs {
+		table = appendDevice(table, d.name, d.drive)
+	}
+	m.devs.Store(&devTable{devs: table})
+	return m
+}
+
+func BenchmarkConvert(b *testing.B) {
+	m := newTestDevMapper(dosDevice{"\\Device\\HarddiskVolume1", "C:"})
 	path := "\\Device\\HarddiskVolume1\\Windows\\System32\\kernelbase.dll"
 
 	b.ReportAllocs()
