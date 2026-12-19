@@ -18,6 +18,7 @@
 package rules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/rabbitstack/fibratus/pkg/compiler/lexer"
@@ -101,4 +102,39 @@ func TestMatcherDoesNotAliasOperands(t *testing.T) {
 	vals[0] = "Z"
 	assert.True(t, m.Match("a"))
 	assert.False(t, m.Match("z"))
+}
+
+func TestMembershipMatcherFold(t *testing.T) {
+	long := strings.Repeat("A", 300)
+	m, ok := NewMatcher(lexer.IIn, []string{"svchost.exe", "İstanbul", "K", strings.ToLower(long)})
+	require.True(t, ok)
+
+	tests := []struct {
+		value   string
+		matches bool
+	}{
+		{"svchost.exe", true},
+		{"SvcHost.EXE", true},
+		{"svchost.ex", false},
+		{"", false},
+		// non-ASCII values fold the way strings.ToLower does
+		{"İSTANBUL", true},
+		{"\u212a", true}, // Kelvin sign lowers to k
+		{long, true},
+		{long + "A", false},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.matches, m.Match(tt.value), tt.value)
+	}
+	assert.Zero(t, testing.AllocsPerRun(100, func() { m.Match("C:\\Windows\\System32\\SVCHOST.EXE") }))
+}
+
+func BenchmarkMembershipMatcher(b *testing.B) {
+	m, ok := NewMatcher(lexer.IIn, []string{"svchost.exe", "lsass.exe", "services.exe", "wininit.exe"})
+	require.True(b, ok)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		m.Match("C:\\Windows\\System32\\SVCHOST.EXE")
+	}
 }
