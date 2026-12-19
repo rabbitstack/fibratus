@@ -392,6 +392,45 @@ func TestCompare(t *testing.T) {
 	}
 }
 
+func TestStringFieldComparisonDoesNotAllocate(t *testing.T) {
+	tests := []struct {
+		expr    string
+		matches bool
+	}{
+		{`evt.host = 'archrabbit'`, true},
+		{`evt.host = 'kitty'`, false},
+		{`evt.host != 'kitty'`, true},
+		{`evt.host ~= 'ARCHRABBIT'`, true},
+		{`evt.host in ('kitty', 'archrabbit')`, true},
+		{`evt.host iin ('KITTY', 'ARCHRABBIT')`, true},
+		{`evt.host startswith 'arch'`, true},
+		{`evt.host endswith 'kitty'`, false},
+		{`evt.host contains 'rabb'`, true},
+		{`evt.host matches 'arch*'`, true},
+	}
+	evt := treeEvent()
+	for _, tt := range tests {
+		t.Run(tt.expr, func(t *testing.T) {
+			p, err := NewProgram("str", tt.expr, WithModel(newTreeModel()))
+			require.NoError(t, err)
+			pred := p.GetPredicate()
+			ctx := AcquireCtx()
+			defer ctx.Release()
+
+			assert.Equal(t, tt.matches, pred.Eval(evt, ctx))
+			assert.Zero(t, testing.AllocsPerRun(100, func() { pred.Eval(evt, ctx) }))
+		})
+	}
+}
+
+func TestStringFieldComparisonNotAccessible(t *testing.T) {
+	m := newTreeModel()
+	m.evaluators[fields.EvtHost].(*StringEvaluator).SetAccessible(func(*event.Event) bool { return false })
+
+	assert.False(t, evalTree(t, m, `evt.host = 'archrabbit'`, treeEvent()))
+	assert.True(t, evalTree(t, m, `evt.host = ''`, treeEvent()))
+}
+
 func BenchmarkPredicateEval(b *testing.B) {
 	p, err := NewProgram("bench", `evt.pid = 859 and (evt.host in ('kitty', 'archrabbit') or ps.args intersects ('-k'))`, WithModel(newTreeModel()))
 	require.NoError(b, err)

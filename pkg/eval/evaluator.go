@@ -67,6 +67,9 @@ func (e *FunctionArgEvaluator) Str(ctx *Context) string {
 	if e.Arg == nil {
 		return ""
 	}
+	if f, ok := e.Arg.(*StringEvaluator); ok {
+		return f.Value(ctx)
+	}
 	s, _ := e.Arg.Eval(ctx).(string)
 	return s
 }
@@ -141,7 +144,11 @@ type FieldEvaluator[T any] struct {
 
 // Eval returns the value of the field, or the default value if the field is not
 // accesible.
-func (e *FieldEvaluator[T]) Eval(ctx *Context) any {
+func (e *FieldEvaluator[T]) Eval(ctx *Context) any { return e.Value(ctx) }
+
+// Value is Eval without boxing the value into an interface. Boxing a string
+// or a slice allocates, so the consumers that know T call Value instead.
+func (e *FieldEvaluator[T]) Value(ctx *Context) T {
 	if e.accessible != nil && !e.accessible(ctx.Evt) {
 		var zero T
 		return zero
