@@ -579,6 +579,13 @@ func errDesc(err error) string {
 	return err.Error()
 }
 
+// peBufs pools the buffers the PE files are read into. ParseBytes copies all
+// it keeps, so the buffer is reused once the file is parsed. A buffer grown
+// past maxPooledPEBuf for an outlier file is left to the GC.
+var peBufs = sync.Pool{New: func() any { return new([]byte) }}
+
+const maxPooledPEBuf = 2 * 1024 * 1024
+
 func (s *FileMetadataStore) parsePE(path string, noLimit bool) (*pe.PE, error) {
 	accept := func(head []byte) error {
 		if err := isPE(head); err != nil {
@@ -592,7 +599,12 @@ func (s *FileMetadataStore) parsePE(path string, noLimit bool) (*pe.PE, error) {
 	}
 
 	const size = 8 * 1024 * 1024 // 8MB
-	data, err := sys.ReadFileWithPredicate(path, size, 1024, time.Millisecond*500, accept)
+	bp := peBufs.Get().(*[]byte)
+	defer peBufs.Put(bp)
+	data, err := sys.ReadFileWithPredicate(path, *bp, size, 1024, time.Millisecond*500, accept)
+	if cap(data) > cap(*bp) && cap(data) <= maxPooledPEBuf {
+		*bp = data[:0]
+	}
 	switch {
 	case err == nil:
 	case errors.Is(err, errNotPE), errors.Is(err, errShortFile),
