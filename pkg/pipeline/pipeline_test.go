@@ -383,18 +383,15 @@ func TestAfterCloseNothingIsAccepted(t *testing.T) {
 	}
 }
 
-func TestRecycleTrimsOversizedEvents(t *testing.T) {
-	pl := newPool(64)
+func TestRecycleReleasesCallstack(t *testing.T) {
+	pl := newPool()
 	big, small := pl.get(), pl.get()
 	big.Callstack = make([]callstack.Frame, 0, 1000)
-	small.Callstack = make([]callstack.Frame, 0, 8)
+	small.Callstack.Init(8)
 	pl.put(big)
 	pl.put(small)
-	if big.Callstack != nil {
-		t.Fatalf("oversized arrays kept: cap(params)=%d cap(callstack)=%d", cap(big.Params), cap(big.Callstack))
-	}
-	if cap(small.Callstack) != 8 {
-		t.Fatal("arrays within the limits must be kept")
+	if big.Callstack != nil || small.Callstack != nil {
+		t.Fatalf("recycled events kept frames: cap(big)=%d cap(small)=%d", cap(big.Callstack), cap(small.Callstack))
 	}
 }
 

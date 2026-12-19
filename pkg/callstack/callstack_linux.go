@@ -31,10 +31,6 @@ type Frame struct {
 	Module string
 }
 
-func (s *Callstack) Init(n int) {
-	*s = make(Callstack, 0, n)
-}
-
 func (s *Callstack) PushFrame(f Frame) {
 	*s = append(*s, f)
 }

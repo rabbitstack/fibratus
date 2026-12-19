@@ -38,6 +38,7 @@ import (
 	"github.com/golang/groupcache/singleflight"
 	"github.com/rabbitstack/fibratus/pkg/pe"
 	"github.com/rabbitstack/fibratus/pkg/sys"
+	"github.com/rabbitstack/fibratus/pkg/util/ntstatus"
 	"github.com/rabbitstack/fibratus/pkg/util/wildcard"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/windows"
@@ -579,6 +580,13 @@ func errDesc(err error) string {
 	return err.Error()
 }
 
+// peBufs pools the buffers the PE files are read into. ParseBytes copies all
+// it keeps, so the buffer is reused once the file is parsed. A buffer grown
+// past maxPooledPEBuf for an outlier file is left to the GC.
+var peBufs = sync.Pool{New: func() any { return new([]byte) }}
+
+const maxPooledPEBuf = 2 * 1024 * 1024
+
 func (s *FileMetadataStore) parsePE(path string, noLimit bool) (*pe.PE, error) {
 	accept := func(head []byte) error {
 		if err := isPE(head); err != nil {
@@ -592,7 +600,12 @@ func (s *FileMetadataStore) parsePE(path string, noLimit bool) (*pe.PE, error) {
 	}
 
 	const size = 8 * 1024 * 1024 // 8MB
-	data, err := sys.ReadFileWithPredicate(path, size, 1024, time.Millisecond*500, accept)
+	bp := peBufs.Get().(*[]byte)
+	defer peBufs.Put(bp)
+	data, err := sys.ReadFileWithPredicate(path, *bp, size, 1024, time.Millisecond*500, accept)
+	if cap(data) > cap(*bp) && cap(data) <= maxPooledPEBuf {
+		*bp = data[:0]
+	}
 	switch {
 	case err == nil:
 	case errors.Is(err, errNotPE), errors.Is(err, errShortFile),
@@ -633,17 +646,16 @@ func isPE(h []byte) error {
 	return nil
 }
 
-// GetFileType returns the underlying file type. The opts parameter corresponds to the NtCreateFile CreateOptions argument
-// that specifies the options to be applied when creating or opening the file.
-func GetFileType(filename string, opts uint32) FileType {
+// GetFileType returns the underlying file type. The opts and status parameters correspond to the NtCreateFile
+// CreateOptions argument that specifies the options to be applied when creating or opening the file, and to the
+// NT status the call completed with.
+func GetFileType(filename string, opts, status uint32) FileType {
 	if filename == "" {
 		return Other
 	}
-	// if the CreateOptions argument of the NtCreateFile syscall has been invoked
-	// with the FILE_DIRECTORY_FILE flag, it is likely that the target file object
-	// is a directory. We ensure that by calling the API function for checking whether
-	// the path name is truly a directory
-	if (opts&directoryFile) != 0 && sys.PathIsDirectory(filename) {
+	// the create with the FILE_DIRECTORY_FILE flag fails unless the target is a directory, so
+	// its success proves it. A reparsed create hasn't reached the final target, so it doesn't
+	if (opts&directoryFile) != 0 && ntstatus.IsSuccess(status) && windows.NTStatus(status) != windows.STATUS_REPARSE {
 		return Directory
 	}
 	// FILE_DIRECTORY_FILE flag only gives us a hint on the CreateFile op outcome. If this flag is

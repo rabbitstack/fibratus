@@ -130,8 +130,7 @@ func (e *Event) Reset() {
 	e.Type = 0
 	e.Host = ""
 
-	clear(e.Callstack)
-	e.Callstack = e.Callstack[:0]
+	e.Callstack.Release()
 
 	clear(e.Params)
 	e.Params = e.Params[:0]
@@ -145,34 +144,35 @@ func (e *Event) Reset() {
 // recycled the original (sequence rules, async sinks, anything that outlives
 // the handler call). PS is shared by design as it belongs to the state store.
 func (e *Event) Clone() *Event {
-	c := &Event{
-		Seq:       e.Seq,
-		Timestamp: e.Timestamp,
-		PID:       e.PID,
-		Tid:       e.Tid,
-		Evasions:  e.Evasions,
-		Type:      e.Type,
-		CPU:       e.CPU,
-		Host:      e.Host,
-		PS:        e.PS,
+	c := &Event{}
+	e.CopyTo(c)
+	return c
+}
+
+// CopyTo makes c the deep copy of the event that Clone returns, but reuses
+// the storage of c. The callers that keep many events, such as the callstack
+// linker, recycle them this way instead of allocating a clone per event.
+func (e *Event) CopyTo(c *Event) {
+	c.Seq, c.Timestamp = e.Seq, e.Timestamp
+	c.PID, c.Tid, c.Evasions, c.CPU = e.PID, e.Tid, e.Evasions, e.CPU
+	c.Type, c.Host, c.PS = e.Type, e.Host, e.PS
+
+	c.Params = append(c.Params[:0], e.Params...)
+	for i := range c.Params {
+		c.Params[i].Value = c.Params[i].Value.Clone()
 	}
 
-	if len(e.Params) > 0 {
-		c.Params = e.Params.Clone()
-	}
+	c.Callstack = append(c.Callstack[:0], e.Callstack...)
 
-	if len(e.Callstack) > 0 {
-		c.Callstack = append(make([]callstack.Frame, 0, len(e.Callstack)), e.Callstack...)
-	}
-
+	clear(c.Metadata)
 	e.mmux.RLock()
 	if len(e.Metadata) > 0 {
-		c.Metadata = make(map[MetadataKey]any, len(e.Metadata))
+		if c.Metadata == nil {
+			c.Metadata = make(map[MetadataKey]any, len(e.Metadata))
+		}
 		maps.Copy(c.Metadata, e.Metadata)
 	}
 	e.mmux.RUnlock()
-
-	return c
 }
 
 // String returns event's string representation.

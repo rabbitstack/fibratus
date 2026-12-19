@@ -165,43 +165,52 @@ func TestReadFileWithPredicate(t *testing.T) {
 		},
 	}
 
+	// the file is read into no buffer, one that is too small and one that fits
+	dsts := []struct {
+		name string
+		buf  []byte
+	}{{"nil", nil}, {"small", make([]byte, 0, 64)}, {"large", make([]byte, 0, 4<<20)}}
+
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "missing.bin")
-			if !tt.missing {
-				path = writeTemp(t, tt.content)
-			}
-
-			var (
-				calls int
-				head  []byte
-			)
-			var accept func([]byte) error
-			if tt.useAccept {
-				accept = func(h []byte) error {
-					calls++
-					head = append([]byte(nil), h...) // copy: h aliases the read buffer
-					return tt.acceptErr
+		for _, d := range dsts {
+			t.Run(tt.name+"/"+d.name, func(t *testing.T) {
+				dst := d.buf
+				path := filepath.Join(t.TempDir(), "missing.bin")
+				if !tt.missing {
+					path = writeTemp(t, tt.content)
 				}
-			}
 
-			b, err := ReadFileWithPredicate(path, tt.size, tt.probe, time.Second, accept)
-			if tt.err != nil {
-				require.ErrorIs(t, err, tt.err)
-			} else {
-				require.NoError(t, err)
-			}
-			require.Equal(t, tt.b, b)
+				var (
+					calls int
+					head  []byte
+				)
+				var accept func([]byte) error
+				if tt.useAccept {
+					accept = func(h []byte) error {
+						calls++
+						head = append([]byte(nil), h...) // copy: h aliases the read buffer
+						return tt.acceptErr
+					}
+				}
 
-			if tt.headLen < 0 {
-				require.Zero(t, calls, "accept must not be called")
-				return
-			}
-			require.Equal(t, 1, calls, "accept must be called exactly once")
-			require.Len(t, head, tt.headLen)
-			// the head must be a prefix of the file, not garbage from a later offset
-			require.Equal(t, tt.content[:tt.headLen], head)
-		})
+				b, err := ReadFileWithPredicate(path, dst, tt.size, tt.probe, time.Second, accept)
+				if tt.err != nil {
+					require.ErrorIs(t, err, tt.err)
+				} else {
+					require.NoError(t, err)
+				}
+				require.Equal(t, tt.b, b)
+
+				if tt.headLen < 0 {
+					require.Zero(t, calls, "accept must not be called")
+					return
+				}
+				require.Equal(t, 1, calls, "accept must be called exactly once")
+				require.Len(t, head, tt.headLen)
+				// the head must be a prefix of the file, not garbage from a later offset
+				require.Equal(t, tt.content[:tt.headLen], head)
+			})
+		}
 	}
 }
 
@@ -216,7 +225,17 @@ func TestReadFileProbeWhileWriterHoldsHandle(t *testing.T) {
 	_, err = f.Write(payload(2048))
 	require.NoError(t, err)
 
-	b, err := ReadFileWithPredicate(path, 1<<20, 1024, time.Second, func([]byte) error { return nil })
+	b, err := ReadFileWithPredicate(path, nil, 1<<20, 1024, time.Second, func([]byte) error { return nil })
 	require.NoError(t, err)
 	require.Equal(t, payload(2048), b)
+}
+
+func TestReadFileWithPredicateReusesBuffer(t *testing.T) {
+	path := writeTemp(t, payload(5000))
+	dst := make([]byte, 0, 8192)
+
+	b, err := ReadFileWithPredicate(path, dst, 1<<20, 1024, time.Second, func([]byte) error { return nil })
+	require.NoError(t, err)
+	require.Equal(t, payload(5000), b)
+	require.Same(t, &dst[:1][0], &b[0])
 }

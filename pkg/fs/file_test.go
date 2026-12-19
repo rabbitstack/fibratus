@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/time/rate"
 )
 
@@ -1009,31 +1010,66 @@ func TestRateLimiterGuardsOnlyTheFullRead(t *testing.T) {
 }
 
 func TestGetFileType(t *testing.T) {
+	const (
+		statusSuccess        = 0x0
+		statusReparse        = 0x104
+		statusOplockProgress = 0x108
+		statusNotADirectory  = 0xC0000103
+	)
 	var tests = []struct {
+		name     string
 		filename string
 		opts     uint32
+		status   uint32
 		wants    FileType
 	}{
-		{
-			`_fixtures`,
-			16777249,
-			Directory,
-		},
-		{
-			`_fixtures`,
-			25165857,
-			Directory,
-		},
-		{
-			`C:\Users\bunny\AppData\Local\Mozilla\Firefox\Profiles\profile1.tmp`,
-			18874368,
-			Regular,
-		},
+		{"directory create succeeded", `C:\Windows\System32\drivers.d`, 0x21, statusSuccess, Directory},
+		{"directory create with informational status", `C:\Windows\System32\drivers.d`, 0x21, statusOplockProgress, Directory},
+		{"directory create reparsed", `C:\Users\bunny\link.tmp`, 0x21, statusReparse, Regular},
+		{"directory create failed", `C:\Users\bunny\notes.txt`, 0x21, statusNotADirectory, Regular},
+		{"no directory flag", `C:\Users\bunny\AppData\Local\Mozilla\Firefox\Profiles\profile1.tmp`, 0x120000, statusSuccess, Regular},
+		{"no extension", `C:\Users\bunny\Documents`, 0, statusSuccess, Directory},
+		{"empty path", ``, 0x21, statusSuccess, Other},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.filename, func(t *testing.T) {
-			assert.Equal(t, tt.wants, GetFileType(tt.filename, tt.opts))
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.wants, GetFileType(tt.filename, tt.opts, tt.status))
 		})
+	}
+}
+
+func BenchmarkGetFileTypeDirectory(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		GetFileType(`C:\Windows\System32`, 0x21, 0)
+	}
+}
+
+func TestParsePEReusesBuffer(t *testing.T) {
+	s := newTestStore()
+
+	exe, err := s.parsePE(system32(t, "cmd.exe"), true)
+	require.NoError(t, err)
+	want := exe.String()
+
+	// the second file is read into the buffer the first one was parsed from
+	dll, err := s.parsePE(system32(t, "kernel32.dll"), true)
+	require.NoError(t, err)
+
+	assert.Equal(t, want, exe.String())
+	assert.True(t, exe.IsExecutable)
+	assert.True(t, dll.IsDLL)
+}
+
+func BenchmarkParsePE(b *testing.B) {
+	s := newTestStore()
+	path := filepath.Join(os.Getenv("SystemRoot"), "System32", "kernel32.dll")
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := s.parsePE(path, true); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

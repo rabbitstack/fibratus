@@ -19,6 +19,8 @@
 package symbolize
 
 import (
+	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -28,29 +30,54 @@ import (
 )
 
 // ModuleExports contains exports for the specific module
-// indexed by RVA (Relative Virtual Address).
+// sorted by RVA (Relative Virtual Address).
 type ModuleExports struct {
-	exps map[uint32]string
+	rvas []uint32
+	syms []string // the symbol of the export at the same index of rvas
+}
+
+// newModuleExports sorts the exports by RVA, so the symbol of a frame
+// is found with a binary search instead of a scan of all exports.
+func newModuleExports(exps map[uint32]string) *ModuleExports {
+	m := &ModuleExports{rvas: make([]uint32, 0, len(exps)), syms: make([]string, len(exps))}
+	for rva := range exps {
+		m.rvas = append(m.rvas, rva)
+	}
+	slices.Sort(m.rvas)
+	for i, rva := range m.rvas {
+		m.syms[i] = exps[rva]
+	}
+	return m
 }
 
 // SymbolFromRVA finds the closest export address before RVA.
 func (m *ModuleExports) SymbolFromRVA(rva va.Address) string {
-	var exp uint32
-	for f := range m.exps {
-		if uint64(f) <= rva.Uint64() {
-			if exp < f {
-				exp = f
-			}
+	i := len(m.rvas)
+	if rva.Uint64() <= math.MaxUint32 {
+		var found bool
+		if i, found = slices.BinarySearch(m.rvas, uint32(rva.Uint64())); found {
+			i++
 		}
 	}
-	if exp != 0 {
-		sym, ok := m.exps[exp]
-		if ok && sym == "" {
-			return "?"
-		}
-		return sym
+	// the export at i-1 is the last one at or before the RVA
+	if i == 0 || m.rvas[i-1] == 0 {
+		return ""
 	}
-	return ""
+	if m.syms[i-1] == "" {
+		return "?"
+	}
+	return m.syms[i-1]
+}
+
+// Len returns the number of exports.
+func (m *ModuleExports) Len() int { return len(m.rvas) }
+
+// RVARange returns the lowest and the highest export RVA.
+func (m *ModuleExports) RVARange() (uint32, uint32) {
+	if len(m.rvas) == 0 {
+		return 0, 0
+	}
+	return m.rvas[0], m.rvas[len(m.rvas)-1]
 }
 
 // ExportsDirectoryCache stores the cached module exports extracted
@@ -92,7 +119,7 @@ func (c *ExportsDirectoryCache) Exports(mod string) (*ModuleExports, bool) {
 	}
 	c.Lock()
 	defer c.Unlock()
-	exports = &ModuleExports{exps: pe.Exports}
+	exports = newModuleExports(pe.Exports)
 	c.exports[mod] = exports
 	return exports, true
 }
