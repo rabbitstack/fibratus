@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/rabbitstack/fibratus/pkg/compiler/ast"
@@ -484,6 +486,102 @@ func TestStringFieldComparisonNotAccessible(t *testing.T) {
 	assert.True(t, evalTree(t, m, `evt.host = ''`, treeEvent()))
 }
 
+func TestMembershipSetMatchesTheListScan(t *testing.T) {
+	long := strings.Repeat("A", foldBufSize+1)
+	lists := [][]string{
+		{"cmd.exe", "PowerShell.exe", "pwsh.exe", "wscript.exe"},
+		{"k.dll", "s.dll", "a.dll", strings.ToLower(long)},
+		// the non-ASCII list is scanned
+		{"\u212a.dll", "stra\u00dfe.dll", "x.dll", "y.dll"},
+		// the short list is scanned
+		{"cmd.exe", "pwsh.exe"},
+	}
+	values := []string{
+		"cmd.exe", "CMD.EXE", "powershell.exe", "pwsh", "", long,
+		"\u212a.dll", "K.dll", "k.dll", "\u017f.dll", "STRASSE.dll", "Stra\u00dfe.DLL",
+	}
+	for _, list := range lists {
+		for _, op := range []lexer.Token{lexer.In, lexer.IIn} {
+			set := newStringSet(list, op == lexer.IIn)
+			for _, v := range values {
+				want := slices.ContainsFunc(list, func(s string) bool {
+					return s == v || (op == lexer.IIn && strings.EqualFold(s, v))
+				})
+				c := &Comparison{Op: op, set: set}
+				assert.Equal(t, want, c.str(op, v, list), "%s %q in %q", op, v, list)
+				assert.Equal(t, want, c.strings(op, []string{"other", v}, list), "%s [%q] in %q", op, v, list)
+			}
+		}
+	}
+}
+
+func TestMembershipSetIsUsedForLongASCIILists(t *testing.T) {
+	m := newTreeModel()
+	for _, tt := range []struct {
+		expr string
+		set  bool
+	}{
+		{`evt.host iin ('a', 'b', 'c', 'd')`, true},
+		{`evt.host in ('a', 'b', 'c', 'd')`, true},
+		{`ps.args iin ('a', 'b', 'c', 'd')`, true},
+		{`evt.host iin ('a', 'b')`, false},
+		{`evt.host iin ('a', 'b', 'c', 'dü')`, false},
+		{`evt.host in ('a', 'b', 'c', 'dü')`, true},
+	} {
+		p, err := NewProgram("t", tt.expr, WithModel(m))
+		require.NoError(t, err)
+		c := p.GetPredicate().root.(*Comparison)
+		assert.Equal(t, tt.set, c.set != nil, tt.expr)
+	}
+}
+
+func TestMembershipAndNumberComparisonsDoNotAllocate(t *testing.T) {
+	m := newTreeModel()
+	evt := treeEvent()
+	evt.Seq = 1 << 40
+	evt.Host = "System.Management.AUTOMATION.dll"
+	ctx := AcquireCtx()
+	defer ctx.Release()
+	for _, expr := range []string{
+		`evt.host iin ('a.dll', 'b.dll', 'c.dll', 'system.management.automation.dll')`,
+		`evt.host in ('a.dll', 'b.dll', 'c.dll', 'd.dll')`,
+		`evt.seq = 1099511627776`,
+		`evt.seq >= 1099511627776`,
+		`evt.tid > 1000`,
+	} {
+		p, err := NewProgram("t", expr, WithModel(m))
+		require.NoError(t, err)
+		pred := p.GetPredicate()
+		require.True(t, pred.Eval(evt, ctx) || !strings.Contains(expr, "iin"), expr)
+		assert.Zero(t, testing.AllocsPerRun(100, func() { pred.Eval(evt, ctx) }), expr)
+	}
+}
+
+func TestNumberFieldComparison(t *testing.T) {
+	m := newTreeModel()
+	evt := treeEvent()
+	var tests = []struct {
+		expr string
+		want bool
+	}{
+		{`evt.seq = 2`, true},
+		{`evt.seq != 2`, false},
+		{`evt.seq < 3`, true},
+		{`evt.seq = 2.0`, true},
+		{`evt.seq = '2'`, false},
+		{`evt.tid >= 2484`, true},
+		{`evt.tid in ('1', '2484')`, true},
+		{`evt.tid in ('1', '2')`, false},
+		{`evt.cpu = 1`, true},
+		{`evt.cpu contains 1`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.expr, func(t *testing.T) {
+			assert.Equal(t, tt.want, evalTree(t, m, tt.expr, evt))
+		})
+	}
+}
+
 func BenchmarkPredicateEval(b *testing.B) {
 	p, err := NewProgram("bench", `evt.pid = 859 and (evt.host in ('kitty', 'archrabbit') or ps.args intersects ('-k'))`, WithModel(newTreeModel()))
 	require.NoError(b, err)
@@ -495,6 +593,39 @@ func BenchmarkPredicateEval(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		pred.Eval(evt, ctx)
+	}
+}
+
+func BenchmarkComparison(b *testing.B) {
+	const dlls = `'winhttp.dll', 'clr.dll', 'bcrypt.dll', 'bcryptprimitives.dll', 'wininet.dll', 'taskschd.dll', 'dnsapi.dll', 'coreclr.dll', 'ws2_32.dll', 'wmiutils.dll', 'vaultcli.dll', 'System.Management.Automation.dll', 'psapi.dll', 'mstscax.dll', 'dsquery.dll', 'mstask.dll', 'bitsproxy.dll'`
+	var tests = []struct {
+		name, expr, host string
+	}{
+		{"iin 2 miss", `evt.host iin ('cmd.exe', 'powershell.exe')`, "Zed.exe"},
+		{"iin 2 hit", `evt.host iin ('cmd.exe', 'powershell.exe')`, "PowerShell.exe"},
+		{"iin 4 miss", `evt.host iin ('cmd.exe', 'powershell.exe', 'pwsh.exe', 'wscript.exe')`, "Zed.exe"},
+		{"iin 17 miss", `evt.host iin (` + dlls + `)`, "Zed.exe"},
+		{"iin 17 hit", `evt.host iin (` + dlls + `)`, "System.Management.AUTOMATION.dll"},
+		{"in 17 miss", `evt.host in (` + dlls + `)`, "Zed.exe"},
+		{"slice iin 17 miss", `ps.args iin (` + dlls + `)`, "Zed.exe"},
+		{"uint64 eq", `evt.seq = 1099511627776`, ""},
+		{"uint32 gt", `evt.tid > 1000`, ""},
+	}
+	for _, tt := range tests {
+		b.Run(tt.name, func(b *testing.B) {
+			p, err := NewProgram("bench", tt.expr, WithModel(newTreeModel()))
+			require.NoError(b, err)
+			pred := p.GetPredicate()
+			evt := treeEvent()
+			evt.Host = tt.host
+			evt.Seq = 1 << 40
+			ctx := AcquireCtx()
+			defer ctx.Release()
+			b.ReportAllocs()
+			for b.Loop() {
+				pred.Eval(evt, ctx)
+			}
+		})
 	}
 }
 
