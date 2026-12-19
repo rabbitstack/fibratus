@@ -152,7 +152,9 @@ func (t *Tree) compileNode(expr ast.Expr) (Evaluator, error) {
 }
 
 func (*Tree) compileComparison(op lexer.Token, lhs, rhs Evaluator) *Comparison {
-	return &Comparison{Op: op, LHS: lhs, RHS: rhs, matcher: newStringMatcher(op)}
+	c := &Comparison{Op: op, LHS: lhs, RHS: rhs, matcher: newStringMatcher(op)}
+	c.lstr, _ = lhs.(*StringEvaluator)
+	return c
 }
 
 // compileNotNode compiles the negation. Only the operands below can be negated, and
@@ -351,9 +353,15 @@ type Comparison struct {
 	Op       lexer.Token
 	LHS, RHS OperandEvaluator
 	matcher  StringMatcher
+	// lstr is LHS when it reads a string field. The string is compared
+	// without boxing it, which would allocate on every evaluation.
+	lstr *StringEvaluator
 }
 
 func (c *Comparison) Eval(ctx *Context) any {
+	if c.lstr != nil {
+		return c.str(c.Op, c.lstr.Value(ctx), c.RHS.Eval(ctx))
+	}
 	lhs, rhs := c.LHS.Eval(ctx), c.RHS.Eval(ctx)
 	switch {
 	case lhs == nil && rhs != nil:
