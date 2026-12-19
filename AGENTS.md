@@ -49,7 +49,8 @@ Example of the expected density, structure, and style can be observed in the sou
 
 - Windows (ETW) is the mature backend. Linux (eBPF, `internal/ebpf` and `pkg/probe/probe_linux.go`) is young and has gaps, but it is a first-class target and will be built out. Don't regress either, and don't assume Windows-only behaviour in shared code.
 - Keep platform-neutral logic in unsuffixed files. Platform code goes in `_windows.go` / `_linux.go` files (or `//go:build` constraints), with a stub when the other platform needs the symbol. Embrace the current platform isolation principles with base types encapsulating the shared boundaries. For example, `BaseConfig`.
-- Check both platforms compile: `GOOS=windows go build ./...` and `GOOS=linux go build ./...`.
+- Check both platforms compile: `GOOS=windows go build ./...` and `GOOS=linux go build ./cmd/fibratus`. Some Windows-only packages have no Linux stubs, so `GOOS=linux go build ./...` fails.
+- Declare every Windows API the sensor calls in `pkg/sys` (ETW APIs in `pkg/sys/etw`) as a `//sys` directive in `syscall.go`, and regenerate `zsyscall_windows.go` with `go generate` (`mkwinsyscall`). Never hand-edit the generated file or call `windows.NewLazySystemDLL`/`NewProc` outside it in non-test code. Use `golang.org/x/sys/windows` directly when it already exports the API. Put the structs, constants and thin wrappers next to the directives in `pkg/sys`, so the higher packages never deal with raw handles or return codes.
 - Optional features sit behind build tags: `filament`, `cap`, `yara`. Default builds must not require cgo. Tagged files need a `!tag` counterpart (see `pkg/yara/scanner_unsupported.go`).
 
 ## Layout
@@ -58,7 +59,7 @@ Example of the expected density, structure, and style can be observed in the sou
 - `pkg/`: main source. The core packages are `probe` (the platform event source), `pipeline` (event pool and reorderer), `probehandlers` (handler IDs), `event`, `filter`, `rules`, `ps`, `symbolize`, `yara`, `cap`, `aggregator`, `outputs` and `alertsender`.
 - `pkg/sys/etw` and `pkg/sys/ebpf` define the raw records and `pkg/sys` contains low-level OS API code
 - `internal/etw` and `internal/ebpf` are thin layers over the trace sessions and the eBPF programs. None of them know about events or process state.
-- `internal/bootstrap` wires the probe, handlers and consumers together. `internal/evasion` is the evasion scanner handler.
+- `internal/app` wires the probe, handlers and consumers together. `Sensor` is the detection service and `CLI` the interactive commands, so sensor-only behaviour goes in `Sensor.Run` and `Sensor.Shutdown`. `internal/evasion` is the evasion scanner handler.
 - `rules/`: detection rules (YAML files) and macros.
 - `filaments/`: Python filaments.
 - `configs/`: shipped configuration.
@@ -157,7 +158,7 @@ Fibratus runs privileged on production hosts and is itself a target. Design for 
 - **Reuse before writing.** Search before you add. Check the standard library (`slices`, `maps`, `strings`, `sync/atomic`), `pkg/util/*` (wildcard, sets, bitmap, bytes, stringcache, hashers and friends), and the dependencies already in `go.mod`. Extend an existing helper rather than writing a near-duplicate, and consolidate if you find two copies. The same applies to rules: pull in a macro before spelling out a raw condition. A new dependency is the last resort and needs a human decision.
 - **Patterns must earn their place.** Introduce an abstraction only for a problem the code has today: a second implementation, a seam a test actually needs, or a measured win. No factories, builders, registries, or single-implementation interfaces "for the future". Plain functions and structs are the default. Anything that adds indirection on a hot path must be justified by a benchmark, and a non-obvious pattern gets a one-line comment saying why it is there.
 - Respect the event flow (see Layout). New behaviour belongs in the stage that owns it, not in a shortcut across stages.
-- **Extend the sensor through the probe contracts** in `pkg/probe/consumer.go`. Give each implementation a `probehandlers.ID` and register it in `internal/bootstrap` with `AddEventHandler` or `AddEventConsumer`.
+- **Extend the sensor through the probe contracts** in `pkg/probe/consumer.go`. Give each implementation a `probehandlers.ID` and register it in `internal/app` with `AddEventHandler` or `AddEventConsumer`.
   - `EventHandler` sees every event synchronously on the probe's dispatch goroutine, in registration order. The first error stops the dispatch. Order matters, so the symbolizer is registered before the rule engine. Use it only for cheap, order-sensitive work.
   - `EventConsumerHandler` gets only the types in `EventTypes()`, on its own goroutine, through a queue sized by `ChanSize()`. The probe sends it a clone and drops the event when the queue is full. Use it for slow, bursty or I/O-bound work.
   - The pipeline recycles an event as soon as `Handle` returns. Anything that keeps an event past the call, must `Clone()` it first.
