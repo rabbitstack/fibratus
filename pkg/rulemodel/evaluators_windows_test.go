@@ -29,6 +29,7 @@ import (
 
 	"github.com/rabbitstack/fibratus/internal/evasion"
 	"github.com/rabbitstack/fibratus/pkg/callstack"
+	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
@@ -839,4 +840,93 @@ func TestDNSFieldEvaluators(t *testing.T) {
 		{`dns.rcode = 'NOERROR'`, true},
 		{`dns.answers in ('incoming.telemetry.mozilla.org')`, true},
 	})
+}
+
+func TestCallstackSliceFieldEvaluators(t *testing.T) {
+	for _, f := range []fields.Field{fields.ThreadCallstackModules, fields.ThreadCallstackSymbols} {
+		ev, err := GetEvaluatorWithArg(f, "")
+		require.NoError(t, err)
+		assert.IsType(t, &eval.StringSliceEvaluator{}, ev, f)
+
+		ev, err = GetEvaluatorWithArg(f, "3")
+		require.NoError(t, err)
+		assert.IsType(t, &eval.StringEvaluator{}, ev, f)
+	}
+}
+
+func TestCallstackSliceFieldsResolvedOncePerEvent(t *testing.T) {
+	var modules, symbols int
+	modulesResolve, symbolsResolve := callstackModulesResolver.Resolve, callstackSymbolsResolver.Resolve
+	callstackModulesResolver.Resolve = func(e *event.Event) []string { modules++; return modulesResolve(e) }
+	callstackSymbolsResolver.Resolve = func(e *event.Event) []string { symbols++; return symbolsResolve(e) }
+	defer func() {
+		callstackModulesResolver.Resolve, callstackSymbolsResolver.Resolve = modulesResolve, symbolsResolve
+	}()
+
+	var preds []*eval.Predicate
+	for _, expr := range []string{
+		`thread.callstack.symbols imatches ('ntdll.dll!Function0')`,
+		`thread.callstack.symbols iin ('xul.dll!Function2')`,
+		`thread.callstack.modules imatches ('?:\\Program Files\\*')`,
+		`thread.callstack.modules in ('C:\\Windows\\System32\\ntdll.dll')`,
+	} {
+		p, err := eval.NewProgram("t", expr, eval.WithModel(New()))
+		require.NoError(t, err, expr)
+		preds = append(preds, p.GetPredicate())
+	}
+
+	evt := newDeepStackEvent()
+	for range 2 {
+		ctx := eval.AcquireCtx()
+		for _, p := range preds {
+			assert.True(t, p.Eval(evt, ctx))
+		}
+		ctx.Release()
+	}
+	assert.Equal(t, 2, modules, "built once for each event")
+	assert.Equal(t, 2, symbols, "built once for each event")
+}
+
+// newDeepStackEvent builds the process creation event with the 45 frames deep
+// callstack, which is the typical depth of the stacks the rules inspect.
+func newDeepStackEvent() *event.Event {
+	mods := []string{`C:\Windows\System32\ntdll.dll`, `C:\Windows\System32\KernelBase.dll`, `C:\Program Files\Mozilla Firefox\xul.dll`}
+	evt := &event.Event{Type: event.CreateProcess, PID: 1024, PS: &pstypes.PS{PID: 1024, Name: "firefox.exe"}}
+	for i := range 45 {
+		evt.Callstack.PushFrame(callstack.Frame{Addr: va.Address(0x7ffb5c1d0000 + i*0x10), Module: mods[i%len(mods)], Symbol: fmt.Sprintf("Function%d", i)})
+	}
+	return evt
+}
+
+// BenchmarkCallstackSliceFields evaluates the rules that read the callstack
+// modules and symbols against the same event, the way the rule set does.
+func BenchmarkCallstackSliceFields(b *testing.B) {
+	exprs := []string{
+		`thread.callstack.symbols imatches ('ntdll.dll!NtCreateUserProcess', 'KernelBase.dll!CreateProcessInternalW')`,
+		`thread.callstack.symbols imatches ('*!MiniDumpWriteDump')`,
+		`thread.callstack.symbols imatches ('*!NtWriteVirtualMemory')`,
+		`thread.callstack.symbols imatches ('kernel32.dll!LoadLibrary*')`,
+		`thread.callstack.symbols imatches ('*!RtlCreateUserThread', '*!NtQueueApcThread*')`,
+		`thread.callstack.symbols imatches ('ws2_32.dll!*')`,
+		`thread.callstack.symbols iin ('ntdll.dll!ZwSetContextThread')`,
+		`thread.callstack.symbols imatches ('*!SetWindowsHookEx*')`,
+		`thread.callstack.modules imatches ('?:\\Windows\\Microsoft.NET\\*')`,
+		`thread.callstack.modules imatches ('?:\\Users\\*\\AppData\\*')`,
+	}
+	preds := make([]*eval.Predicate, len(exprs))
+	for i, expr := range exprs {
+		p, err := eval.NewProgram("bench", expr, eval.WithModel(New()))
+		require.NoError(b, err, expr)
+		preds[i] = p.GetPredicate()
+	}
+	evt := newDeepStackEvent()
+
+	b.ReportAllocs()
+	for b.Loop() {
+		ctx := eval.AcquireCtx()
+		for _, p := range preds {
+			p.Eval(evt, ctx)
+		}
+		ctx.Release()
+	}
 }
