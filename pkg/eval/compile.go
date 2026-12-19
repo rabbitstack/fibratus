@@ -32,6 +32,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/compiler/lexer"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	"github.com/rabbitstack/fibratus/pkg/util/stringcase"
 	"github.com/rabbitstack/fibratus/pkg/util/wildcard"
 )
 
@@ -155,7 +156,41 @@ func (*Tree) compileComparison(op lexer.Token, lhs, rhs Evaluator) *Comparison {
 	c := &Comparison{Op: op, LHS: lhs, RHS: rhs, matcher: newStringMatcher(op)}
 	c.lstr, _ = lhs.(*StringEvaluator)
 	c.lstrs, _ = lhs.(*StringSliceEvaluator)
+	c.lnum = numberField(lhs)
+	if r, ok := rhs.(*ConstEvaluator); ok && (op == lexer.In || op == lexer.IIn) {
+		if list, ok := r.Value.([]string); ok {
+			c.set = newStringSet(list, op == lexer.IIn)
+		}
+	}
 	return c
+}
+
+// numberField returns the function that reads the numeric field without boxing
+// its value, or nil if the evaluator doesn't read a number.
+func numberField(ev Evaluator) func(*Context) (number, width) {
+	switch e := ev.(type) {
+	case *Uint8Evaluator:
+		return func(ctx *Context) (number, width) {
+			return number{kind: kindUnsigned, u: uint64(e.Value(ctx))}, wUint8
+		}
+	case *Uint16Evaluator:
+		return func(ctx *Context) (number, width) {
+			return number{kind: kindUnsigned, u: uint64(e.Value(ctx))}, wUint16
+		}
+	case *Uint32Evaluator:
+		return func(ctx *Context) (number, width) {
+			return number{kind: kindUnsigned, u: uint64(e.Value(ctx))}, wUint32
+		}
+	case *Uint64Evaluator:
+		return func(ctx *Context) (number, width) {
+			return number{kind: kindUnsigned, u: e.Value(ctx)}, wUint64
+		}
+	case *Int64Evaluator:
+		return func(ctx *Context) (number, width) {
+			return number{kind: kindSigned, i: e.Value(ctx)}, wInt64
+		}
+	}
+	return nil
 }
 
 // compileNotNode compiles the negation. Only the operands below can be negated, and
@@ -359,6 +394,11 @@ type Comparison struct {
 	// evaluation.
 	lstr  *StringEvaluator
 	lstrs *StringSliceEvaluator
+	// lnum reads LHS when it is a numeric field, so the number isn't boxed
+	lnum func(*Context) (number, width)
+	// set holds the list of the in and iin operators, so the membership is a
+	// lookup instead of a scan of the list
+	set *stringSet
 }
 
 func (c *Comparison) Eval(ctx *Context) any {
@@ -367,6 +407,9 @@ func (c *Comparison) Eval(ctx *Context) any {
 		return c.str(c.Op, c.lstr.Value(ctx), c.RHS.Eval(ctx))
 	case c.lstrs != nil:
 		return c.strings(c.Op, c.lstrs.Value(ctx), c.RHS.Eval(ctx))
+	case c.lnum != nil:
+		l, lw := c.lnum(ctx)
+		return compareNumber(c.Op, l, lw, c.RHS.Eval(ctx))
 	}
 	lhs, rhs := c.LHS.Eval(ctx), c.RHS.Eval(ctx)
 	switch {
@@ -489,6 +532,10 @@ func (*Comparison) number(op lexer.Token, lhs, rhs any) bool {
 	if !ok {
 		return false
 	}
+	return compareNumber(op, l, lw, rhs)
+}
+
+func compareNumber(op lexer.Token, l number, lw width, rhs any) bool {
 	if op == lexer.In {
 		return numberIn(l, lw, rhs)
 	}
@@ -722,6 +769,9 @@ func (c *Comparison) str(op lexer.Token, l string, rhs any) bool {
 		}
 		return l != r
 	case lexer.In, lexer.IIn:
+		if c.set != nil {
+			return c.set.contains(l)
+		}
 		list, ok := rhs.([]string)
 		if !ok {
 			return false
@@ -756,6 +806,9 @@ func (c *Comparison) strings(op lexer.Token, l []string, rhs any) bool {
 		}
 		return true
 	case lexer.In, lexer.IIn:
+		if c.set != nil {
+			return slices.ContainsFunc(l, c.set.contains)
+		}
 		eq := func(a, b string) bool { return a == b }
 		if op == lexer.IIn {
 			eq = strings.EqualFold
@@ -809,6 +862,63 @@ func (*Comparison) ip(op lexer.Token, l net.IP, rhs any) bool {
 			return strings.HasPrefix(l.String(), r)
 		}
 		return strings.HasSuffix(l.String(), r)
+	}
+	return false
+}
+
+// minSetLen is the shortest list the membership operators look up in a set.
+// The shorter lists are cheaper to scan than to hash the value.
+const minSetLen = 4
+
+// stringSet is the list of the in and iin operators. The case-insensitive set
+// holds the lowercase values, and the value is lowercased on the stack.
+type stringSet struct {
+	m    map[string]struct{}
+	list []string
+	fold bool
+}
+
+// newStringSet returns the set of the list, or nil if the list is better
+// scanned: it is short, or the iin list isn't ASCII, which doesn't fold to
+// lowercase the way strings.EqualFold matches it.
+func newStringSet(list []string, fold bool) *stringSet {
+	if len(list) < minSetLen {
+		return nil
+	}
+	s := &stringSet{m: make(map[string]struct{}, len(list)), list: list, fold: fold}
+	for _, v := range list {
+		if fold {
+			if !stringcase.IsASCII(v) {
+				return nil
+			}
+			v = strings.ToLower(v)
+		}
+		s.m[v] = struct{}{}
+	}
+	return s
+}
+
+// foldBufSize is the longest value the set lowercases on the stack.
+const foldBufSize = 256
+
+func (s *stringSet) contains(v string) bool {
+	if !s.fold {
+		_, ok := s.m[v]
+		return ok
+	}
+	var buf [foldBufSize]byte
+	if len(v) <= len(buf) {
+		// a non-ASCII value can still fold to an ASCII member, e.g. the Kelvin
+		// sign, so only the ASCII value is looked up
+		if lower, ok := stringcase.LowerASCII(buf[:], v); ok {
+			_, ok = s.m[string(lower)]
+			return ok
+		}
+	}
+	for _, m := range s.list {
+		if strings.EqualFold(m, v) {
+			return true
+		}
 	}
 	return false
 }
