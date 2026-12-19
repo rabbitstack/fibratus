@@ -21,6 +21,7 @@ package rules
 import (
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/rabbitstack/fibratus/pkg/compiler/lexer"
 	"github.com/rabbitstack/fibratus/pkg/util/wildcard"
@@ -77,13 +78,41 @@ func newMembershipMatcher(vals []string, fold bool) MembershipMatcher {
 	return m
 }
 
+// foldBufSize is the longest value iin folds on the stack.
+const foldBufSize = 256
+
 // Match returns true if the value is a member of the set.
 func (m MembershipMatcher) Match(value string) bool {
-	if m.fold {
-		value = strings.ToLower(value)
+	if !m.fold {
+		_, ok := m.set[value]
+		return ok
 	}
-	_, ok := m.set[value]
+	// the lookup with the converted bytes doesn't allocate the key
+	var buf [foldBufSize]byte
+	if len(value) <= len(buf) {
+		if lower, ok := lowerASCII(buf[:len(value)], value); ok {
+			_, ok = m.set[string(lower)]
+			return ok
+		}
+	}
+	_, ok := m.set[strings.ToLower(value)]
 	return ok
+}
+
+// lowerASCII writes the lowercase s into dst, which is as long as s. It returns
+// false if s isn't ASCII, since only ASCII folds byte by byte like strings.ToLower.
+func lowerASCII(dst []byte, s string) ([]byte, bool) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			return nil, false
+		}
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst[i] = c
+	}
+	return dst, true
 }
 
 func (m MembershipMatcher) String() string {
