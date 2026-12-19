@@ -85,11 +85,6 @@ type Config struct {
 	// nanoseconds; the p99.9 of delay per source is the value to give Lag.
 	OnLate LateHook
 
-	// RecycleMaxFrames stop one outlier from pinning memory forever. A recycled
-	// event whose call stack capacity exceeds RecycleMaxFrames gives that storage
-	// back instead of keeping it.
-	RecycleMaxFrames int
-
 	// Sink receives the events. Must be set.
 	Sink Sink
 
@@ -109,13 +104,12 @@ type Config struct {
 // DefaultConfig returns a configuration to start tuning from.
 func DefaultConfig(sources int) Config {
 	return Config{
-		Sources:          sources,
-		MaxPending:       1 << 16,
-		BatchSize:        128,
-		Slack:            100 * time.Millisecond,
-		Lag:              2650 * time.Millisecond,
-		FlushInterval:    5 * time.Millisecond,
-		RecycleMaxFrames: 80,
+		Sources:       sources,
+		MaxPending:    1 << 16,
+		BatchSize:     128,
+		Slack:         100 * time.Millisecond,
+		Lag:           2650 * time.Millisecond,
+		FlushInterval: 5 * time.Millisecond,
 	}
 }
 
@@ -133,8 +127,6 @@ func (c *Config) validate() error {
 		return errors.New("pipeline: Slack must be >= 0")
 	case c.FlushInterval <= 0:
 		return errors.New("pipeline: FlushInterval must be > 0")
-	case c.RecycleMaxFrames < 0:
-		return errors.New("pipeline: Recycle limits must be >= 0")
 	case c.Lag <= 0:
 		return errors.New("pipeline: Lag must be > 0")
 	}
@@ -192,7 +184,7 @@ func New(cfg Config) (*Pipeline, error) {
 		cfg:   cfg,
 		clock: clock,
 		sink:  cfg.Sink,
-		pool:  newPool(cfg.RecycleMaxFrames),
+		pool:  newPool(),
 		batch: make([]*event.Event, cfg.BatchSize),
 		quit:  make(chan struct{}),
 		done:  make(chan struct{}),

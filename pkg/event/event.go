@@ -130,8 +130,7 @@ func (e *Event) Reset() {
 	e.Type = 0
 	e.Host = ""
 
-	clear(e.Callstack)
-	e.Callstack = e.Callstack[:0]
+	e.Callstack.Release()
 
 	clear(e.Params)
 	e.Params = e.Params[:0]

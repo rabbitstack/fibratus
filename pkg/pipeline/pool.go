@@ -10,17 +10,16 @@ import (
 // pool hands out reusable events and bounds how many are alive at once.
 //
 // Storage is a sync.Pool. Per-P caches keep get/put contention-free between
-// the callbacks and the drainer. Events that grew past the recycle limits
-// are not kept.
+// the callbacks and the drainer. A recycled event keeps no call stack frames,
+// since they are pooled on their own.
 type pool struct {
-	p         sync.Pool
-	inflight  atomic.Int64
-	high      atomic.Int64
-	maxFrames int
+	p        sync.Pool
+	inflight atomic.Int64
+	high     atomic.Int64
 }
 
-func newPool(maxFrames int) *pool {
-	p := &pool{maxFrames: maxFrames}
+func newPool() *pool {
+	p := &pool{}
 	p.p.New = func() any { return new(event.Event) }
 	return p
 }
@@ -38,9 +37,6 @@ func (p *pool) get() *event.Event {
 // afterwards.
 func (p *pool) put(ev *event.Event) {
 	ev.Reset()
-	if cap(ev.Callstack) > p.maxFrames {
-		ev.Callstack = nil
-	}
 	p.p.Put(ev)
 	p.inflight.Add(-1)
 }
