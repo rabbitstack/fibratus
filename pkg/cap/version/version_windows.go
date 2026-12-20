@@ -28,6 +28,8 @@ const (
 	EvtSecV2
 	// EvtSecV3 is the v3 of the event section
 	EvtSecV3
+	// EvtSecV4 is the v4 of the event section. It widens the CPU to 16 bits.
+	EvtSecV4
 )
 
 const (

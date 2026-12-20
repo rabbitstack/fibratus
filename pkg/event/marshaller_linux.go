@@ -72,7 +72,7 @@ func (e *Event) MarshalJSON() []byte {
 		Seq         uint64            `json:"seq"`
 		PID         uint32            `json:"pid"`
 		Tid         uint32            `json:"tid"`
-		CPU         uint8             `json:"cpu"`
+		CPU         uint16            `json:"cpu"`
 		Name        string            `json:"name"`
 		Category    string            `json:"category"`
 		Description string            `json:"description"`

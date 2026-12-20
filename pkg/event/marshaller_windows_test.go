@@ -21,6 +21,7 @@ package event
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -42,6 +43,45 @@ func init() {
 	SerializeHandles = true
 	SerializePE = true
 	SerializeEnvs = true
+}
+
+func TestUnmarshalCPU(t *testing.T) {
+	evt := &Event{
+		Type:      CreateFile,
+		Tid:       2484,
+		PID:       859,
+		CPU:       300,
+		Seq:       2,
+		Timestamp: time.Now(),
+		Host:      "archrabbit",
+		Params:    ParamsOf(NewParam(params.FilePath, params.String, params.Str(`C:\Windows\notepad.exe`))),
+	}
+	b := evt.MarshalRaw()
+
+	// the v3 section stores the CPU in a single byte that is
+	// immediately followed by the host name length
+	legacy := slices.Delete(slices.Clone(b), 19, 20)
+	legacy[18] = 42
+
+	var tests = []struct {
+		name string
+		buf  []byte
+		ver  capver.Version
+		cpu  uint16
+	}{
+		{"16-bit cpu", b, capver.EvtSecV4, 300},
+		{"8-bit cpu from older section", legacy, capver.EvtSecV3, 42},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clone, err := NewFromCapture(tt.buf, tt.ver)
+			require.NoError(t, err)
+			assert.Equal(t, tt.cpu, clone.CPU)
+			assert.Equal(t, "archrabbit", clone.Host)
+			assert.Equal(t, `C:\Windows\notepad.exe`, clone.Params.GetStringByName(params.FilePath))
+		})
+	}
 }
 
 func TestMarshaller(t *testing.T) {
@@ -68,14 +108,14 @@ func TestMarshaller(t *testing.T) {
 	b := evt.MarshalRaw()
 	require.NotEmpty(t, b)
 
-	clone, err := NewFromCapture(b, capver.EvtSecV3)
+	clone, err := NewFromCapture(b, capver.EvtSecV4)
 	require.NoError(t, err)
 
 	assert.Equal(t, uint64(2), clone.Seq)
 	assert.Equal(t, uint32(859), clone.PID)
 	assert.Equal(t, uint32(2484), clone.Tid)
 	assert.Equal(t, CreateFile, clone.Type)
-	assert.Equal(t, uint8(1), clone.CPU)
+	assert.Equal(t, uint16(1), clone.CPU)
 	assert.Equal(t, "CreateFile", clone.Name())
 	assert.Equal(t, File, clone.Category())
 	assert.Equal(t, "Creates or opens a new file, directory, I/O device, pipe, console", clone.Description())
@@ -261,7 +301,7 @@ func TestUnmarshalHugeHandles(t *testing.T) {
 	}
 
 	s := evt.MarshalRaw()
-	clone, err := NewFromCapture(s, capver.EvtSecV3)
+	clone, err := NewFromCapture(s, capver.EvtSecV4)
 	require.NoError(t, err)
 	require.NotNil(t, clone)
 }
@@ -554,7 +594,7 @@ func BenchmarkUnmarshal(b *testing.B) {
 	buf := evt.MarshalRaw()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		evt, err := NewFromCapture(buf, capver.EvtSecV3)
+		evt, err := NewFromCapture(buf, capver.EvtSecV4)
 		if err != nil {
 			b.Fatal(err)
 		}

@@ -62,7 +62,7 @@ func (e *Event) MarshalRaw() []byte {
 
 	// write type and CPU
 	b = append(b, bytes.WriteUint16(uint16(e.Type))...)
-	b = append(b, e.CPU)
+	b = append(b, bytes.WriteUint16(e.CPU)...)
 
 	// for the string fields we have to write the length prior to
 	// the string buffer itself, so we can decode the string correctly
@@ -246,15 +246,21 @@ func (e *Event) UnmarshalRaw(b []byte, ver capver.Version) error {
 		idx = 33
 	case capver.EvtSecV2:
 		idx = 34
-	case capver.EvtSecV3:
+	case capver.EvtSecV3, capver.EvtSecV4:
 		idx = 18
 	}
 
 	e.Type = Type(bytes.ReadUint16(b[16:idx]))
 	e.Params = NewParams(e.Type)
-	e.CPU = b[idx : idx+1][0]
 
-	idx++ // increment index
+	// sections prior to v4 store the CPU in a single byte
+	if ver >= capver.EvtSecV4 {
+		e.CPU = bytes.ReadUint16(b[idx:])
+		idx += 2
+	} else {
+		e.CPU = uint16(b[idx])
+		idx++
+	}
 	var offset uint32
 
 	// read host name
@@ -462,7 +468,7 @@ func (e *Event) MarshalJSON() []byte {
 	js.writeObjectField("seq").writeUint64(e.Seq).writeMore()
 	js.writeObjectField("pid").writeUint32(e.PID).writeMore()
 	js.writeObjectField("tid").writeUint32(e.Tid).writeMore()
-	js.writeObjectField("cpu").writeUint8(e.CPU).writeMore()
+	js.writeObjectField("cpu").writeUint16(e.CPU).writeMore()
 
 	js.writeObjectField("name").writeString(e.Name()).writeMore()
 	js.writeObjectField("category").writeString(e.Category().String()).writeMore()

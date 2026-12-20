@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"unsafe"
 
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/network"
@@ -49,7 +48,7 @@ func (e *Event) Init(rec *etw.EventRecord, t Type, params Params) {
 	var (
 		pid = rec.Header.ProcessID
 		tid = rec.Header.ThreadID
-		cpu = *(*uint8)(unsafe.Pointer(&rec.BufferContext.ProcessorIndex[0]))
+		cpu = rec.BufferContext.Processor()
 		ts  = filetime.ToEpoch(rec.Header.Timestamp)
 	)
 
@@ -69,7 +68,7 @@ func (e *Event) Parse(rec *etw.EventRecord, dec *ParamDecoder) error {
 	var (
 		pid = rec.Header.ProcessID
 		tid = rec.Header.ThreadID
-		cpu = *(*uint8)(unsafe.Pointer(&rec.BufferContext.ProcessorIndex[0]))
+		cpu = rec.BufferContext.Processor()
 		ts  = filetime.ToEpoch(rec.Header.Timestamp)
 	)
 

@@ -908,7 +908,7 @@ var fields = map[Field]FieldInfo{
 	EvtPID:         {EvtPID, "process identifier generating the event", params.Uint32, []string{"evt.pid = 6"}, nil, nil},
 	EvtTID:         {EvtTID, "thread identifier generating the event", params.Uint32, []string{"evt.tid = 1024"}, nil, nil},
 	EvtSeq:         {EvtSeq, "event sequence number", params.Uint64, []string{"evt.seq > 666"}, nil, nil},
-	EvtCPU:         {EvtCPU, "logical processor core where the event was generated", params.Uint8, []string{"evt.cpu = 2"}, nil, nil},
+	EvtCPU:         {EvtCPU, "logical processor core where the event was generated", params.Uint16, []string{"evt.cpu = 2"}, nil, nil},
 	EvtName:        {EvtName, "symbolical event name", params.String, []string{"evt.name = 'CreateThread'"}, nil, nil},
 	EvtCategory:    {EvtCategory, "event category", params.String, []string{"evt.category = 'registry'"}, nil, nil},
 	EvtDesc:        {EvtDesc, "event description", params.String, []string{"evt.desc contains 'Creates a new process'"}, nil, nil},

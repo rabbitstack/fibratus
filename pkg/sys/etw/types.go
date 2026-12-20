@@ -531,6 +531,13 @@ type BufferContext struct {
 	LoggerID uint16
 }
 
+// Processor returns the number of the CPU on which the event was logged. The
+// processor number union member is a single byte, so it only covers the first
+// 256 processors. The full 16-bit processor index is read instead.
+func (c BufferContext) Processor() uint16 {
+	return uint16(c.ProcessorIndex[0]) | uint16(c.ProcessorIndex[1])<<8
+}
+
 // Linkage is the inner struct for EventHeaderExtendedDataItem.
 type Linkage struct {
 	Linkage uint16

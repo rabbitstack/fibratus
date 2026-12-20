@@ -232,7 +232,7 @@ func (w *writer) write(b []byte) error {
 		overflowEvents.Add(1)
 		return fmt.Errorf("event size overflow by %d bytes", l-maxEvtSize)
 	}
-	if err := w.ws(section.Event, capver.EvtSecV3, 0, uint32(l)); err != nil {
+	if err := w.ws(section.Event, capver.EvtSecV4, 0, uint32(l)); err != nil {
 		evtWriteErrors.Add(1)
 		return err
 	}

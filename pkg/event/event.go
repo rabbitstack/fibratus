@@ -84,8 +84,7 @@ type Event struct {
 	// ignored by serializers.
 	Type Type `json:"-"`
 	// CPU designates the processor logical core where the event was originated.
-	CPU uint8 `json:"cpu"`
-	_   uint8 // padding
+	CPU uint16 `json:"cpu"`
 
 	// Host is the machine name that reported the generated event.
 	Host string `json:"host"`
