@@ -41,7 +41,7 @@ func init() {
 	fields[KevtPID] = FieldInfo{KevtPID, "process identifier generating the event", params.Uint32, []string{"kevt.pid = 6"}, &Deprecation{Since: "3.0.0", Fields: []Field{EvtPID}}, nil}
 	fields[KevtTID] = FieldInfo{KevtTID, "thread identifier generating the event", params.Uint32, []string{"kevt.tid = 1024"}, &Deprecation{Since: "3.0.0", Fields: []Field{EvtTID}}, nil}
 	fields[KevtSeq] = FieldInfo{KevtSeq, "event sequence number", params.Uint64, []string{"kevt.seq > 666"}, &Deprecation{Since: "3.0.0", Fields: []Field{EvtSeq}}, nil}
-	fields[KevtCPU] = FieldInfo{KevtCPU, "logical processor core where the event was generated", params.Uint8, []string{"kevt.cpu = 2"}, &Deprecation{Since: "3.0.0", Fields: []Field{EvtCPU}}, nil}
+	fields[KevtCPU] = FieldInfo{KevtCPU, "logical processor core where the event was generated", params.Uint16, []string{"kevt.cpu = 2"}, &Deprecation{Since: "3.0.0", Fields: []Field{EvtCPU}}, nil}
 	fields[KevtName] = FieldInfo{KevtName, "symbolical event name", params.String, []string{"kevt.name = 'CreateThread'"}, &Deprecation{Since: "3.0.0", Fields: []Field{EvtName}}, nil}
 	fields[KevtCategory] = FieldInfo{KevtCategory, "event category", params.String, []string{"kevt.category = 'registry'"}, &Deprecation{Since: "3.0.0", Fields: []Field{EvtCategory}}, nil}
 	fields[KevtDesc] = FieldInfo{KevtDesc, "event description", params.String, []string{"kevt.desc contains 'Creates a new process'"}, &Deprecation{Since: "3.0.0", Fields: []Field{EvtDesc}}, nil}

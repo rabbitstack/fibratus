@@ -588,3 +588,23 @@ func TestQueryTraceOfMissingSession(t *testing.T) {
 	_, err := QueryTrace("fibratus-no-such-session")
 	require.Error(t, err)
 }
+
+func TestBufferContextProcessor(t *testing.T) {
+	var tests = []struct {
+		name string
+		idx  [2]byte
+		cpu  uint16
+	}{
+		{"first processor", [2]byte{0x00, 0x00}, 0},
+		{"processor below 256", [2]byte{0x2A, 0x00}, 42},
+		{"processor above 255", [2]byte{0x2C, 0x01}, 300},
+		{"highest processor", [2]byte{0xFF, 0xFF}, 0xFFFF},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := BufferContext{ProcessorIndex: tt.idx}
+			assert.Equal(t, tt.cpu, c.Processor())
+		})
+	}
+}

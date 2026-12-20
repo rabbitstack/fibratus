@@ -72,7 +72,7 @@ func TestOnNextEvent(t *testing.T) {
 			Tid:       2484,
 			PID:       859,
 			Host:      "archrabbit",
-			CPU:       uint8(i / 2),
+			CPU:       uint16(i / 2),
 			Seq:       uint64(i),
 			Timestamp: time.Now(),
 			Params: event.ParamsOf(

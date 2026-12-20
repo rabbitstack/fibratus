@@ -65,7 +65,7 @@ func TestWrite(t *testing.T) {
 			Type:      event.CreateFile,
 			Tid:       2484,
 			PID:       859,
-			CPU:       uint8(i / 2),
+			CPU:       uint16(i / 2),
 			Seq:       uint64(i + 1),
 			Timestamp: time.Now(),
 			Host:      "archrabbit",
