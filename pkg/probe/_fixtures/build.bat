@@ -1,7 +1,7 @@
 @echo off
 
 for /f "usebackq delims=" %%i in (
-    `"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`
+    `"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`
 ) do set "VSINSTALLDIR=%%i\"
 
 echo [INFO] VS install path: %VSINSTALLDIR%
