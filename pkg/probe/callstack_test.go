@@ -30,6 +30,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
+	"github.com/rabbitstack/fibratus/pkg/util/pair"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -67,6 +68,7 @@ func newProcessEvent(ts time.Time, pid, ppid, realPpid uint32) *event.Event {
 	return &event.Event{
 		Type:      event.CreateProcess,
 		PID:       pid,
+		Tid:       1,
 		Timestamp: ts,
 		Params: event.ParamsOf(
 			event.NewParam(params.ProcessID, params.PID, params.U32(pid)),
@@ -83,6 +85,7 @@ func newThreadEvent(ts time.Time, creatorPID, targetPID uint32) *event.Event {
 	return &event.Event{
 		Type:      event.CreateThread,
 		PID:       creatorPID,
+		Tid:       1,
 		Timestamp: ts,
 		Params: event.ParamsOf(
 			event.NewParam(params.ProcessID, params.PID, params.U32(targetPID)),
@@ -96,6 +99,9 @@ func newThreadEvent(ts time.Time, creatorPID, targetPID uint32) *event.Event {
 func vacantCallstack() event.Param {
 	return event.NewParam(params.Callstack, params.Slice, params.Value{})
 }
+
+// stackIndexOf returns the index the event is parked under.
+func stackIndexOf(e *event.Event) stackIndex { return pair.New(e.RawTimestamp(), e.Tid) }
 
 func testStack() va.Callstack { return va.Callstack{0x7ffd0001, 0x7ffd0002, 0xfffff80000000001} }
 
@@ -138,8 +144,8 @@ func TestCallstackLinkerStackWalkBeforeEvent(t *testing.T) {
 	l.Link(e.RawTimestamp(), 1000, 1001, testStack())
 
 	require.Len(t, l.stacks, 1)
-	assert.Equal(t, uint32(1000), l.stacks[e.RawTimestamp()].pid)
-	assert.Equal(t, uint32(1001), l.stacks[e.RawTimestamp()].tid)
+	assert.Equal(t, uint32(1000), l.stacks[stackIndexOf(e)].pid)
+	assert.Equal(t, uint32(1001), l.stacks[stackIndexOf(e)].tid)
 
 	paired := l.Put(e)
 
@@ -177,7 +183,62 @@ func TestCallstackLinkerMatchesOnTimestamp(t *testing.T) {
 
 	require.Len(t, h.events, 1)
 	assert.Equal(t, second.Timestamp.UnixNano(), h.events[0].Timestamp.UnixNano())
-	assert.Contains(t, l.buckets, first.RawTimestamp())
+	assert.Contains(t, l.buckets, stackIndexOf(first))
+}
+
+func TestCallstackLinkerTimestampCollision(t *testing.T) {
+	otherStack := va.Callstack{0x7ffd0003, 0xfffff80000000002}
+
+	// both threads log an event within the same 100ns tick
+	newEvents := func() (*event.Event, *event.Event) {
+		first := newFileEvent(baseTime)
+		second := newFileEvent(baseTime)
+		second.PID, second.Tid = 2000, 2001
+		return first, second
+	}
+
+	assertLinked := func(t *testing.T, events []*event.Event) {
+		t.Helper()
+		require.Len(t, events, 2, "no event is lost")
+		for _, e := range events {
+			switch e.Tid {
+			case 1001:
+				assert.Equal(t, []va.Address(testStack()), callstackOf(e))
+			case 2001:
+				assert.Equal(t, []va.Address(otherStack), callstackOf(e))
+			default:
+				t.Fatalf("unexpected event from thread %d", e.Tid)
+			}
+		}
+	}
+
+	t.Run("events before stack walks", func(t *testing.T) {
+		l, h := newTestLinker(t)
+		first, second := newEvents()
+
+		require.Nil(t, l.Put(first))
+		require.Nil(t, l.Put(second))
+		l.Link(second.RawTimestamp(), 2000, 2001, otherStack)
+		l.Link(first.RawTimestamp(), 1000, 1001, testStack())
+
+		assertLinked(t, h.events)
+		assert.Empty(t, l.buckets)
+		assert.Empty(t, l.stacks)
+	})
+
+	t.Run("stack walks before events", func(t *testing.T) {
+		l, _ := newTestLinker(t)
+		first, second := newEvents()
+
+		l.Link(first.RawTimestamp(), 1000, 1001, testStack())
+		l.Link(second.RawTimestamp(), 2000, 2001, otherStack)
+
+		paired := []*event.Event{l.Put(first), l.Put(second)}
+		require.NotContains(t, paired, (*event.Event)(nil))
+		assertLinked(t, paired)
+		assert.Empty(t, l.buckets)
+		assert.Empty(t, l.stacks)
+	})
 }
 
 func TestCallstackLinkerRepeatedStackWalkIsParked(t *testing.T) {
@@ -258,7 +319,7 @@ func TestCallstackLinkerLocalThreadDoesNotCompleteSurrogate(t *testing.T) {
 	require.Len(t, h.events, 1)
 	assert.Equal(t, event.CreateThread, h.events[0].Type)
 	assert.Contains(t, l.procs, uint32(200))
-	assert.Contains(t, l.buckets, proc.RawTimestamp())
+	assert.Contains(t, l.buckets, stackIndexOf(proc))
 }
 
 func TestCallstackLinkerSurrogateWithEarlyThreadStackWalk(t *testing.T) {
@@ -389,7 +450,7 @@ func TestCallstackLinkerHandlerErrorStillRemovesEntry(t *testing.T) {
 	e := newFileEvent(baseTime)
 
 	require.Nil(t, l.Put(e))
-	l.Link(e.RawTimestamp(), 1, 2, testStack())
+	l.Link(e.RawTimestamp(), 1000, 1001, testStack())
 
 	assert.Len(t, h.events, 1)
 	assert.Empty(t, l.buckets)
@@ -400,7 +461,7 @@ func TestCallstackLinkerReusesParkedEvents(t *testing.T) {
 	first := newFileEvent(baseTime)
 
 	require.Nil(t, l.Put(first))
-	parked := l.buckets[first.RawTimestamp()]
+	parked := l.buckets[stackIndexOf(first)]
 	l.Link(first.RawTimestamp(), 1000, 1001, testStack())
 
 	require.Len(t, h.events, 1)
@@ -410,7 +471,7 @@ func TestCallstackLinkerReusesParkedEvents(t *testing.T) {
 
 	second := newFileEvent(baseTime.Add(time.Millisecond))
 	require.Nil(t, l.Put(second))
-	assert.Same(t, parked, l.buckets[second.RawTimestamp()])
+	assert.Same(t, parked, l.buckets[stackIndexOf(second)])
 	assert.Empty(t, l.free)
 
 	l.Link(second.RawTimestamp(), 1000, 1001, testStack())
@@ -424,7 +485,7 @@ func TestCallstackLinkerParksSurrogateOnce(t *testing.T) {
 	proc := newProcessEvent(baseTime, 200, 10, 20)
 
 	require.Nil(t, l.Put(proc))
-	assert.Same(t, l.procs[200], l.buckets[proc.RawTimestamp()])
+	assert.Same(t, l.procs[200], l.buckets[stackIndexOf(proc)])
 }
 
 func TestCallstackLinkerRecyclesEvicted(t *testing.T) {
@@ -448,8 +509,8 @@ func TestCallstackLinkerFreeListIsBounded(t *testing.T) {
 		e := newFileEvent(baseTime.Add(time.Duration(i) * time.Microsecond))
 		require.Nil(t, l.Put(e))
 	}
-	for ts := range l.buckets {
-		l.Link(ts, 1000, 1001, testStack())
+	for key := range l.buckets {
+		l.Link(key.First, 1000, key.Second, testStack())
 	}
 	assert.Len(t, l.free, maxFreeEvents)
 }

@@ -609,11 +609,12 @@ func (p *Probe) completeDeleteIORequest(req ioRequest, endop *etw.EventRecord, p
 
 // claimIORequestStack parks the callstack carried by a StackWalk record on the
 // pending IO event request it belongs to. It reports whether such a request
-// exists. The stack walk is matched on the time stamp.
+// exists. The stack walk is matched on the time stamp and thread, since other
+// threads can log an event within the same 100ns tick.
 func (p *Probe) claimIORequestStack(rec *etw.EventRecord) bool {
-	var ts = rec.ReadUint64(0)
+	ts, tid := rec.ReadUint64(0), rec.ReadUint32(12)
 	for irp, req := range p.enqueuedIORequests {
-		if req.rec == nil || req.rec.Header.Timestamp != ts {
+		if req.rec == nil || req.rec.Header.Timestamp != ts || req.rec.Header.ThreadID != tid {
 			continue
 		}
 		// a repeated stack walk replaces the previous one
