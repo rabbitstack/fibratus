@@ -216,6 +216,32 @@ func TestAddRemoveModule(t *testing.T) {
 	assert.Equal(t, before, moduleCount.Value())
 }
 
+func TestAddModuleToTerminatedProcess(t *testing.T) {
+	psnap := newSnapshotter()
+	defer psnap.Close()
+
+	proc := newPS(testPid, 4, "a.exe")
+	require.NoError(t, psnap.AddProcess(proc))
+
+	mod := pstypes.Module{Name: `C:\Windows\System32\ntdll.dll`, BaseAddress: va.Address(0x7000), Size: 0x1000}
+
+	// the kernel session delivers the whole process lifetime, including the
+	// module unloads at process exit, before the late security telemetry
+	// session events of the same process show up
+	psnap.AddModule(testPid, mod)
+	psnap.RemoveModule(testPid, mod.BaseAddress)
+	psnap.RemoveProcess(testPid)
+
+	before := moduleCount.Value()
+	psnap.AddModule(testPid, mod)
+
+	dirty, ok := psnap.Find(testPid)
+	require.True(t, ok)
+	assert.Same(t, proc, dirty)
+	require.NotNil(t, dirty.FindModuleByAddr(mod.BaseAddress))
+	assert.Equal(t, before, moduleCount.Value())
+}
+
 func TestAddModuleOverridesExecutable(t *testing.T) {
 	psnap := newSnapshotter()
 	defer psnap.Close()

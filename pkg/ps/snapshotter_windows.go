@@ -337,10 +337,23 @@ func (s *snapshotter) RemoveThread(pid uint32, tid uint32) {
 
 func (s *snapshotter) AddModule(pid uint32, mod pstypes.Module) {
 	proc := s.findProc(pid)
+	if proc == nil {
+		// The security telemetry session can lag behind the kernel session,
+		// which already unloaded the modules of the terminated process. They
+		// are restored in the dirty state to symbolize its late events. Dirty
+		// modules aren't counted, as no unload event is going to follow.
+		s.dirtyLock.RLock()
+		proc = s.dirty[pid]
+		s.dirtyLock.RUnlock()
+		if proc != nil {
+			proc.AddModule(mod)
+		}
+		return
+	}
 	// the module may be already present, e.g. the rundown event
 	// is delivered for the module that was previously loaded. The
 	// counter is bumped only if the module was really appended
-	if proc != nil && proc.AddModule(mod) {
+	if proc.AddModule(mod) {
 		moduleCount.Add(1)
 	}
 }
