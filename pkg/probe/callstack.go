@@ -21,6 +21,7 @@
 package probe
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 	"sync"
@@ -31,6 +32,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/filter"
 	"github.com/rabbitstack/fibratus/pkg/util/filetime"
+	"github.com/rabbitstack/fibratus/pkg/util/pair"
 	"github.com/rabbitstack/fibratus/pkg/util/periodical"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"github.com/saferwall/pe/log"
@@ -88,8 +90,12 @@ func (s *CallstackStats) Events() map[string]uint64 {
 	return events
 }
 
-// reservedStack is a callstack parked under the timestamp of the event
-// it belongs to.
+// stackIndex pairs an event with its stack walk. The raw timestamp alone
+// collides when two threads log an event within the same 100ns tick.
+type stackIndex = pair.Pair[uint64, uint32]
+
+// reservedStack is a callstack parked under the timestamp and thread of the
+// event it belongs to.
 type reservedStack struct {
 	pid, tid uint32
 	addrs    va.Callstack
@@ -104,14 +110,14 @@ type reservedStack struct {
 // which are later subject to symbolization.
 type CallstackLinker struct {
 	// buckets holds events waiting for their stack walk and stack walks waiting for their event
-	buckets map[uint64]*event.Event
+	buckets map[stackIndex]*event.Event
 
 	periodical *periodical.Periodical
 
 	procs map[uint32]*event.Event // stores CreateProcess events with surrogate parent
 
 	// stacks holds the stack walks that arrived for reserved events and are waiting to be claimed
-	stacks map[uint64]reservedStack
+	stacks map[stackIndex]reservedStack
 
 	// free holds the dispatched parked events for reuse
 	free []*event.Event
@@ -124,12 +130,12 @@ type CallstackLinker struct {
 // is attached and the event is returned for publishing. Otherwise, the event
 // is parked until splice receives the stack walk.
 func (l *CallstackLinker) Put(e *event.Event) *event.Event {
-	ts := e.RawTimestamp()
+	index := pair.New(e.RawTimestamp(), e.Tid)
 
 	// the stack walk arrived ahead of the event
-	if stack, ok := l.stacks[ts]; ok {
+	if stack, ok := l.stacks[index]; ok {
 		l.probe.stats.Callstack.UnorderedMatches.Add(1)
-		delete(l.stacks, ts)
+		delete(l.stacks, index)
 		e.SetParam(params.Callstack, params.Addresses(stack.addrs))
 		// the surrogate process must be published ahead of the thread
 		l.completeSurrogate(e, stack.addrs)
@@ -146,8 +152,8 @@ func (l *CallstackLinker) Put(e *event.Event) *event.Event {
 		l.procs[e.Params.GetPid()] = c
 	}
 
-	// park the event indexed by timestamp
-	l.buckets[ts] = c
+	// park the event indexed by timestamp and thread
+	l.buckets[index] = c
 
 	return nil
 }
@@ -183,15 +189,16 @@ func (l *CallstackLinker) dispatchParked(evt *event.Event) {
 // addresses and dispatched to consumers/listeners. If the originating
 // event hasn't arrived yet, the stack walk is parked.
 func (l *CallstackLinker) Link(ts uint64, pid, tid uint32, addrs va.Callstack) {
-	evt, ok := l.buckets[ts]
+	index := pair.New(ts, tid)
+	evt, ok := l.buckets[index]
 	if !ok {
 		// park the stack walk, the event hasn't reached Put yet
 		l.probe.stats.Callstack.UnorderedEnqueued.Add(1)
-		l.stacks[ts] = reservedStack{pid: pid, tid: tid, addrs: addrs}
+		l.stacks[index] = reservedStack{pid: pid, tid: tid, addrs: addrs}
 		return
 	}
 
-	delete(l.buckets, ts)
+	delete(l.buckets, index)
 	l.removeSurrogate(evt)
 
 	evt.SetParam(params.Callstack, params.Addresses(addrs))
@@ -219,7 +226,7 @@ func (l *CallstackLinker) completeSurrogate(evt *event.Event, addrs va.Callstack
 
 	proc.SetParam(params.Callstack, params.Addresses(addrs.Clone()))
 	delete(l.procs, pid)
-	delete(l.buckets, proc.RawTimestamp())
+	delete(l.buckets, pair.New(proc.RawTimestamp(), proc.Tid))
 	l.probe.stats.Callstack.SurrogateProcessCompletions.Add(1)
 	l.dispatchParked(proc)
 }
@@ -228,26 +235,28 @@ func (l *CallstackLinker) completeSurrogate(evt *event.Event, addrs va.Callstack
 // maximum stack wait period. Events are published without the callstack,
 // while orphaned stack walks are discarded.
 func (l *CallstackLinker) evictExpired() {
-	for ts, s := range l.stacks {
-		if !l.expired(filetime.Nanoseconds(ts)) {
+	for key, s := range l.stacks {
+		if !l.expired(filetime.Nanoseconds(key.First)) {
 			continue
 		}
 		s.addrs.ReleasePool()
-		delete(l.stacks, ts)
+		delete(l.stacks, key)
 	}
 
-	var expired []uint64
-	for ts := range l.buckets {
-		if l.expired(filetime.Nanoseconds(ts)) {
-			expired = append(expired, ts)
+	var expired []stackIndex
+	for key := range l.buckets {
+		if l.expired(filetime.Nanoseconds(key.First)) {
+			expired = append(expired, key)
 		}
 	}
 
-	slices.Sort(expired)
+	slices.SortFunc(expired, func(a, b stackIndex) int {
+		return cmp.Or(cmp.Compare(a.First, b.First), cmp.Compare(a.Second, b.Second))
+	})
 
-	for _, ts := range expired {
-		evt := l.buckets[ts]
-		delete(l.buckets, ts)
+	for _, key := range expired {
+		evt := l.buckets[key]
+		delete(l.buckets, key)
 		l.removeSurrogate(evt)
 
 		l.probe.stats.Callstack.Flushes.Add(1)
@@ -293,9 +302,9 @@ func NewCallstackLinker(probe *Probe) *CallstackLinker {
 	l := &CallstackLinker{
 		probe:      probe,
 		periodical: periodical.New(evictInterval),
-		buckets:    make(map[uint64]*event.Event),
+		buckets:    make(map[stackIndex]*event.Event),
 		procs:      make(map[uint32]*event.Event),
-		stacks:     make(map[uint64]reservedStack),
+		stacks:     make(map[stackIndex]reservedStack),
 	}
 	return l
 }

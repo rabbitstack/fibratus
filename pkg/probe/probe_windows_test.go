@@ -169,13 +169,17 @@ func fileRecord(t *testing.T, opcode uint8, buf []byte) *etw.EventRecord {
 	return newRecord(t, event.FileEventGUID, opcode, 0, buf)
 }
 
-// createFileTimestamp matches the timestamp carried by stackwalkBuf.
-const createFileTimestamp = uint64(250273540393)
+// createFileTimestamp and createFileTID match the ones carried by stackwalkBuf.
+const (
+	createFileTimestamp = uint64(250273540393)
+	createFileTID       = uint32(7584)
+)
 
 func createFileRecord(t *testing.T, buf []byte) *etw.EventRecord {
 	t.Helper()
 	r := fileRecord(t, event.CreateFileID, buf)
 	r.Header.Timestamp = createFileTimestamp
+	r.Header.ThreadID = createFileTID
 	return r
 }
 
@@ -753,6 +757,20 @@ func TestIORequestCallstack(t *testing.T) {
 		assert.Len(t, p.enqueuedIORequests[irpOf(createBuf)].stack, 1)
 	})
 
+	t.Run("stack walk of another thread in the same tick is published", func(t *testing.T) {
+		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+		pub := &fakePublisher{t: t}
+		r := createFileRecord(t, createBuf)
+		r.Header.ThreadID++
+
+		require.NoError(t, p.ProcessEvent(r, pub))
+		require.NoError(t, p.ProcessEvent(stackwalkRecord(t, stackwalkBuf), pub))
+
+		assert.Nil(t, p.enqueuedIORequests[irpOf(createBuf)].stack)
+		require.Len(t, pub.events, 1)
+		assert.Equal(t, event.StackWalk, pub.events[0].Type)
+	})
+
 	t.Run("unrelated stack walk is published", func(t *testing.T) {
 		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
 		pub := &fakePublisher{t: t}
@@ -776,6 +794,7 @@ func TestCompleteDeleteIORequest(t *testing.T) {
 	// irp, object, key, extra info, tid, info class
 	del := fileRecord(t, event.DeleteFileID, le(irp, object, uint64(0x30), uint64(0), uint32(1), uint32(13)))
 	del.Header.Timestamp = createFileTimestamp
+	del.Header.ThreadID = createFileTID
 
 	require.NoError(t, p.ProcessEvent(del, pub))
 	require.NoError(t, p.ProcessEvent(stackwalkRecord(t, stackwalkBuf), pub))
@@ -1063,7 +1082,7 @@ func TestHandleEventStackEnrichment(t *testing.T) {
 	// ts, pid, tid, return addresses
 	stackwalk := func(e *event.Event) *event.Event {
 		s := &event.Event{}
-		require.NoError(t, s.Parse(stackwalkRecord(t, le(e.RawTimestamp(), uint32(100), uint32(1), uint64(0x1000), uint64(0x2000))), &event.ParamDecoder{}))
+		require.NoError(t, s.Parse(stackwalkRecord(t, le(e.RawTimestamp(), e.PID, e.Tid, uint64(0x1000), uint64(0x2000))), &event.ParamDecoder{}))
 		return s
 	}
 
