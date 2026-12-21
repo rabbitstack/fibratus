@@ -18,7 +18,7 @@ Fibratus is a security sensor for realtime threat and advanced adversary tradecr
 
 The sensor shares the host with the workloads it protects, so CPU, memory and latency overhead are product features. Hot paths are the trace and eBPF record callbacks, the pipeline, the probe sink, the event handlers (symbolizer, rule engine), enrichment and the process state snapshotter.
 
-- Drop early. Filter events as close to the source as possible (approvers, event-type scoping) before they are parsed, enriched or allocated.
+- Drop early. Filter events as close to the source as possible (approvers on Windows, event-type scoping) before they are parsed, enriched or allocated.
 - Do expensive work lazily and once. Callstack symbolization, PE parsing, signature verification and YARA scans run only when a rule or signal needs them, and their results are cached with a bound.
 - Keep per-event work on the sink short. The probe sink and the event handlers share one goroutine. If it falls behind, the pipeline fills up to `MaxPending`, producers block in `Acquire` and the trace session/eBPF ring buffer can start dropping events. Move slow work into an event consumer.
 - Measure, don't guess. Profile with `pprof` (CPU, alloc, heap), and validate claims with benchmarks (`-bench -benchmem`, compare with `benchstat`) and `go build -gcflags=-m` for escape analysis. Include the numbers when a change is motivated by performance.
@@ -57,7 +57,7 @@ Example of the expected density, structure, and style can be observed in the sou
 
 - `cmd/fibratus`: entrypoint and CLI commands.
 - `pkg/`: main source. The core packages are `probe` (the platform event source), `pipeline` (event pool and reorderer), `probehandlers` (handler IDs), `event`, `filter`, `rules`, `ps`, `symbolize`, `yara`, `cap`, `aggregator`, `outputs` and `alertsender`.
-- `pkg/sys/etw` and `pkg/sys/ebpf` define the raw records and `pkg/sys` contains low-level OS API code
+- `pkg/sys/etw` defines the raw ETW records and `pkg/sys` contains low-level OS API code. The raw eBPF records live in `internal/ebpf/event.go`.
 - `internal/etw` and `internal/ebpf` are thin layers over the trace sessions and the eBPF programs. None of them know about events or process state.
 - `internal/app` wires the probe, handlers and consumers together. `Sensor` is the detection service and `CLI` the interactive commands, so sensor-only behaviour goes in `Sensor.Run` and `Sensor.Shutdown`. `internal/evasion` is the evasion scanner handler.
 - `rules/`: detection rules (YAML files) and macros.
@@ -76,8 +76,8 @@ make                  # build ./cmd/fibratus/fibratus
 make test             # unit tests
 make test-race
 make lint
-make test-integration # root, kernel 5.9+ with BTF
-make ebpf-drift       # committed BPF objects must match a clang 18 regeneration
+make test-integration # root, kernel 5.18+ with BTF
+make ebpf-drift       # committed BPF object must match a clang 22 regeneration
 ```
 
 Windows (`make.bat`, from PowerShell; select features with `$env:TAGS="filament,cap,yara"`):
@@ -96,10 +96,12 @@ Windows (`make.bat`, from PowerShell; select features with `$env:TAGS="filament,
 
 ## eBPF
 
-- Sources are in `internal/ebpf/c`
-- Regenerate with `make ebpf` using clang 18 only, then confirm with `make ebpf-drift`. A different clang major rewrites every object.
-- The userspace record layout in `pkg/sys/ebpf` mirrors `struct syscall_event`. Change the C struct and the Go record together.
-- Runtime requires Linux 5.9+, kernel BTF and x86-64. Keep the build free of clang and kernel headers. Fibratus can also be built inside WSL2 environment.
+- Sources are in `internal/ebpf/c`. Format them with `make fmt-ebpf`. They are linked into a single object, `internal/ebpf/bytecode/probe.o`, which is committed and embedded in the binary.
+- Regenerate with `make ebpf` using clang 22 only, then confirm with `make ebpf-drift`. It also needs `bpftool` and the LLVM binutils. A different clang major rewrites the object.
+- A record is a header, the task and the parameters. `internal/ebpf/event.go` mirrors `struct event_hdr` and `struct task_ctx`, and the read order in `pkg/event/param_decoder_linux.go` and `pkg/ps/mapper_linux.go` mirrors the write order in the programs. Change both sides together. The unit tests compare the Go structs with the BTF of the object.
+- To add a syscall, write the program, add it to the table in `internal/ebpf/probes.go`, and map it to an event type in `pkg/event/types_linux.go`.
+- Runtime requires Linux 5.18+, kernel BTF and x86-64. Check for the kernel features, not for the version. Keep the build free of clang and kernel headers. Fibratus can also be built inside WSL2 environment.
+- The programs must load on the oldest supported kernel, whose verifier is stricter than the recent ones. Run the integration tests on it after changing them.
 
 ## Detection rules
 

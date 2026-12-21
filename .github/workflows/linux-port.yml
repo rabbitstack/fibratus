@@ -16,7 +16,9 @@ permissions:
 env:
   GO_VERSION: 1.26.x
   GOLANGCI_LINT_VERSION: v2.9.0
-  CLANG_VERSION: 18
+  CLANG_VERSION: 22
+  BPFTOOL_VERSION: 7.8.1
+  BPFTOOL_SHA256: 112026bbdf48d0d00ccfc4926e59878d47943f97c197f959f110abe29c898ddc
 
 jobs:
   ebpf:
@@ -37,17 +39,34 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
       # Deliberately before clang is installed: a checkout must build from the
-      # committed objects alone.
+      # committed object alone.
       - name: Build without generation tools
         run: make
+      # The Ubuntu archive doesn't carry this clang version.
       - name: Install clang
         run: |
+          . /etc/os-release
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          echo "deb https://apt.llvm.org/${VERSION_CODENAME}/ llvm-toolchain-${VERSION_CODENAME}-${CLANG_VERSION} main" | \
+            sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y clang-${{ env.CLANG_VERSION }} llvm-${{ env.CLANG_VERSION }}
-          clang-${{ env.CLANG_VERSION }} --version
-      # The versioned packages ship no unversioned symlinks, so name both tools.
+          sudo apt-get install -y clang-${CLANG_VERSION} llvm-${CLANG_VERSION}
+          clang-${CLANG_VERSION} --version
+      - name: Install bpftool
+        run: |
+          curl -fsSL -o /tmp/bpftool.tar.gz https://github.com/libbpf/bpftool/releases/download/v${BPFTOOL_VERSION}/bpftool-v${BPFTOOL_VERSION}-amd64.tar.gz
+          echo "${BPFTOOL_SHA256}  /tmp/bpftool.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/bpftool
+          tar -xzf /tmp/bpftool.tar.gz -C /tmp/bpftool
+          sudo install -m 0755 /tmp/bpftool/bpftool /usr/local/bin/bpftool
+      # The versioned packages ship no unversioned symlinks, so name the tools.
       - name: Check generation drift
-        run: make ebpf-drift CLANG=clang-${{ env.CLANG_VERSION }} LLVM_STRIP=llvm-strip-${{ env.CLANG_VERSION }}
+        run: |
+          make ebpf-drift \
+            CLANG=clang-${CLANG_VERSION} \
+            LLVM_READELF=llvm-readelf-${CLANG_VERSION} \
+            LLVM_OBJCOPY=llvm-objcopy-${CLANG_VERSION} \
+            BPFTOOL=/usr/local/bin/bpftool
       - name: Install golangci-lint
         run: |
           curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b $(go env GOPATH)/bin ${{ env.GOLANGCI_LINT_VERSION }}
@@ -67,7 +86,7 @@ jobs:
       # Fails, rather than skips, when the runner cannot host the backend, so a
       # green integration run always means programs actually loaded.
       - name: Probe eBPF prerequisites
-        run: sudo -E env "PATH=$PATH" go test -tags ebpf_integration -count=1 -run TestPrerequisitesAreMet -v ./internal/ebpf
+        run: sudo -E env "PATH=$PATH" go test -tags integration -count=1 -run TestPrerequisitesAreMet -v ./internal/ebpf
       - name: Privileged eBPF manager and probe
         run: sudo -E env "PATH=$PATH" make test-integration
       - name: Package
