@@ -51,6 +51,16 @@ func (t Type) String() string {
 		return "ipv6"
 	case IPv4:
 		return "ipv4"
+	case Path:
+		return "path"
+	case IP:
+		return "ip"
+	case Address:
+		return "address"
+	case Enum:
+		return "enum"
+	case Flags32, Flags64:
+		return "flags"
 	default:
 		return "unknown"
 	}

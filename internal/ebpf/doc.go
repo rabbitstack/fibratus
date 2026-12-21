@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 by Mostafa Moradian
+ * Copyright 2026 by Nedim Sabic Sabic
  * https://www.fibratus.io
  * All Rights Reserved.
  *
@@ -18,11 +18,12 @@
 
 // Package ebpf is the thin layer over the Linux eBPF instrumentation, the
 // counterpart of internal/etw on Windows. It loads the CO-RE programs, attaches
-// them, programs the in-kernel approvers and hands raw records from the ring
-// buffer to a callback. Decoding records into events, process state and event
-// routing are the business of pkg/event and pkg/probe.
+// them, and hands raw records from the ring buffer and the task iterator to a
+// callback. It also defines the binary contract with the programs. Decoding
+// records into events, process state and event routing are the business of
+// pkg/event, pkg/ps and pkg/probe.
 //
-// Optional in-kernel approvers drop records that cannot match compiled rules or
-// the CLI filter, using only positive equality, list, and prefix predicates.
-// The spike subdirectory remains as a feasibility prototype.
+// All programs are linked into a single object, embedded from the bytecode
+// package. Adding an instrumentation point takes a program in c/programs and
+// an entry in the probes table.
 package ebpf

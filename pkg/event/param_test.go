@@ -61,7 +61,7 @@ func TestParamsSchemaIntegrity(t *testing.T) {
 		assert.Equal(t, len(info.Params), info.ParamCount(), typ.String())
 		seen := make(map[string]struct{}, len(info.Params))
 		for _, pi := range info.Params {
-			if pi.WireFormat == params.WireSkip {
+			if isPadding(pi) {
 				continue
 			}
 			assert.NotEmptyf(t, pi.Name, "%s declares a parameter without name", typ)

@@ -24,6 +24,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -66,6 +67,9 @@ type PS struct {
 	// GID is the real group identifier of the process.
 	GID uint32 `json:"gid"`
 
+	// CapEffective is the effective capability set as of the last fork or exec.
+	CapEffective uint64 `json:"cap_effective"`
+
 	// Username is the name associated with UID.
 	Username string `json:"username"`
 
@@ -80,6 +84,38 @@ type PS struct {
 
 	// Mmaps contains the process memory mappings, including shared objects.
 	Mmaps []Mmap `json:"mmaps"`
+
+	// ExecBootTime is the time of the last program execution measured from system
+	// boot. It is zero if no execution was observed.
+	ExecBootTime uint64 `json:"-"`
+}
+
+// Clone returns a copy of the process state that doesn't share the threads nor
+// the memory mappings with the original. The process state is read without
+// locking, so scalar fields are changed on a copy that replaces the original.
+func (ps *PS) Clone() *PS {
+	ps.RLock()
+	defer ps.RUnlock()
+	return &PS{
+		PID:           ps.PID,
+		Ppid:          ps.Ppid,
+		Name:          ps.Name,
+		Cmdline:       ps.Cmdline,
+		Exe:           ps.Exe,
+		Cwd:           ps.Cwd,
+		Args:          ps.Args,
+		StartTime:     ps.StartTime,
+		StartBootTime: ps.StartBootTime,
+		UID:           ps.UID,
+		GID:           ps.GID,
+		CapEffective:  ps.CapEffective,
+		Username:      ps.Username,
+		Envs:          ps.Envs,
+		Parent:        ps.Parent,
+		Threads:       maps.Clone(ps.Threads),
+		Mmaps:         slices.Clone(ps.Mmaps),
+		ExecBootTime:  ps.ExecBootTime,
+	}
 }
 
 // UUID returns a stable identifier for this process instance.
@@ -138,14 +174,28 @@ func (m *Mmap) ProtectMask() string {
 	return ""
 }
 
-// AddThread adds a thread to the process state.
+// maxThreads bounds the threads retained per process.
+const maxThreads = 1 << 15
+
+// AddThread adds a thread to the process state. The thread is discarded if the
+// process already holds the maximum number of threads.
 func (ps *PS) AddThread(thread Thread) {
 	ps.Lock()
 	defer ps.Unlock()
 	if ps.Threads == nil {
 		ps.Threads = make(map[uint32]Thread)
 	}
+	if len(ps.Threads) >= maxThreads {
+		return
+	}
 	ps.Threads[thread.Tid] = thread
+}
+
+// SetThreads replaces the threads of the process state.
+func (ps *PS) SetThreads(threads map[uint32]Thread) {
+	ps.Lock()
+	defer ps.Unlock()
+	ps.Threads = threads
 }
 
 // RemoveThread removes a thread from the process state.

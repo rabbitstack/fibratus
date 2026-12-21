@@ -53,3 +53,7 @@ func TestEventTypeHelpers(t *testing.T) {
 	assert.False(t, threadClone.IsCreateProcess())
 	assert.True(t, threadClone.IsCreateThread())
 }
+
+// isPadding reports whether the schema entry stands for bytes to skip. There
+// are none on Linux.
+func isPadding(params.ParamInfo) bool { return false }

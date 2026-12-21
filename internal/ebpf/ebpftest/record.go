@@ -1,0 +1,112 @@
+/*
+ * Copyright 2026 by Nedim Sabic Sabic
+ * https://www.fibratus.io
+ * All Rights Reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Package ebpftest builds raw eBPF records for tests, the way the programs do.
+package ebpftest
+
+import (
+	"encoding/binary"
+	"fmt"
+	"testing"
+
+	"github.com/rabbitstack/fibratus/internal/ebpf"
+	"github.com/stretchr/testify/require"
+)
+
+// Strs is a length-prefixed sequence of NUL-terminated strings, such as the
+// program arguments.
+type Strs []string
+
+// Record describes a record to be encoded.
+type Record struct {
+	Header ebpf.Header
+	Task   ebpf.Task
+	Comm   string
+	// Params are encoded in order. Integers are stored with their natural
+	// width, strings are terminated by NUL.
+	Params []any
+}
+
+// Encode returns the wire representation. The length in the header is computed.
+func (r Record) Encode() []byte {
+	le := binary.LittleEndian
+
+	b := le.AppendUint64(nil, r.Header.Timestamp)
+	b = le.AppendUint64(b, uint64(r.Header.Ret))
+	b = le.AppendUint32(b, r.Header.PID)
+	b = le.AppendUint32(b, r.Header.TID)
+	b = le.AppendUint32(b, r.Header.Type)
+	b = le.AppendUint32(b, r.Header.CPU)
+	b = le.AppendUint32(b, r.Header.Flags)
+	b = le.AppendUint32(b, 0) // patched below
+
+	b = le.AppendUint64(b, r.Task.CgroupID)
+	b = le.AppendUint64(b, r.Task.StartBootTime)
+	b = le.AppendUint32(b, r.Task.PPID)
+	b = le.AppendUint32(b, r.Task.UID)
+	b = le.AppendUint32(b, r.Task.GID)
+	b = le.AppendUint32(b, r.Task.EUID)
+	b = le.AppendUint32(b, r.Task.EGID)
+	var comm [16]byte
+	copy(comm[:15], r.Comm)
+	b = append(b, comm[:]...)
+	b = le.AppendUint32(b, r.Task.LoginUID)
+
+	for _, p := range r.Params {
+		switch v := p.(type) {
+		case uint16:
+			b = le.AppendUint16(b, v)
+		case uint32:
+			b = le.AppendUint32(b, v)
+		case int32:
+			b = le.AppendUint32(b, uint32(v))
+		case uint64:
+			b = le.AppendUint64(b, v)
+		case int64:
+			b = le.AppendUint64(b, uint64(v))
+		case []byte:
+			b = append(b, v...)
+		case string:
+			b = append(append(b, v...), 0)
+		case Strs:
+			var blob []byte
+			for _, s := range v {
+				blob = append(append(blob, s...), 0)
+			}
+			b = append(le.AppendUint32(b, uint32(len(blob))), blob...)
+		default:
+			panic(fmt.Sprintf("unsupported parameter type %T", p))
+		}
+	}
+
+	le.PutUint32(b[36:], uint32(len(b)))
+	return b
+}
+
+// Decode encodes the record and decodes it back.
+func (r Record) Decode(t testing.TB) *ebpf.EventRecord {
+	t.Helper()
+	rec := &ebpf.EventRecord{}
+	require.NoError(t, rec.Decode(r.Encode()))
+	return rec
+}
+
+// Image returns the parameters that describe a process image.
+func Image(exe, cwd string, args, envs []string) []any {
+	return []any{uint64(0), exe, cwd, Strs(args), Strs(envs)}
+}

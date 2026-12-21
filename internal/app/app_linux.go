@@ -34,7 +34,6 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/ruleengine"
 	"github.com/rabbitstack/fibratus/pkg/rulemodel"
-	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/rabbitstack/fibratus/pkg/util/multierror"
 	log "github.com/sirupsen/logrus"
 )
@@ -181,9 +180,6 @@ func (c *CLI) Run(args []string) error {
 	}
 	if fltr != nil {
 		c.probe.AddEventHandler(filter.NewEvalEventHandler(fltr))
-	}
-	if fltr != nil {
-		c.probe.SetApproverPlan(rules.PlanFromProgram(fltr.Program()))
 	}
 
 	c.agg, err = aggregator.NewBuffered(
