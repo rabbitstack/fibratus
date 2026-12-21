@@ -22,6 +22,9 @@ filaments/__pycache__
 # Linux packages
 build/pkg/
 
+# Intermediate eBPF objects
+build/ebpf/
+
 # System tests
 test/**/__pycache__/
 test/*egg-info

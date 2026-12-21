@@ -1,7 +1,6 @@
 //go:build linux
 
 /*
- * Copyright 2026 by Mostafa Moradian
  * Copyright 2026 by Nedim Sabic Sabic
  * https://www.fibratus.io
  * All Rights Reserved.
@@ -22,38 +21,54 @@
 package ebpf
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
-	"github.com/rabbitstack/fibratus/pkg/event"
-	"github.com/rabbitstack/fibratus/pkg/filter"
-	sysebpf "github.com/rabbitstack/fibratus/pkg/sys/ebpf"
+	"github.com/cilium/ebpf/rlimit"
+	"github.com/rabbitstack/fibratus/internal/ebpf/bytecode"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 )
 
-// drainTimeout bounds how long Close waits for Process to consume the records
-// left in the ring buffer.
-const drainTimeout = 5 * time.Second
+const (
+	// drainTimeout bounds how long Close waits for Process to consume the records
+	// left in the ring buffer.
+	drainTimeout = 5 * time.Second
+	// maxReadBackoff caps the pause between reads of a failing ring buffer.
+	maxReadBackoff = time.Second
+)
 
-// maxReadBackoff caps the pause between reads of a failing ring buffer.
-const maxReadBackoff = time.Second
+// Names of the maps defined in c/maps/maps.h.
+const (
+	ringbufMap      = "ringbuf"
+	arenasMap       = "arenas"
+	statsMap        = "stats_map"
+	syscallTableMap = "syscall_exit_tail_table"
+)
+
+// arenasPerCPU mirrors ARENAS_PER_CPU. One more arena belongs to the iterator.
+const arenasPerCPU = 2
 
 // ErrNotStarted is returned by operations that need the programs to be loaded.
 var ErrNotStarted = errors.New("eBPF manager is not started")
 
-// EventRecordHandler consumes a raw record read from the ring buffer. The
-// record is reused as soon as the handler returns, so it must not be retained.
-type EventRecordHandler func(*sysebpf.EventRecord) error
+// EventRecordHandler consumes a raw record. The record is reused as soon as the
+// handler returns, so it must not be retained.
+type EventRecordHandler func(*EventRecord) error
 
-// RingBufferOptions configures how the manager delivers the records read from
-// the ring buffer.
-type RingBufferOptions struct {
+// ManagerOptions configures how the manager delivers the records read from the
+// ring buffer.
+type ManagerOptions struct {
 	// ErrChan receives the read and handler errors. Errors are published
 	// without blocking, so they are dropped if the channel is full or nil.
 	ErrChan chan error
@@ -65,129 +80,225 @@ type RingBufferOptions struct {
 
 // Stats holds the cumulative kernel-side counters.
 type Stats struct {
-	// RingbufDrops counts records lost because the ring buffer was full.
+	// Events counts the records the programs attempted to deliver.
+	Events uint64
+	// RingbufDrops counts the records lost because the ring buffer was full.
 	RingbufDrops uint64
-	// ApproverRejects counts records discarded by the in-kernel approvers.
-	ApproverRejects uint64
+	// ArenaBusy counts the records lost because there was no memory left to
+	// assemble them.
+	ArenaBusy uint64
+	// CompatSyscalls counts the 32-bit and x32 syscalls, which are not decoded.
+	CompatSyscalls uint64
+}
+
+// Drops returns the number of lost records.
+func (s Stats) Drops() uint64 { return s.RingbufDrops + s.ArenaBusy }
+
+// kernelStats mirrors struct stats in c/maps/maps.h.
+type kernelStats struct {
+	Events    [maxRecord]uint64
+	Drops     [maxRecord]uint64
+	ArenaBusy uint64
+	Compat    uint64
 }
 
 // Manager drives the eBPF instrumentation. Its life cycle is as follows:
 //
-//	Start        loads the programs and maps into the kernel
-//	Open         attaches the programs, records start accumulating
-//	Process      consumes records, blocking until Close
-//	CaptureState dumps the running processes into the same record stream
-//	Close        detaches the programs and drains the ring buffer
-//	Stop         releases the kernel objects
+//	Start     loads the programs and maps into the kernel
+//	Open      attaches the programs, records start accumulating
+//	Snapshot  describes the running processes, at any time after Start
+//	Process   consumes records, blocking until Close
+//	Close     detaches the programs and drains the ring buffer
+//	Stop      releases the kernel objects
 type Manager struct {
-	opts   RingBufferOptions
+	opts   ManagerOptions
 	mu     sync.Mutex
-	loader *loader
+	probes []probe
+	coll   *ebpf.Collection
+	links  []link.Link
 	reader *ringbuf.Reader
-	types  map[event.Type]bool
+
+	// snapshotMu serializes the runs of the iterator, which owns a single arena
+	snapshotMu sync.Mutex
 
 	// done is closed when Process returns
 	done       chan struct{}
 	processing atomic.Bool
 	closing    atomic.Bool
-
-	// capturing is set while a state capture waits to be reported complete
-	capturing atomic.Bool
-	// capturedAt is the monotonic time at which the task iterator finished,
-	// or zero while it is still running
-	capturedAt atomic.Uint64
 }
 
 // NewManager creates an eBPF manager that delivers the ring buffer records
 // according to the given options. Nothing touches the kernel until Start.
-func NewManager(opts RingBufferOptions) *Manager {
+func NewManager(opts ManagerOptions) *Manager {
 	return &Manager{opts: opts, done: make(chan struct{})}
 }
 
-// Start verifies the runtime prerequisites, loads the programs and enables the
-// given event types. Approvers are initially permissive.
-func (m *Manager) Start(types []event.Type) error {
+// Start verifies the kernel features and loads the programs. Besides the
+// lifecycle of processes, only the given syscalls are instrumented.
+func (m *Manager) Start(syscalls []uint32) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.loader != nil {
+	if m.coll != nil {
 		return errors.New("eBPF manager is already started")
 	}
 	if m.opts.RecordHandler == nil {
 		return errors.New("eBPF manager: no RecordHandler set")
 	}
-
-	report, err := checkRuntimeSupport()
-	if err != nil {
-		return fmt.Errorf("eBPF prerequisites: %w", err)
+	if err := checkFeatures(); err != nil {
+		return err
 	}
-	log.Infof("eBPF prerequisites ok: kernel=%s btf=%s ringbuf=%v iter=%v",
-		report.KernelRelease, report.BTFPath, report.RingbufOK, report.IterOK)
+	if err := rlimit.RemoveMemlock(); err != nil {
+		return fmt.Errorf("removing memlock: %w", err)
+	}
 
-	ldr, err := loadCollections()
+	m.probes = selectProbes(syscalls)
+	spec, err := loadSpec(m.probes)
 	if err != nil {
 		return err
 	}
-	m.types = make(map[event.Type]bool, len(types))
-	for _, typ := range types {
-		m.types[typ] = true
-	}
-	if err := ldr.setEnabledTypes(m.types); err != nil {
-		return errors.Join(err, ldr.Close())
-	}
-	rd, err := ringbuf.NewReader(ldr.eventsMap())
+	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
-		return errors.Join(fmt.Errorf("opening ring buffer: %w", err), ldr.Close())
+		return fmt.Errorf("loading eBPF programs: %w", err)
 	}
-	m.loader, m.reader = ldr, rd
+	rd, err := ringbuf.NewReader(coll.Maps[ringbufMap])
+	if err != nil {
+		coll.Close()
+		return fmt.Errorf("opening ring buffer: %w", err)
+	}
+	m.coll, m.reader = coll, rd
+
+	log.Infof("loaded %d eBPF programs on kernel %s", len(coll.Programs), kernelRelease())
 
 	return nil
 }
 
-// SetApprovers replaces the in-kernel prefilter. A nil plan allows everything.
-// On failure the previous plan stays in effect.
-func (m *Manager) SetApprovers(plan *filter.ApproverPlan) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.loader == nil {
-		return ErrNotStarted
+// loadSpec parses the embedded object, keeping only the programs of the given
+// probes. The verifier never gets to see the rest.
+func loadSpec(probes []probe) (*ebpf.CollectionSpec, error) {
+	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(bytecode.Probe))
+	if err != nil {
+		return nil, fmt.Errorf("parsing eBPF object: %w", err)
 	}
-	return m.loader.populateApprovers(plan)
+	for _, name := range []string{ringbufMap, arenasMap, statsMap, syscallTableMap} {
+		if spec.Maps[name] == nil {
+			return nil, fmt.Errorf("missing eBPF map %s", name)
+		}
+	}
+	for name := range spec.Programs {
+		if !slices.ContainsFunc(probes, func(p probe) bool { return p.program == name }) {
+			delete(spec.Programs, name)
+		}
+	}
+	cpus, err := ebpf.PossibleCPU()
+	if err != nil {
+		return nil, fmt.Errorf("counting processors: %w", err)
+	}
+	spec.Maps[arenasMap].MaxEntries = uint32(1 + cpus*arenasPerCPU)
+	return spec, nil
 }
 
-// Open attaches the programs needed by the enabled event types.
+// Open attaches the programs.
 func (m *Manager) Open() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.loader == nil {
+	if m.coll == nil {
 		return ErrNotStarted
 	}
-	return m.loader.attachPrograms(m.types)
+	for i := range m.probes {
+		lnk, err := m.probes[i].attach(m.coll)
+		if err != nil {
+			return err
+		}
+		if lnk != nil {
+			m.links = append(m.links, lnk)
+		}
+	}
+	return nil
 }
 
-// CaptureState writes one snapshot record for every running process into the
-// ring buffer. Once Process has consumed all of them, it reports completion
-// with a RecordStateCaptured record. Process should already be running,
-// otherwise a large process list can overflow the ring buffer.
-func (m *Manager) CaptureState() error {
+// Snapshot describes all running processes and their threads by means of
+// RecordProcess and RecordThread records. They bypass the ring buffer and are
+// handed to the callback directly. A process whose main thread is gone is
+// described by every remaining thread. An error returned by the callback ends
+// the snapshot.
+func (m *Manager) Snapshot(fn EventRecordHandler) error {
+	m.snapshotMu.Lock()
+	defer m.snapshotMu.Unlock()
+
+	r, err := m.openIterator()
+	if err != nil {
+		return err
+	}
+	return errors.Join(readRecords(r, fn), r.Close())
+}
+
+func (m *Manager) openIterator() (io.ReadCloser, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.loader == nil {
-		return ErrNotStarted
+	if m.coll == nil {
+		return nil, ErrNotStarted
 	}
-	m.capturedAt.Store(0)
-	m.capturing.Store(true)
+	lnk, err := link.AttachIter(link.IterOptions{Program: m.coll.Programs[iteratorProgram]})
+	if err != nil {
+		return nil, fmt.Errorf("attaching %s: %w", iteratorProgram, err)
+	}
+	// the open file keeps the program alive
+	defer lnk.Close()
+	r, err := lnk.Open()
+	if err != nil {
+		return nil, fmt.Errorf("opening %s: %w", iteratorProgram, err)
+	}
+	return r, nil
+}
 
-	// completion is reported even on failure, so consumers don't wait forever
-	// on a capture that will never finish
-	err := m.loader.runTaskIterator()
+// readRecords decodes the stream of records produced by an iterator. The reads
+// don't necessarily end at a record boundary.
+func readRecords(r io.Reader, fn EventRecordHandler) error {
+	var (
+		buf = make([]byte, 2*maxRecordSize)
+		rec EventRecord
+		n   int
+	)
+	for {
+		c, err := r.Read(buf[n:])
+		n += c
 
-	m.capturedAt.Store(monotonicNow())
-	return errors.Join(err, m.reader.Flush())
+		off := 0
+		for n-off >= headerSize {
+			size := recordLen(buf[off:])
+			if size < headerSize+taskSize || size > maxRecordSize {
+				return fmt.Errorf("malformed eBPF iterator record of %d bytes", size)
+			}
+			if n-off < size {
+				break
+			}
+			if err := rec.Decode(buf[off : off+size]); err != nil {
+				return err
+			}
+			if err := fn(&rec); err != nil {
+				return err
+			}
+			off += size
+		}
+		n = copy(buf, buf[off:n])
+
+		switch {
+		case errors.Is(err, io.EOF):
+			if n > 0 {
+				return fmt.Errorf("%w: %d trailing bytes", ErrShortRecord, n)
+			}
+			return nil
+		case errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR):
+			// the kernel yields after visiting many tasks without any output
+		case err != nil:
+			return fmt.Errorf("reading task iterator: %w", err)
+		}
+	}
 }
 
 // Process reads records from the ring buffer and hands them to the callback in
 // kernel reservation order. It blocks until Close drains the ring buffer.
-// Handler and read errors are published on RingBufferOptions.ErrChan without
+// Handler and read errors are published on ManagerOptions.ErrChan without
 // blocking. Only one goroutine may call Process, and only once.
 func (m *Manager) Process() {
 	m.mu.Lock()
@@ -198,36 +309,28 @@ func (m *Manager) Process() {
 	}
 	m.mu.Unlock()
 	defer close(m.done)
-	fn, errs := m.opts.RecordHandler, m.opts.ErrChan
 
 	report := func(err error) {
 		if err == nil {
 			return
 		}
 		select {
-		case errs <- err:
+		case m.opts.ErrChan <- err:
 		default:
 		}
 	}
 
 	var (
 		sample  ringbuf.Record
-		rec     sysebpf.EventRecord
+		rec     EventRecord
 		backoff time.Duration
 	)
-
-	captured := func() {
-		if m.capturedAt.Load() != 0 && m.capturing.CompareAndSwap(true, false) {
-			report(fn(&sysebpf.EventRecord{Type: sysebpf.RecordStateCaptured}))
-		}
-	}
 
 	for {
 		err := rd.ReadInto(&sample)
 		switch {
 		case errors.Is(err, ringbuf.ErrFlushed):
 			// the ring buffer has been emptied
-			captured()
 			if m.closing.Load() {
 				return
 			}
@@ -246,26 +349,18 @@ func (m *Manager) Process() {
 			report(err)
 			continue
 		}
-		// On a busy host the ring buffer may not run empty for a while. A record
-		// reserved after the iterator finished proves all snapshots are behind.
-		if m.capturing.Load() {
-			if at := m.capturedAt.Load(); at != 0 && rec.TimestampNs > at {
-				captured()
-			}
-		}
-		report(fn(&rec))
+		report(m.opts.RecordHandler(&rec))
 	}
 }
 
-// Flush makes Process consume the records pending in the ring buffer without
-// waiting for the kernel to wake it up.
-func (m *Manager) Flush() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.reader == nil || m.closing.Load() {
-		return nil
+// detach detaches the programs so no more records are produced.
+func (m *Manager) detach() error {
+	var errs []error
+	for _, lnk := range m.links {
+		errs = append(errs, lnk.Close())
 	}
-	return m.reader.Flush()
+	m.links = nil
+	return errors.Join(errs...)
 }
 
 // Close detaches the programs, waits for Process to consume what is left in the
@@ -277,7 +372,7 @@ func (m *Manager) Close() error {
 		return nil
 	}
 	rd := m.reader
-	err := m.loader.detach()
+	err := m.detach()
 	processing := m.processing.Load()
 	m.mu.Unlock()
 
@@ -307,9 +402,9 @@ func (m *Manager) Stop() error {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.loader != nil {
-		err = errors.Join(err, m.loader.Close())
-		m.loader = nil
+	if m.coll != nil {
+		m.coll.Close()
+		m.coll = nil
 		m.reader = nil
 	}
 
@@ -320,18 +415,22 @@ func (m *Manager) Stop() error {
 func (m *Manager) Stats() (Stats, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.loader == nil {
+	if m.coll == nil {
 		return Stats{}, ErrNotStarted
 	}
-	drops, derr := m.loader.dropCount()
-	rejects, rerr := m.loader.approverRejects()
-	return Stats{RingbufDrops: drops, ApproverRejects: rejects}, errors.Join(derr, rerr)
-}
-
-func monotonicNow() uint64 {
-	var ts unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
-		return 0
+	var perCPU []kernelStats
+	if err := m.coll.Maps[statsMap].Lookup(uint32(0), &perCPU); err != nil {
+		return Stats{}, fmt.Errorf("reading eBPF counters: %w", err)
 	}
-	return uint64(ts.Nano())
+	var s Stats
+	for i := range perCPU {
+		cpu := &perCPU[i]
+		for typ := range cpu.Events {
+			s.Events += cpu.Events[typ]
+			s.RingbufDrops += cpu.Drops[typ]
+		}
+		s.ArenaBusy += cpu.ArenaBusy
+		s.CompatSyscalls += cpu.Compat
+	}
+	return s, nil
 }

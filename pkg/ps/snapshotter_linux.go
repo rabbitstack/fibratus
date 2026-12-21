@@ -21,6 +21,8 @@
 package ps
 
 import (
+	"expvar"
+	"maps"
 	"sync"
 
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
@@ -35,11 +37,13 @@ type Snapshotter interface {
 	RemoveProcess(pid uint32) error
 	// Find attempts to retrieve process state for the specified process identifier.
 	Find(pid uint32) (*pstypes.PS, bool)
-	// FindAndPut retrieves process state. Procfs fallback enrichment will be added
-	// when Linux capture is wired.
+	// FindAndPut retrieves process state.
 	FindAndPut(pid uint32) *pstypes.PS
 	// Put inserts the process state into the snapshotter.
 	Put(*pstypes.PS)
+	// Purge deletes the state of all processes that satisfy the predicate and
+	// returns their number. The predicate must not call the snapshotter.
+	Purge(func(*pstypes.PS) bool) int
 	// Size returns the total number of process state items.
 	Size() uint32
 	// Close closes the process snapshotter and disposes allocated resources.
@@ -53,6 +57,13 @@ type Snapshotter interface {
 	// RemoveMmap removes a memory mapping at the given base address.
 	RemoveMmap(pid uint32, addr va.Address) error
 }
+
+// maxProcesses bounds the number of processes kept in the state. Beyond it, new
+// processes are not tracked until others exit.
+const maxProcesses = 1 << 17
+
+// processDrops counts the processes that did not fit into the state.
+var processDrops = expvar.NewInt("process.state.drops")
 
 type snapshotter struct {
 	mu    sync.RWMutex
@@ -85,6 +96,10 @@ func (s *snapshotter) Put(ps *pstypes.PS) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, ok := s.procs[ps.PID]; !ok && len(s.procs) >= maxProcesses {
+		processDrops.Add(1)
+		return
+	}
 	s.procs[ps.PID] = ps
 }
 
@@ -98,6 +113,14 @@ func (s *snapshotter) RemoveProcess(pid uint32) error {
 	defer s.mu.Unlock()
 	delete(s.procs, pid)
 	return nil
+}
+
+func (s *snapshotter) Purge(fn func(*pstypes.PS) bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.procs)
+	maps.DeleteFunc(s.procs, func(_ uint32, ps *pstypes.PS) bool { return fn(ps) })
+	return n - len(s.procs)
 }
 
 func (s *snapshotter) Size() uint32 {

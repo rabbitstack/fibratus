@@ -35,6 +35,9 @@ func (p Param) String() string {
 	if v.IsNull() {
 		return ""
 	}
+	if p.info != nil && p.info.Format != nil {
+		return p.info.Format(v.Uint64())
+	}
 	switch p.Type() {
 	case params.String, params.Path:
 		return v.Str()
@@ -50,17 +53,16 @@ func (p Param) String() string {
 	case params.IP, params.IPv4, params.IPv6:
 		return v.IP().String()
 	case params.Enum:
-		enum := p.Enum()
-		if enum == nil || v.Kind() != params.KindUint {
-			return ""
+		n := v.Int64()
+		if n == int64(int32(n)) || n == int64(uint32(n)) {
+			if name, ok := p.Enum()[uint32(n)]; ok {
+				return name
+			}
 		}
-		return enum[v.Uint32()]
+		// values without a name are more useful than nothing
+		return v.String()
 	case params.Flags32, params.Flags64:
-		flags := p.Flags()
-		if flags == nil || v.Kind() != params.KindUint {
-			return ""
-		}
-		return flags.String(v.Uint64())
+		return p.Flags().Format(v.Uint64())
 	default:
 		return v.String()
 	}

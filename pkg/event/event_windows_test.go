@@ -112,3 +112,6 @@ func TestPartialKey(t *testing.T) {
 		})
 	}
 }
+
+// isPadding reports whether the schema entry stands for bytes to skip.
+func isPadding(pi params.ParamInfo) bool { return pi.WireFormat == params.WireSkip }

@@ -52,31 +52,6 @@ condition: evt.name = 'execve' and ps.name = 'bash'
 	require.True(t, result.HasProcEvents)
 }
 
-func TestCompilerExtractableApproverPlan(t *testing.T) {
-	rule := filepath.Join(t.TempDir(), "openat.yml")
-	require.NoError(t, os.WriteFile(rule, []byte(`name: Temporary file open
-id: 7c1c2d3e-4f5a-6789-abcd-ef0123456789
-version: 1.0.0
-min-engine-version: 3.0.0
-condition: evt.name = 'openat' and file.path startswith '/tmp'
-`), 0o600))
-
-	cfg := &config.Config{
-		EventSource: config.EventSourceConfig{EnableFileIOEvents: true},
-		Filters: &config.Filters{
-			Rules: config.Rules{FromPaths: []string{rule}},
-		},
-	}
-	c := newCompiler(ps.NewSnapshotter(), cfg)
-	_, result, err := c.compile()
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	pol := c.ApproverPlan().Policy(event.Openat)
-	require.False(t, pol.DefaultAllow)
-	require.True(t, pol.RequireFilename)
-	require.Equal(t, []string{"/tmp"}, pol.FilePrefix)
-}
-
 func TestCompilerShippedLinuxRules(t *testing.T) {
 	cfg := newLinuxConfig(filepath.Join("..", "..", "rules", "linux", "*.yml"))
 	c := newCompiler(ps.NewSnapshotter(), cfg)
@@ -93,19 +68,11 @@ func TestCompilerShippedLinuxRules(t *testing.T) {
 			require.True(t, f.HasLabel(label), "%s is missing the %s label", f.Name, label)
 		}
 	}
-
-	plan := c.ApproverPlan()
-	require.True(t, plan.Policy(event.Execve).DefaultAllow)
-	require.True(t, plan.Policy(event.Connect).DefaultAllow)
-	require.True(t, plan.Policy(event.Ptrace).DefaultAllow)
-	require.True(t, plan.Policy(event.Kill).DefaultAllow)
 }
 
-// The approver scopes a sequence rule to the event names and categories in its
-// string fields, on the assumption that the engine indexes the sequence by that
-// same set and so never evaluates a stage against any other type. Pin it here:
-// if indexing ever widens, the approver would under-block and drop events a
-// sequence stage needs.
+// Sequences are indexed by the event names and categories in their string fields.
+// The probe only collects these types, so a stage without them is never evaluated
+// against any other type.
 func TestEngineIndexesSequenceByStringFieldTypes(t *testing.T) {
 	rule := filepath.Join(t.TempDir(), "sequence.yml")
 	require.NoError(t, os.WriteFile(rule, []byte(`name: Execve then unscoped stage

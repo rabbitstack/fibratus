@@ -123,8 +123,8 @@ func TestCompileIndexesLinuxTypesAndCategories(t *testing.T) {
 	assert.NotEmpty(t, e.filters.types[event.Ptrace])
 	assert.NotEmpty(t, e.filters.types[event.Kill])
 	assert.NotEmpty(t, e.filters.types[event.Connect])
-	assert.NotEmpty(t, e.filters.categories[event.Process.Index()])
-	assert.NotEmpty(t, e.filters.categories[event.Net.Index()])
+	assert.NotEmpty(t, e.filters.categories[event.Process])
+	assert.NotEmpty(t, e.filters.categories[event.Network])
 }
 
 func TestRunLinuxDetectionRules(t *testing.T) {
@@ -136,8 +136,6 @@ func TestRunLinuxDetectionRules(t *testing.T) {
 	tmpPS := testPS("dropper", "/tmp/dropper", 4242, 200)
 	execTmp := &event.Event{
 		Type:      event.Execve,
-		Name:      "execve",
-		Category:  event.Process,
 		PID:       4242,
 		Timestamp: time.Now(),
 		PS:        tmpPS,
@@ -152,8 +150,6 @@ func TestRunLinuxDetectionRules(t *testing.T) {
 
 	ptrace := &event.Event{
 		Type:      event.Ptrace,
-		Name:      "ptrace",
-		Category:  event.Process,
 		PID:       4242,
 		Timestamp: time.Now(),
 		PS:        testPS("injector", "/usr/bin/injector", 4242, 200),
@@ -168,8 +164,6 @@ func TestRunLinuxDetectionRules(t *testing.T) {
 
 	sigkill := &event.Event{
 		Type:      event.Kill,
-		Name:      "kill",
-		Category:  event.Process,
 		PID:       4242,
 		Timestamp: time.Now(),
 		PS:        testPS("killer", "/usr/bin/killer", 4242, 200),
@@ -184,8 +178,6 @@ func TestRunLinuxDetectionRules(t *testing.T) {
 
 	selfKill := &event.Event{
 		Type:      event.Kill,
-		Name:      "kill",
-		Category:  event.Process,
 		PID:       4242,
 		Timestamp: time.Now(),
 		PS:        testPS("killer", "/usr/bin/killer", 4242, 200),
@@ -209,8 +201,6 @@ func TestLinuxLifecycleSequence(t *testing.T) {
 	execve := &event.Event{
 		Seq:       1,
 		Type:      event.Execve,
-		Name:      "execve",
-		Category:  event.Process,
 		PID:       4242,
 		Timestamp: time.Now(),
 		PS:        ps,
@@ -224,8 +214,6 @@ func TestLinuxLifecycleSequence(t *testing.T) {
 	connect := &event.Event{
 		Seq:       2,
 		Type:      event.Connect,
-		Name:      "connect",
-		Category:  event.Net,
 		PID:       4242,
 		Timestamp: time.Now().Add(time.Second),
 		PS:        ps,
@@ -257,19 +245,15 @@ func TestSharedSemanticRuleFixtures(t *testing.T) {
 
 	proc := &event.Event{
 		Type:     event.Execve,
-		Name:     "execve",
-		Category: event.Process,
 		PID:      7,
 		PS:       testPS("bash", "/bin/bash", 7, 10),
 		Params:   event.Params{},
 		Metadata: make(map[event.MetadataKey]any),
 	}
 	netevt := &event.Event{
-		Type:     event.Connect,
-		Name:     "connect",
-		Category: event.Net,
-		PID:      7,
-		PS:       testPS("bash", "/bin/bash", 7, 10),
+		Type: event.Connect,
+		PID:  7,
+		PS:   testPS("bash", "/bin/bash", 7, 10),
 		Params: event.ParamsOf(
 			event.NewParam(params.NetDport, params.Port, params.U16(uint16(443))),
 		),

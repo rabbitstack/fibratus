@@ -39,7 +39,7 @@ func TestMarshalJSON(t *testing.T) {
 }
 
 func TestMarshalJSONParamsAndState(t *testing.T) {
-	evt := parseExecve(t)
+	evt := parse(t, openatRecord())
 	evt.AddMeta(RuleNameKey, "rule")
 	evt.PS = &pstypes.PS{PID: 4242, Name: "bash", Exe: "/bin/bash", Cmdline: "bash -l"}
 
@@ -50,7 +50,10 @@ func TestMarshalJSONParamsAndState(t *testing.T) {
 		TS     string            `json:"timestamp"`
 	}
 	require.NoError(t, json.Unmarshal(evt.MarshalJSON(), &decoded))
-	assert.Equal(t, "/bin/bash", decoded.Params["exe"])
+	assert.Equal(t, "/etc/passwd", decoded.Params["file_path"])
+	assert.Equal(t, "O_WRONLY|O_CREAT", decoded.Params["file_flags"])
+	assert.Equal(t, "0644", decoded.Params["file_mode"])
+	assert.Equal(t, "AT_FDCWD", decoded.Params["dirfd"])
 	assert.Equal(t, float64(4242), decoded.Params["pid"])
 	assert.Equal(t, "rule", decoded.Meta[RuleNameKey.String()])
 	assert.Equal(t, "bash -l", decoded.PS["cmdline"])

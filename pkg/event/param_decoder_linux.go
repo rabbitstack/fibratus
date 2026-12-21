@@ -21,232 +21,244 @@
 package event
 
 import (
-	"encoding/binary"
 	"fmt"
-	"net"
-	"sync/atomic"
-	"time"
+	"path/filepath"
+	"strings"
 
+	"github.com/rabbitstack/fibratus/internal/ebpf"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
-	"github.com/rabbitstack/fibratus/pkg/sys/ebpf"
 	"github.com/rabbitstack/fibratus/pkg/util/hostname"
 	"golang.org/x/sys/unix"
 )
 
-// ParamDecoder turns eBPF records into event parameters. It also owns the
-// conversion of the kernel clocks into wall-clock time. It is safe for
-// concurrent use.
-type ParamDecoder struct {
-	// monoOffset is CLOCK_REALTIME - CLOCK_MONOTONIC, in nanoseconds.
-	monoOffset atomic.Int64
-	// bootOffset is CLOCK_REALTIME - CLOCK_BOOTTIME, in nanoseconds.
-	bootOffset atomic.Int64
-}
-
-// NewParamDecoder creates a decoder synchronized with the system clocks.
-func NewParamDecoder() *ParamDecoder {
-	d := &ParamDecoder{}
-	d.SyncClocks()
-	return d
-}
-
-// SyncClocks samples the offsets between the kernel clocks and the wall clock.
-// Call it periodically to follow clock adjustments and system suspension.
-func (d *ParamDecoder) SyncClocks() {
-	if off, ok := clockOffset(unix.CLOCK_MONOTONIC); ok {
-		d.monoOffset.Store(off)
-	}
-	if off, ok := clockOffset(unix.CLOCK_BOOTTIME); ok {
-		d.bootOffset.Store(off)
-	}
-}
-
-func clockOffset(clock int32) (int64, bool) {
-	var real, other unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_REALTIME, &real); err != nil {
-		return 0, false
-	}
-	if err := unix.ClockGettime(clock, &other); err != nil {
-		return 0, false
-	}
-	return real.Nano() - other.Nano(), true
-}
-
-// Timestamp converts a bpf_ktime_get_ns reading into wall-clock time. A zero
-// reading yields the zero time.
-func (d *ParamDecoder) Timestamp(ns uint64) time.Time {
-	if ns == 0 {
-		return time.Time{}
-	}
-	return time.Unix(0, int64(ns)+d.monoOffset.Load())
-}
-
-// StartTime converts a process start time measured from boot into wall-clock
-// time. A zero reading yields the zero time.
-func (d *ParamDecoder) StartTime(startBootTime uint64) time.Time {
-	if startBootTime == 0 {
-		return time.Time{}
-	}
-	return time.Unix(0, int64(startBootTime)+d.bootOffset.Load())
-}
-
 // Parse populates the event from the eBPF record. The event must be pristine,
 // either freshly allocated or reset. Nothing in the event aliases the record,
 // so the record can be reused as soon as the method returns.
-func (e *Event) Parse(r *ebpf.EventRecord, d *ParamDecoder) error {
-	typ := Type(r.Type)
-	if r.Type >= uint32(MaxEvent) || typ == Unknown {
-		return fmt.Errorf("unknown eBPF event type: %d", r.Type)
+//
+// The image of a process that forks or executes a program belongs to the
+// process state, which is the business of the process mapper.
+func (e *Event) Parse(r *ebpf.EventRecord, clock *ebpf.Clock) error {
+	typ := RecordType(r.Header.Type)
+	if typ == Unknown {
+		return fmt.Errorf("unknown eBPF record type: %d", r.Header.Type)
 	}
 
 	e.Type = typ
-	e.PID = r.ProcessID()
-	e.Tid = r.TID
+	e.PID = r.Header.PID
+	e.Tid = r.Header.TID
+	e.CPU = uint8(r.Header.CPU)
 	e.Host = hostname.Get()
-	e.Timestamp = d.Timestamp(r.TimestampNs)
+	e.Timestamp = clock.Time(r.Header.Timestamp)
 	e.Params = e.Params.Init(typ)
 
-	comm := r.Comm()
-	flags := r.Flags
-
-	e.SetParam(params.ProcessID, params.U32(e.PID))
-	e.SetParam(params.ThreadID, params.U32(e.Tid))
-	e.SetParam(params.ProcessParentID, params.U32(r.PPID))
-	e.SetParam(params.ProcessName, params.Str(comm))
-	e.SetParam(params.UID, params.U32(r.UID))
-	e.SetParam(params.GID, params.U32(r.GID))
-	e.SetParam(params.SyscallID, params.U32(r.SyscallID))
-	e.SetParam(params.Retval, params.I64(r.Retval))
-	e.SetParam(params.StartBootTime, params.U64(r.StartBootTime))
-
-	switch typ {
-	case Execve:
-		name := r.Filename()
-		if name == "" {
-			name = comm
-		}
-		e.SetParam(params.Exe, params.Str(name))
-		e.SetParam(params.Cmdline, params.Str(name))
-	case Exit:
-		e.SetParam(params.ExitStatus, params.I64(r.Retval))
-	case Clone:
-		// Tasks created inside the kernel, such as io_uring workers, don't go
-		// through a clone syscall and carry no flags. A thread must never be
-		// mistaken for a process, since that would overwrite the process state.
-		if r.Retval >= 0 && r.TID != e.PID {
-			flags |= unix.CLONE_THREAD
-		}
-		e.SetParam(params.CloneFlags, params.U64(flags))
-	case Openat:
-		e.SetParam(params.DirFD, params.I64(int64(r.Arg0)))
-		e.SetParam(params.FilePath, params.Str(r.Filename()))
-		e.SetParam(params.FileFlags, params.U64(flags))
-		e.SetParam(params.FileMode, params.U64(r.Arg1))
-		if r.Retval >= 0 {
-			e.SetParam(params.FD, params.I64(r.Retval))
-		}
-	case Unlink:
-		e.SetParam(params.DirFD, params.I64(int64(r.Arg0)))
-		e.SetParam(params.FilePath, params.Str(r.Filename()))
-		e.SetParam(params.FileFlags, params.U64(flags))
-	case Rename:
-		e.SetParam(params.DirFD, params.I64(int64(r.Arg0)))
-		e.SetParam(params.NewDirFD, params.I64(int64(r.Arg1)))
-		e.SetParam(params.FilePath, params.Str(r.Filename()))
-		e.SetParam(params.FileNewPath, params.Str(r.Aux()))
-		e.SetParam(params.FileFlags, params.U64(flags))
-	case Connect, Accept:
-		e.parseSocket(r)
-	case Mmap:
-		var addr uint64
-		if r.Retval >= 0 {
-			addr = uint64(r.Retval)
-		}
-		e.SetParam(params.MemBaseAddress, params.U64(addr))
-		e.SetParam(params.MemRegionSize, params.U64(r.Arg1))
-		e.SetParam(params.MemProtect, params.U32(uint32(r.Arg2)))
-		e.SetParam(params.MmapFlags, params.U64(flags))
-		// the descriptor is a C int
-		e.SetParam(params.FD, params.I64(int64(int32(r.Arg3))))
-		e.SetParam(params.MmapOffset, params.U64(r.Arg0))
-	case ProcessVMRead, ProcessVMWrite:
-		e.SetParam(params.TargetProcessID, params.I64(int64(int32(r.Arg0))))
-		e.SetParam(params.MemBaseAddress, params.U64(r.Arg2))
-		e.SetParam(params.MemRegionSize, params.U64(r.Arg3))
-		e.SetParam(params.MmapFlags, params.U64(flags))
-	case Kill:
-		e.SetParam(params.TargetProcessID, params.I64(int64(int32(r.Arg0))))
-		e.SetParam(params.Signal, params.I32(int32(r.Arg1)))
-	case Ptrace:
-		e.SetParam(params.PtraceRequest, params.I64(int64(r.Arg0)))
-		e.SetParam(params.TargetProcessID, params.I64(int64(int32(r.Arg1))))
-		e.SetParam(params.PtraceAddr, params.U64(r.Arg2))
-		e.SetParam(params.PtraceData, params.U64(r.Arg3))
-	case Prctl:
-		e.SetParam(params.PrctlOption, params.I64(int64(r.Arg0)))
+	e.Params.Set(params.ProcessIDIndex, params.U32(e.PID))
+	e.Params.Set(params.ThreadIDIndex, params.U32(e.Tid))
+	e.Params.Set(params.ProcessParentIDIndex, params.U32(r.Task.PPID))
+	e.Params.Set(params.ProcessNameIndex, params.Str(r.Task.Comm()))
+	e.Params.Set(params.UIDIndex, params.U32(r.Task.UID))
+	e.Params.Set(params.GIDIndex, params.U32(r.Task.GID))
+	e.Params.Set(params.EUIDIndex, params.U32(r.Task.EUID))
+	e.Params.Set(params.EGIDIndex, params.U32(r.Task.EGID))
+	e.Params.Set(params.RetvalIndex, params.I64(r.Header.Ret))
+	e.Params.Set(params.StartBootTimeIndex, params.U64(r.Task.StartBootTime))
+	if r.Header.Flags != 0 {
+		e.Params.Set(params.TruncatedIndex, params.U32(r.Header.Flags))
 	}
 
-	if r.Truncated != 0 {
-		e.SetParam(params.Truncated, params.U32(r.Truncated))
+	cur := r.Params()
+	e.parseParams(r, &cur)
+	if err := cur.Err(); err != nil {
+		return fmt.Errorf("decoding %s: %w", typ, err)
 	}
 
 	return nil
 }
 
-func (e *Event) parseSocket(r *ebpf.EventRecord) {
-	e.SetParam(params.FD, params.I64(int64(int32(r.Arg0))))
-	if e.Type == Accept && r.Retval >= 0 {
-		e.SetParam(params.NewFD, params.I64(r.Retval))
-	}
-	if r.Flags != 0 {
-		e.SetParam(params.SockFlags, params.U64(r.Flags))
+// parseParams decodes the parameters specific to the event type. The order of
+// the reads must match the order of the writes in the eBPF programs.
+func (e *Event) parseParams(r *ebpf.EventRecord, c *ebpf.Cursor) {
+	syscallID := r.Header.Type
+
+	switch r.Header.Type {
+	case ebpf.RecordExec:
+		// also stands for execveat, as both end up in the same place
+		syscallID = unix.SYS_EXECVE
+
+	case unix.SYS_EXECVE, unix.SYS_EXECVEAT:
+		// only failures are reported by the syscall
+		c.I32() // dirfd
+		path, base := c.Str(), c.Str()
+		if path == "" && r.Header.Type == unix.SYS_EXECVEAT {
+			// AT_EMPTY_PATH executes the descriptor itself
+			path = base
+		}
+		e.setSyscallParam(params.Exe, params.Str(joinPath(base, path)))
+		e.setSyscallParam(params.Cmdline, params.Str(strings.Join(c.Strs(), " ")))
+
+	case ebpf.RecordProcessExit:
+		syscallID = unix.SYS_EXIT_GROUP
+		e.setSyscallParam(params.ExitStatus, params.I64(r.Header.Ret))
+
+	case ebpf.RecordFork, unix.SYS_CLONE, unix.SYS_CLONE3, unix.SYS_FORK, unix.SYS_VFORK:
+		fork := c.Fork()
+		syscallID = fork.SyscallID
+		// The flags are read from user memory in the case of clone3. A thread
+		// must never be mistaken for a process, since that would overwrite the
+		// process state.
+		if r.Header.Type == ebpf.RecordFork {
+			fork.Flags &^= unix.CLONE_THREAD
+			if e.Tid != e.PID {
+				fork.Flags |= unix.CLONE_THREAD
+			}
+		}
+		e.setSyscallParam(params.CloneFlags, params.U64(fork.Flags))
+
+	case unix.SYS_OPEN, unix.SYS_CREAT, unix.SYS_OPENAT, unix.SYS_OPENAT2:
+		e.setSyscallParam(params.DirFD, params.I64(int64(c.I32())))
+		e.setSyscallParam(params.FileFlags, params.U64(c.U64()))
+		e.setSyscallParam(params.FileMode, params.U64(uint64(c.U32())))
+		raw, base, resolved := c.Str(), c.Str(), c.Str()
+		e.setSyscallParam(params.FileRawPath, params.Str(raw))
+		if resolved == "" {
+			resolved = joinPath(base, raw)
+		}
+		e.setSyscallParam(params.FilePath, params.Str(resolved))
+		if r.Header.Ret >= 0 {
+			e.setSyscallParam(params.FD, params.I64(r.Header.Ret))
+		}
+
+	case unix.SYS_UNLINK, unix.SYS_UNLINKAT:
+		e.setSyscallParam(params.DirFD, params.I64(int64(c.I32())))
+		e.setSyscallParam(params.FileFlags, params.U64(uint64(c.U32())))
+		raw, base := c.Str(), c.Str()
+		e.setSyscallParam(params.FileRawPath, params.Str(raw))
+		e.setSyscallParam(params.FilePath, params.Str(joinPath(base, raw)))
+
+	case unix.SYS_RENAME, unix.SYS_RENAMEAT, unix.SYS_RENAMEAT2:
+		e.setSyscallParam(params.DirFD, params.I64(int64(c.I32())))
+		e.setSyscallParam(params.NewDirFD, params.I64(int64(c.I32())))
+		e.setSyscallParam(params.FileFlags, params.U64(uint64(c.U32())))
+		raw, base := c.Str(), c.Str()
+		e.setSyscallParam(params.FileRawPath, params.Str(raw))
+		e.setSyscallParam(params.FilePath, params.Str(joinPath(base, raw)))
+		raw, base = c.Str(), c.Str()
+		e.setSyscallParam(params.FileNewRawPath, params.Str(raw))
+		e.setSyscallParam(params.FileNewPath, params.Str(joinPath(base, raw)))
+
+	case unix.SYS_CONNECT, unix.SYS_ACCEPT, unix.SYS_ACCEPT4:
+		e.setSyscallParam(params.FD, params.I64(int64(c.I32())))
+		if flags := c.U32(); flags != 0 {
+			e.setSyscallParam(params.SockFlags, params.U64(uint64(flags)))
+		}
+		if e.Type == Accept && r.Header.Ret >= 0 {
+			e.setSyscallParam(params.NewFD, params.I64(r.Header.Ret))
+		}
+		e.parseSocket(c)
+
+	case unix.SYS_MMAP:
+		e.setSyscallParam(params.MemBaseAddress, params.U64(c.U64()))
+		e.setSyscallParam(params.MemRegionSize, params.U64(c.U64()))
+		e.setSyscallParam(params.MemProtect, params.U32(c.U32()))
+		e.setSyscallParam(params.MmapFlags, params.U64(uint64(c.U32())))
+		e.setSyscallParam(params.FD, params.I64(int64(c.I32())))
+		e.setSyscallParam(params.MmapOffset, params.U64(c.U64()))
+		if path := c.Str(); path != "" {
+			e.setSyscallParam(params.FilePath, params.Str(path))
+		}
+
+	case unix.SYS_PROCESS_VM_READV, unix.SYS_PROCESS_VM_WRITEV:
+		e.setSyscallParam(params.TargetProcessID, params.I64(int64(c.I32())))
+		c.U32() // padding
+		e.setSyscallParam(params.MemBaseAddress, params.U64(c.U64()))
+		e.setSyscallParam(params.MemRegionSize, params.U64(c.U64()))
+		e.setSyscallParam(params.MmapFlags, params.U64(c.U64()))
+
+	case unix.SYS_KILL, unix.SYS_TKILL, unix.SYS_TGKILL:
+		e.setSyscallParam(params.TargetProcessID, params.I64(int64(c.I32())))
+		e.setSyscallParam(params.Signal, params.I32(c.I32()))
+
+	case unix.SYS_PTRACE:
+		e.setSyscallParam(params.PtraceRequest, params.I64(c.I64()))
+		e.setSyscallParam(params.TargetProcessID, params.I64(int64(c.I32())))
+		c.U32() // padding
+		e.setSyscallParam(params.PtraceAddr, params.U64(c.U64()))
+		e.setSyscallParam(params.PtraceData, params.U64(c.U64()))
+
+	case unix.SYS_PRCTL:
+		e.setSyscallParam(params.PrctlOption, params.I64(int64(c.I32())))
+		c.U32() // padding
+		e.setSyscallParam(params.PrctlArg2, params.U64(c.U64()))
+		e.setSyscallParam(params.PrctlArg3, params.U64(c.U64()))
+		e.setSyscallParam(params.PrctlArg4, params.U64(c.U64()))
+		e.setSyscallParam(params.PrctlArg5, params.U64(c.U64()))
 	}
 
-	family, ip, port, path := parseSockaddr(r.AuxBuf[:])
-	e.SetParam(params.SockFamily, params.U16(family))
-	if path != "" {
-		e.SetParam(params.SockPath, params.Str(path))
-		return
+	// tasks created by the kernel have no syscall to report
+	if syscallID != 0 {
+		e.Params.Set(params.SyscallIDIndex, params.U32(syscallID))
 	}
-	if ip == nil {
-		return
-	}
-	if e.Type == Connect {
-		e.SetParam(params.NetDIP, params.IPAddr(ip))
-		e.SetParam(params.NetDport, params.U16(port))
-		return
-	}
-	// for accept the address belongs to the remote peer
-	e.SetParam(params.NetSIP, params.IPAddr(ip))
-	e.SetParam(params.NetSport, params.U16(port))
 }
 
-// parseSockaddr decodes the raw sockaddr structure. Abstract UNIX socket
-// names, which start with a NUL byte, are rendered with the conventional "@"
-// prefix.
-func parseSockaddr(b []byte) (family uint16, ip net.IP, port uint16, path string) {
-	if len(b) < 2 {
-		return 0, nil, 0, ""
-	}
-	family = binary.LittleEndian.Uint16(b[0:2])
+// setSyscallParam sets a parameter that comes after the common ones.
+func (e *Event) setSyscallParam(name string, v params.Value) {
+	pars := e.Params[params.CommonLen:]
+	pars.SetByName(name, v)
+}
+
+// parseSocket decodes the endpoints of a socket. The source is always the side
+// that initiated the connection, which is the remote peer for accept.
+func (e *Event) parseSocket(c *ebpf.Cursor) {
+	family := c.U16()
+	e.setSyscallParam(params.SockFamily, params.U16(family))
+
+	var local, remote params.Value
+	var lport, rport uint16
 	switch family {
 	case unix.AF_INET:
-		if len(b) >= 8 {
-			port = binary.BigEndian.Uint16(b[2:4])
-			ip = net.IPv4(b[4], b[5], b[6], b[7]).To4()
-		}
+		local, lport = params.IPv4LE(c.U32()), c.U16()
+		remote, rport = params.IPv4LE(c.U32()), c.U16()
 	case unix.AF_INET6:
-		if len(b) >= 24 {
-			port = binary.BigEndian.Uint16(b[2:4])
-			ip = net.IP(append([]byte(nil), b[8:24]...))
-		}
+		local, lport = params.IPAddr(c.Bytes(16)), c.U16()
+		remote, rport = params.IPAddr(c.Bytes(16)), c.U16()
 	case unix.AF_UNIX:
-		switch {
-		case len(b) > 3 && b[2] == 0 && b[3] != 0:
-			path = "@" + ebpf.CString(b[3:])
-		case len(b) > 2:
-			path = ebpf.CString(b[2:])
+		if path := c.Str(); path != "" {
+			e.setSyscallParam(params.SockPath, params.Str(path))
 		}
+		return
+	default:
+		return
 	}
-	return family, ip, port, path
+
+	if e.Type == Accept {
+		if e.Params.Value(params.RetvalIndex).Int64() < 0 {
+			// there is no peer, and local belongs to the listener
+			e.setSyscallParam(params.NetDIP, local)
+			e.setSyscallParam(params.NetDport, params.U16(lport))
+			return
+		}
+		local, remote, lport, rport = remote, local, rport, lport
+	}
+	if lport != 0 {
+		// zero means the connection failed before the socket was bound
+		e.setSyscallParam(params.NetSIP, local)
+		e.setSyscallParam(params.NetSport, params.U16(lport))
+	}
+	e.setSyscallParam(params.NetDIP, remote)
+	e.setSyscallParam(params.NetDport, params.U16(rport))
+}
+
+// joinPath resolves the path given to a syscall against the directory it is
+// relative to. An empty path stays empty.
+func joinPath(base, path string) string {
+	switch {
+	case path == "":
+		return ""
+	case path[0] == '/':
+		return filepath.Clean(path)
+	case base == "":
+		// the directory is not known
+		return path
+	default:
+		return filepath.Join(base, path)
+	}
 }

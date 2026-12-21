@@ -100,7 +100,6 @@ func (s *Sensor) Run() error {
 	if s.engine != nil {
 		s.probe.AddEventHandler(s.engine)
 	}
-	s.probe.SetApproverPlan(approverPlan(s.engine, nil))
 
 	// rule actions emit alerts through the alert senders
 	if err := alertsender.LoadAll(s.config.Alertsenders); err != nil {
@@ -163,7 +162,6 @@ func (c *CLI) Run(args []string) error {
 	if fltr != nil {
 		c.probe.AddEventHandler(filter.NewEvalEventHandler(fltr))
 	}
-	c.probe.SetApproverPlan(approverPlan(nil, fltr))
 
 	c.agg, err = aggregator.NewBuffered(
 		cfg.Aggregator,
@@ -191,22 +189,6 @@ func (c *CLI) Shutdown() error {
 		}
 	}
 	return multierror.Wrap(errs...)
-}
-
-// approverPlan combines the in-kernel prefilters of the rule engine and the
-// CLI filter. It returns nil if neither is present, which admits everything.
-func approverPlan(engine *rules.Engine, fltr filter.Filter) *filter.ApproverPlan {
-	var plans []*filter.ApproverPlan
-	if engine != nil {
-		plans = append(plans, engine.ApproverPlan())
-	}
-	if fltr != nil {
-		plans = append(plans, filter.PlanFromFilter(fltr))
-	}
-	if len(plans) == 0 {
-		return nil
-	}
-	return filter.Union(plans...)
 }
 
 // singleInstance ensures there is a single instance of Fibratus running in

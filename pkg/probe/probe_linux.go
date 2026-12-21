@@ -21,18 +21,13 @@
 package probe
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"expvar"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
 	"runtime/debug"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,7 +41,6 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/pipeline"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
-	sysebpf "github.com/rabbitstack/fibratus/pkg/sys/ebpf"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
@@ -64,10 +58,6 @@ const (
 	// different CPUs.
 	pipelineSlack = time.Millisecond
 
-	// maxPendingRecords bounds the records held back while the state of the
-	// running processes is being captured.
-	maxPendingRecords = 1 << 16
-
 	// maxRecentExits is the number of process exits remembered to discard
 	// duplicate reports.
 	maxRecentExits = 1024
@@ -77,17 +67,11 @@ const (
 	// Without a bound, a program that keeps forking and exiting would pin the
 	// state of every one of its predecessors.
 	maxAncestors = 64
-	// maxCmdlineSize bounds the bytes read from /proc/<pid>/cmdline.
-	maxCmdlineSize = 32 * 1024
-
 	// statsInterval is how often kernel counters and clock offsets are sampled.
 	statsInterval = time.Second
-
-	procRoot = "/proc"
-
-	// nsPerClockTick converts the USER_HZ ticks of /proc/<pid>/stat, which is
-	// always 100 on x86-64.
-	nsPerClockTick = uint64(time.Second / 100)
+	// resyncInterval is the shortest time between two scans of the running
+	// processes that repair the state after events were lost.
+	resyncInterval = 30 * time.Second
 )
 
 // Probe statistics exposed through the expvar endpoint.
@@ -96,14 +80,11 @@ var (
 	eventsExcluded  = expvar.NewInt("ebpf.events.excluded")
 	eventsUnknown   = expvar.NewInt("ebpf.events.unknown")
 	parseErrors     = expvar.NewInt("ebpf.events.parse.errors")
-	pendingQueued   = expvar.NewInt("ebpf.startup.pending.queued")
-	pendingOverflow = expvar.NewInt("ebpf.startup.pending.overflows")
-	replayApplied   = expvar.NewInt("ebpf.startup.replay.applied")
-	snapshotUpserts = expvar.NewInt("ebpf.startup.snapshot.upserts")
-	lateSnapshots   = expvar.NewInt("ebpf.startup.snapshot.late")
-	enrichmentMiss  = expvar.NewInt("ebpf.enrichment.miss")
+	processMisses   = expvar.NewInt("ebpf.process.misses")
+	stateResyncs    = expvar.NewInt("ebpf.process.resyncs")
 	ringbufDrops    = expvar.NewInt("ebpf.ringbuf.drops")
-	approverDrops   = expvar.NewInt("ebpf.approver.drops")
+	arenaDrops      = expvar.NewInt("ebpf.arena.drops")
+	compatSyscalls  = expvar.NewInt("ebpf.syscalls.compat")
 )
 
 // Probe is the Linux event producer. It consumes the records emitted by the
@@ -111,20 +92,19 @@ var (
 // the events to handlers and consumers.
 //
 // Two goroutines are involved in processing. The source goroutine reads the
-// ring buffer and calls ProcessEvent, which decodes records and gathers the
-// information that has to be read while the process is likely still alive.
-// Events then flow through the pipeline into Handle, which is never called
-// concurrently and owns the process state.
+// ring buffer and calls ProcessEvent, which decodes the records. Events then
+// flow through the pipeline into Handle, which is never called concurrently and
+// owns the process state.
 type Probe struct {
 	PlatformProbe
 
 	psnap    ps.Snapshotter
 	manager  *ebpf.Manager
-	decoder  *event.ParamDecoder
+	clock    *ebpf.Clock
+	mapper   *ps.Mapper
 	pipeline *pipeline.Pipeline
 
-	rs   *config.RulesCompileResult
-	plan *filter.ApproverPlan
+	rs *config.RulesCompileResult
 
 	wg         sync.WaitGroup
 	sourceWG   sync.WaitGroup
@@ -136,25 +116,13 @@ type Probe struct {
 
 	errs chan error
 
-	// procRoot is the procfs mount point
-	procRoot string
-
-	// The startup state below is owned by the source goroutine. Close touches
-	// it only after that goroutine has finished.
-	baselined  bool
-	pending    []pendingRecord
-	maxPending int
-	snapshots  []uint32 // identifiers of the captured processes
-
 	// recentExits is owned by the pipeline sink
 	recentExits exitSet
-}
 
-// pendingRecord is a record waiting for the state capture to complete, along
-// with the process information gathered when it was received.
-type pendingRecord struct {
-	rec  sysebpf.EventRecord
-	hint *pstypes.PS
+	// missed is set when an event refers to a process absent from the state
+	missed atomic.Bool
+	// repair is the scan waiting to be merged into the state by the sink
+	repair atomic.Pointer[snapshot]
 }
 
 // Init configures the probe according to the result of rule compilation. Pass
@@ -170,11 +138,6 @@ func (p *Probe) Init(rs *config.RulesCompileResult) error {
 	}
 	return nil
 }
-
-// SetApproverPlan sets the in-kernel prefilter applied when the probe starts.
-// The plan must admit a superset of the events the handlers and consumers are
-// interested in. Without a plan every enabled event reaches userspace.
-func (p *Probe) SetApproverPlan(plan *filter.ApproverPlan) { p.plan = plan }
 
 // addDropTypes drops every event type absent from the rule set. The types the
 // process state depends on are always collected.
@@ -211,6 +174,16 @@ func (p *Probe) enabledTypes() []event.Type {
 	return types
 }
 
+// syscalls returns the syscalls the kernel programs have to instrument.
+func (p *Probe) syscalls() []uint32 {
+	// they keep the working directory in the process state current
+	nrs := []uint32{unix.SYS_CHDIR, unix.SYS_FCHDIR}
+	for _, t := range p.enabledTypes() {
+		nrs = append(nrs, t.Syscalls()...)
+	}
+	return nrs
+}
+
 // Start loads the instrumentation, captures the state of the running processes
 // and starts delivering events. On failure the probe is closed.
 func (p *Probe) Start() error {
@@ -218,14 +191,20 @@ func (p *Probe) Start() error {
 		return errors.New("probe: already started")
 	}
 
-	if err := p.manager.Start(p.enabledTypes()); err != nil {
+	if err := p.manager.Start(p.syscalls()); err != nil {
 		return errors.Join(err, p.Close())
 	}
-	if p.plan != nil {
-		if err := p.manager.SetApprovers(p.plan); err != nil {
-			log.Warnf("unable to install approvers, events are filtered in userspace only: %v", err)
-		}
+	// The programs are attached before the running processes are captured. Records
+	// gather in the ring buffer in the meantime, so nothing is lost in between.
+	if err := p.manager.Open(); err != nil {
+		return errors.Join(err, p.Close())
 	}
+	snap, err := p.scan()
+	if err != nil {
+		return errors.Join(fmt.Errorf("capturing process state: %w", err), p.Close())
+	}
+	p.seed(snap)
+	log.Infof("process state captured: processes=%d", p.psnap.Size())
 
 	p.startPipeline()
 
@@ -241,24 +220,27 @@ func (p *Probe) Start() error {
 		p.manager.Process()
 	}()
 
-	if err := p.manager.Open(); err != nil {
-		return errors.Join(err, p.Close())
-	}
-	if err := p.manager.CaptureState(); err != nil {
-		return errors.Join(fmt.Errorf("capturing process state: %w", err), p.Close())
-	}
-
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
 		t := time.NewTicker(statsInterval)
 		defer t.Stop()
+		var (
+			lost     uint64
+			lastScan = time.Now()
+		)
 		for {
 			select {
 			case <-p.ctx.Done():
 				return
 			case <-t.C:
-				p.sample()
+				drops := p.sample()
+				if drops == lost && !p.missed.Load() || time.Since(lastScan) < resyncInterval {
+					continue
+				}
+				lost, lastScan = drops, time.Now()
+				p.missed.Store(false)
+				p.resync()
 			}
 		}
 	}()
@@ -303,7 +285,6 @@ func (p *Probe) Close() error {
 		// no more records are produced and the ring buffer is drained
 		err := p.manager.Close()
 		p.sourceWG.Wait()
-		p.finishBaseline()
 		p.sample()
 
 		p.pipeline.Close()
@@ -317,171 +298,107 @@ func (p *Probe) Close() error {
 }
 
 // sample mirrors the cumulative kernel counters into expvars and keeps the
-// clock offsets current.
-func (p *Probe) sample() {
-	p.decoder.SyncClocks()
-	if stats, err := p.manager.Stats(); err == nil {
-		ringbufDrops.Set(int64(stats.RingbufDrops))
-		approverDrops.Set(int64(stats.ApproverRejects))
+// clock current. It returns the number of records lost so far.
+func (p *Probe) sample() uint64 {
+	p.clock.Sync()
+	stats, err := p.manager.Stats()
+	if err != nil {
+		return 0
 	}
+	ringbufDrops.Set(int64(stats.RingbufDrops))
+	arenaDrops.Set(int64(stats.ArenaBusy))
+	compatSyscalls.Set(int64(stats.CompatSyscalls))
+	return stats.Drops()
 }
 
 // ProcessEvent is the entry point for every record delivered by the eBPF
-// source. Depending on its type, the record feeds the process state, is held
-// back until the state capture completes, is committed to the pipeline or is
-// discarded. The record is not retained. It must not be called concurrently.
-func (p *Probe) ProcessEvent(rec *sysebpf.EventRecord) error {
-	var hint *pstypes.PS
+// source. The record is either decoded and committed to the pipeline or
+// discarded. It is not retained. It must not be called concurrently.
+func (p *Probe) ProcessEvent(rec *ebpf.EventRecord) error {
+	if isStateRecord(rec.Header.Type) {
+		return p.publish(rec)
+	}
 
-	switch rec.Type {
-	case sysebpf.RecordSnapshot:
-		p.processSnapshot(rec)
+	t := event.RecordType(rec.Header.Type)
+	if t == event.Unknown {
+		eventsUnknown.Add(1)
 		return nil
-	case sysebpf.RecordStateCaptured:
-		p.finishBaseline()
-		return nil
-	case sysebpf.RecordThreadExit:
-	default:
-		if rec.Type >= uint32(event.MaxEvent) {
-			eventsUnknown.Add(1)
+	}
+	if !isLifecycleType(t) {
+		// Shipping events to outputs generates events of our own, which would
+		// feed back into the probe
+		if event.DropCurrentProc && rec.Header.PID == uint32(os.Getpid()) {
+			eventsExcluded.Add(1)
 			return nil
 		}
-		t := event.Type(rec.Type)
-		if !isLifecycleType(t) {
-			// Reading procfs and shipping events to outputs generates events
-			// of our own, which would feed back into the probe
-			if event.DropCurrentProc && rec.ProcessID() == uint32(os.Getpid()) {
-				eventsExcluded.Add(1)
-				return nil
-			}
-			if p.config.EventSource.HasDropType(t) {
-				eventsExcluded.Add(1)
-				return nil
-			}
-		}
-		// The new image is read right away because short-lived processes
-		// don't linger. A failed execve leaves the old image in place.
-		if t == event.Execve && rec.Retval >= 0 {
-			info, err := p.readProc(rec.ProcessID(), rec.StartBootTime)
-			if err != nil {
-				enrichmentMiss.Add(1)
-			} else {
-				hint = info
-			}
+		if p.config.EventSource.HasDropType(t) {
+			eventsExcluded.Add(1)
+			return nil
 		}
 	}
 
-	if !p.baselined {
-		if len(p.pending) < p.maxPending {
-			p.pending = append(p.pending, pendingRecord{rec: *rec, hint: hint})
-			pendingQueued.Add(1)
-			return nil
-		}
-		// Going live early only costs enrichment for processes that are yet to
-		// be captured, whereas dropping records would corrupt the state
-		pendingOverflow.Add(1)
-		log.Warn("too many events while capturing process state, going live early")
-		p.finishBaseline()
-	}
+	return p.publish(rec)
+}
 
-	return p.publish(rec, hint)
+// isStateRecord reports whether the record only feeds the process state.
+func isStateRecord(typ uint32) bool {
+	return typ == ebpf.RecordThreadExit || typ == unix.SYS_CHDIR || typ == unix.SYS_FCHDIR
 }
 
 // publish turns the record into an event and commits it to the pipeline.
-func (p *Probe) publish(rec *sysebpf.EventRecord, hint *pstypes.PS) error {
+func (p *Probe) publish(rec *ebpf.EventRecord) error {
 	evt := p.pipeline.Acquire(ebpfSource)
 	if evt == nil {
 		return pipeline.ErrClosed
 	}
-	if rec.Type == sysebpf.RecordThreadExit {
-		// an event of unknown type carries state changes only
-		evt.PID, evt.Tid = rec.ProcessID(), rec.TID
-		evt.Timestamp = p.decoder.Timestamp(rec.TimestampNs)
-	} else if err := evt.Parse(rec, p.decoder); err != nil {
+	if err := p.parse(evt, rec); err != nil {
 		p.pipeline.Release(ebpfSource, evt)
 		parseErrors.Add(1)
 		return err
 	}
-	// the sink completes the process state from the hint
-	evt.PS = hint
 	p.pipeline.Publish(ebpfSource, evt)
 	return nil
 }
 
-// processSnapshot adds a process that was already running to the state.
-func (p *Probe) processSnapshot(rec *sysebpf.EventRecord) {
-	pid := rec.ProcessID()
-	if p.baselined {
-		lateSnapshots.Add(1)
-		// live events are authoritative from now on
-		if _, ok := p.psnap.Find(pid); ok {
-			return
+// parse decodes the record into the event. The process state found in the
+// record travels to the sink with the event, which merges it into the state of
+// the process.
+func (p *Probe) parse(evt *event.Event, rec *ebpf.EventRecord) error {
+	if isStateRecord(rec.Header.Type) {
+		// an event of unknown type carries state changes only
+		evt.PID, evt.Tid = rec.Header.PID, rec.Header.TID
+		evt.Timestamp = p.clock.Time(rec.Header.Timestamp)
+		if rec.Header.Type != ebpf.RecordThreadExit {
+			cur := rec.Params()
+			evt.PS = &pstypes.PS{Cwd: cur.Str(), StartBootTime: rec.Task.StartBootTime}
+			return cur.Err()
 		}
+		return nil
 	}
 
-	proc, err := p.readProc(pid, rec.StartBootTime)
-	if err != nil {
-		enrichmentMiss.Add(1)
-		proc = &pstypes.PS{}
+	if err := evt.Parse(rec, p.clock); err != nil {
+		return err
 	}
-	proc.PID = pid
-	proc.Ppid = rec.PPID
-	proc.Name = rec.Comm()
-	proc.UID = rec.UID
-	proc.GID = rec.GID
-	proc.StartBootTime = rec.StartBootTime
-	proc.StartTime = p.decoder.StartTime(rec.StartBootTime)
-	proc.Threads = make(map[uint32]pstypes.Thread)
-
-	if p.baselined {
-		p.link(proc)
+	if rec.Header.Type == ebpf.RecordExec || (rec.Header.Type == ebpf.RecordFork && evt.IsCreateProcess()) {
+		var err error
+		evt.PS, err = p.mapper.Proc(rec)
+		return err
 	}
-	p.psnap.Put(proc)
-	snapshotUpserts.Add(1)
-	if !p.baselined {
-		p.snapshots = append(p.snapshots, pid)
-	}
-}
-
-// finishBaseline connects the captured processes to their parents and releases
-// the records held back during the capture, preserving their order.
-func (p *Probe) finishBaseline() {
-	if p.baselined {
-		return
-	}
-	p.baselined = true
-
-	// parents may be captured after their children, so link in a second pass
-	for _, pid := range p.snapshots {
-		if proc := p.find(pid); proc != nil {
-			p.link(proc)
-		}
-	}
-	p.snapshots = nil
-
-	pending := p.pending
-	p.pending = nil
-	for i := range pending {
-		if err := p.publish(&pending[i].rec, pending[i].hint); err != nil {
-			select {
-			case p.errs <- err:
-			default:
-			}
-			continue
-		}
-		replayApplied.Add(1)
-	}
-
-	log.Infof("process state captured: processes=%d replayed=%d", p.psnap.Size(), len(pending))
+	return nil
 }
 
 // Handle implements pipeline.Sink. It updates the process state and routes the
 // event to the handlers and consumers.
 func (p *Probe) Handle(evt *event.Event) {
+	// The scan reflects the state at the time it finished, so it is merged once
+	// all earlier events have been handled.
+	if snap := p.repair.Load(); snap != nil && evt.Timestamp.After(p.clock.Time(snap.end)) {
+		p.repair.Store(nil)
+		p.merge(snap)
+	}
+
 	if evt.Type == event.Unknown {
-		if err := p.psnap.RemoveThread(evt.PID, evt.Tid); err != nil {
-			p.report(err)
-		}
+		p.updateState(evt)
 		return
 	}
 
@@ -514,20 +431,38 @@ func (p *Probe) report(err error) {
 	}
 }
 
+// updateState applies the changes carried by an event that is not surfaced.
+func (p *Probe) updateState(evt *event.Event) {
+	if evt.PS == nil {
+		if err := p.psnap.RemoveThread(evt.PID, evt.Tid); err != nil {
+			p.report(err)
+		}
+		return
+	}
+	proc := p.find(evt.PID)
+	if proc == nil || !sameInstance(proc, evt.PS.StartBootTime) || evt.PS.Cwd == "" || proc.Cwd == evt.PS.Cwd {
+		return
+	}
+	// the state is read without locking, hence it is replaced
+	proc = proc.Clone()
+	proc.Cwd = evt.PS.Cwd
+	p.psnap.Put(proc)
+}
+
 // handleEvent applies the event to the process state and attaches the state to
 // the event. It reports false if the event must be discarded.
 func (p *Probe) handleEvent(evt *event.Event) bool {
-	hint := evt.PS
+	proc := evt.PS
 	evt.PS = nil
 
 	ok := true
 	succeeded := evt.Params.GetInt64ByName(params.Retval) >= 0
 
 	switch {
-	case evt.Type == event.Execve && succeeded:
-		p.execProcess(evt, hint)
-	case evt.Type == event.Clone && succeeded && evt.IsCreateProcess():
-		p.forkProcess(evt)
+	case evt.Type == event.Execve && proc != nil:
+		p.execProcess(evt, proc)
+	case evt.Type == event.Clone && proc != nil:
+		p.forkProcess(evt, proc)
 	case evt.Type == event.Clone && succeeded && evt.IsCreateThread():
 		evt.PS = p.findProcess(evt)
 		if evt.PS != nil {
@@ -552,63 +487,44 @@ func (p *Probe) handleEvent(evt *event.Event) bool {
 }
 
 // execProcess replaces the process state after a successful execve. Threads and
-// memory mappings don't survive the new image.
-func (p *Probe) execProcess(evt *event.Event, hint *pstypes.PS) {
-	proc := p.newProcess(evt)
-	prev := p.find(evt.PID)
-	if prev != nil && prev.StartBootTime != proc.StartBootTime {
-		prev = nil
+// memory mappings don't survive the new image, but the parent does. It remains
+// the process that created this one, even if it has exited since.
+func (p *Probe) execProcess(evt *event.Event, proc *pstypes.PS) {
+	if prev := p.find(evt.PID); prev != nil && sameInstance(prev, proc.StartBootTime) {
+		proc.Ppid, proc.Parent = prev.Ppid, prev.Parent
+	} else {
+		p.link(proc)
 	}
-
-	filename := evt.GetParamAsString(params.Exe)
-	if hint != nil {
-		proc.Exe, proc.Args, proc.Cwd = hint.Exe, hint.Args, hint.Cwd
-	}
-	if proc.Cwd == "" && prev != nil {
-		proc.Cwd = prev.Cwd
-	}
-	if proc.Exe == "" {
-		proc.Exe = filename
-		if !filepath.IsAbs(filename) && proc.Cwd != "" {
-			proc.Exe = filepath.Join(proc.Cwd, filename)
-		}
-	}
-	if len(proc.Args) == 0 && filename != "" {
-		proc.Args = []string{filename}
-	}
-	proc.Cmdline = strings.Join(proc.Args, " ")
-
-	p.link(proc)
 	if err := p.psnap.AddProcess(proc); err != nil {
 		p.report(err)
 	}
-
 	evt.PS = proc
-	evt.SetParam(params.Exe, params.Str(proc.Exe))
-	evt.SetParam(params.Cmdline, params.Str(proc.Cmdline))
 }
 
 // forkProcess adds the child created by a successful clone. Until it executes
 // something else, the child runs the image of its parent.
-func (p *Probe) forkProcess(evt *event.Event) {
-	proc := p.newProcess(evt)
+func (p *Probe) forkProcess(evt *event.Event, proc *pstypes.PS) {
+	if known := p.find(proc.PID); known != nil && known.StartBootTime == proc.StartBootTime {
+		// The process was captured by a scan that ran after the fork
+		evt.PS = known
+		return
+	}
 
-	parent := p.find(proc.Ppid)
-	if parent != nil {
-		proc.Exe, proc.Cmdline, proc.Cwd = parent.Exe, parent.Cmdline, parent.Cwd
-		proc.Args = slices.Clone(parent.Args)
+	p.link(proc)
+	// with CLONE_PARENT, the parent of the child isn't the process that forked
+	siblings := evt.Params.GetUint64ByName(params.CloneFlags)&unix.CLONE_PARENT != 0
+	if parent := p.find(proc.Ppid); parent != nil && !siblings {
+		// A program is free to overwrite its arguments in memory, so the ones
+		// recorded on execution are preferred.
+		if len(parent.Args) > 0 && parent.Exe == proc.Exe {
+			proc.Args, proc.Cmdline = parent.Args, parent.Cmdline
+		}
 		proc.Envs = parent.Envs
 		parent.RLock()
 		proc.Mmaps = slices.Clone(parent.Mmaps)
 		parent.RUnlock()
-	} else if info, err := p.readProc(proc.PID, proc.StartBootTime); err == nil {
-		proc.Exe, proc.Args, proc.Cwd = info.Exe, info.Args, info.Cwd
-		proc.Cmdline = strings.Join(proc.Args, " ")
-	} else {
-		enrichmentMiss.Add(1)
 	}
 
-	p.link(proc)
 	if err := p.psnap.AddProcess(proc); err != nil {
 		p.report(err)
 	}
@@ -639,27 +555,40 @@ func (p *Probe) exitProcess(evt *event.Event) bool {
 }
 
 // findProcess returns the state of the process that generated the event. A
-// process that is missing, because its creation was never observed, is
-// reconstructed from procfs and the event.
+// process that is missing, because its creation was lost, is reconstructed from
+// what the event tells about it. The next scan completes the rest.
 func (p *Probe) findProcess(evt *event.Event) *pstypes.PS {
 	start := evt.Params.GetUint64ByName(params.StartBootTime)
 	if proc := p.find(evt.PID); proc != nil && sameInstance(proc, start) {
-		return proc
+		return p.refreshIdentity(evt, proc)
 	}
 	if evt.PID == 0 {
 		return nil
 	}
 
+	processMisses.Add(1)
+	p.missed.Store(true)
+
 	proc := p.newProcess(evt)
-	if info, err := p.readProc(evt.PID, start); err == nil {
-		proc.Exe, proc.Args, proc.Cwd = info.Exe, info.Args, info.Cwd
-		proc.Cmdline = strings.Join(proc.Args, " ")
-	} else {
-		enrichmentMiss.Add(1)
-	}
 	p.link(proc)
 	p.psnap.Put(proc)
 
+	return proc
+}
+
+// refreshIdentity keeps the user and group current. The credentials belong to
+// threads, so only those of the main thread stand for the process.
+func (p *Probe) refreshIdentity(evt *event.Event, proc *pstypes.PS) *pstypes.PS {
+	if evt.Tid != evt.PID {
+		return proc
+	}
+	uid, gid := evt.Params.GetUint32ByName(params.UID), evt.Params.GetUint32ByName(params.GID)
+	if proc.UID == uid && proc.GID == gid {
+		return proc
+	}
+	proc = proc.Clone()
+	proc.UID, proc.GID = uid, gid
+	p.psnap.Put(proc)
 	return proc
 }
 
@@ -679,7 +608,7 @@ func (p *Probe) newProcess(evt *event.Event) *pstypes.PS {
 		UID:           evt.Params.GetUint32ByName(params.UID),
 		GID:           evt.Params.GetUint32ByName(params.GID),
 		StartBootTime: start,
-		StartTime:     p.decoder.StartTime(start),
+		StartTime:     p.clock.Time(start),
 		Threads:       make(map[uint32]pstypes.Thread),
 	}
 }
@@ -729,6 +658,7 @@ func addMmap(evt *event.Event) {
 		Size:        evt.Params.GetUint64ByName(params.MemRegionSize),
 		Protection:  evt.Params.GetUint32ByName(params.MemProtect),
 		Type:        "file",
+		File:        evt.GetParamAsString(params.FilePath),
 	}
 	evt.PS.PutMmap(mmap, maxMmaps)
 }
@@ -741,76 +671,6 @@ func setExecveParams(evt *event.Event) {
 	}
 	evt.SetParam(params.Exe, params.Str(evt.PS.Exe))
 	evt.SetParam(params.Cmdline, params.Str(evt.PS.Cmdline))
-}
-
-// readProc reads the executable, arguments and working directory of a process
-// from procfs. A non-zero start time guards against the identifier having been
-// reused by the time of the read.
-func (p *Probe) readProc(pid uint32, startBootTime uint64) (*pstypes.PS, error) {
-	dir := filepath.Join(p.procRoot, strconv.FormatUint(uint64(pid), 10))
-
-	exe, err := os.Readlink(filepath.Join(dir, "exe"))
-	if err != nil {
-		return nil, err
-	}
-	args, err := readCmdline(filepath.Join(dir, "cmdline"))
-	if err != nil {
-		return nil, err
-	}
-	// the working directory is a nicety
-	cwd, _ := os.Readlink(filepath.Join(dir, "cwd"))
-
-	// checked last, so that it vouches for everything read before
-	if startBootTime != 0 {
-		ticks, err := readStartTicks(filepath.Join(dir, "stat"))
-		if err != nil {
-			return nil, err
-		}
-		want := startBootTime / nsPerClockTick
-		if ticks+1 < want || ticks > want+1 {
-			return nil, fmt.Errorf("process %d was replaced", pid)
-		}
-	}
-
-	return &pstypes.PS{PID: pid, Exe: exe, Args: args, Cmdline: strings.Join(args, " "), Cwd: cwd}, nil
-}
-
-// readCmdline reads the NUL separated arguments of a process.
-func readCmdline(path string) ([]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxCmdlineSize))
-	if err != nil {
-		return nil, err
-	}
-	b = bytes.TrimRight(b, "\x00")
-	if len(b) == 0 {
-		return nil, nil
-	}
-	return strings.Split(string(b), "\x00"), nil
-}
-
-// readStartTicks returns the start time field of /proc/<pid>/stat.
-func readStartTicks(path string) (uint64, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return 0, err
-	}
-	// the command name may contain spaces and parentheses, so fields are
-	// counted from the last parenthesis, which closes it
-	i := bytes.LastIndexByte(b, ')')
-	if i < 0 {
-		return 0, fmt.Errorf("malformed %s", path)
-	}
-	fields := strings.Fields(string(b[i+1:]))
-	const startTime = 22 - 3 // field 22, and the first one here is field 3
-	if len(fields) <= startTime {
-		return 0, fmt.Errorf("truncated %s", path)
-	}
-	return strconv.ParseUint(fields[startTime], 10, 64)
 }
 
 // exitKey identifies a process instance.
@@ -846,6 +706,12 @@ func (s *exitSet) add(k exitKey) bool {
 	return true
 }
 
+// has reports whether the key is present.
+func (s *exitSet) has(k exitKey) bool {
+	_, ok := s.seen[k]
+	return ok
+}
+
 // GetPipeline returns the pipeline, so the application can supervise it.
 func (p *Probe) GetPipeline() *pipeline.Pipeline { return p.pipeline }
 
@@ -861,18 +727,18 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, sup *
 
 	ctx, cancel := context.WithCancel(ctx)
 
+	clock := ebpf.NewClock()
 	p := &Probe{
 		ctx:        ctx,
 		cancelFunc: cancel,
 		config:     config,
 		psnap:      psnap,
-		decoder:    event.NewParamDecoder(),
+		clock:      clock,
+		mapper:     ps.NewMapper(clock),
 		errs:       make(chan error, 1000),
-		procRoot:   procRoot,
-		maxPending: maxPendingRecords,
 	}
 	p.supervisor = sup
-	p.manager = ebpf.NewManager(ebpf.RingBufferOptions{
+	p.manager = ebpf.NewManager(ebpf.ManagerOptions{
 		ErrChan:       p.errs,
 		RecordHandler: p.ProcessEvent,
 	})

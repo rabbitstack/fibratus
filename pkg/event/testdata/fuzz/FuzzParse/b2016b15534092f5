@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("92Cy&99X0(22z210'079C280+\x00\x00\x0020!*%087q\x00\x00\x007)#\x0019\x000A2YY7%!a2B8.0xX))\x0329 \x00\x00\x00y$\x000+72hXX!Xz7ZC)!71#C\x00+\x03y#cB0\x00\x00&008u\"Bxx")

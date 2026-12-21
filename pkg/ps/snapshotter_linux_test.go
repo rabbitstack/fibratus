@@ -76,3 +76,42 @@ func TestSnapshotterAddRemoveMmap(t *testing.T) {
 	require.NoError(t, s.RemoveMmap(100, 0x7000))
 	assert.Len(t, ps.Mmaps, 0)
 }
+
+func TestSnapshotterPurge(t *testing.T) {
+	s := NewSnapshotter()
+	for pid := range uint32(10) {
+		s.Put(&pstypes.PS{PID: pid})
+	}
+	assert.Equal(t, 5, s.Purge(func(ps *pstypes.PS) bool { return ps.PID%2 == 0 }))
+	assert.Equal(t, uint32(5), s.Size())
+	_, ok := s.Find(4)
+	assert.False(t, ok)
+}
+
+func TestSnapshotterIsBounded(t *testing.T) {
+	s := NewSnapshotter()
+	for pid := range uint32(maxProcesses + 1) {
+		s.Put(&pstypes.PS{PID: pid})
+	}
+	assert.Equal(t, uint32(maxProcesses), s.Size())
+	_, ok := s.Find(maxProcesses)
+	assert.False(t, ok)
+
+	// known processes can still be updated
+	s.Put(&pstypes.PS{PID: 1, Name: "updated"})
+	ps, _ := s.Find(1)
+	assert.Equal(t, "updated", ps.Name)
+}
+
+// The state is replaced rather than mutated, so a copy must not share anything
+// that is guarded by the lock of the original.
+func TestCloneProcess(t *testing.T) {
+	ps := &pstypes.PS{PID: 1, Name: "a", Cwd: "/", Threads: map[uint32]pstypes.Thread{2: {Tid: 2, Pid: 1}}, Mmaps: []pstypes.Mmap{{Size: 1}}}
+	clone := ps.Clone()
+	assert.Equal(t, ps, clone)
+
+	clone.RemoveThread(2)
+	clone.Mmaps[0].Size = 2
+	assert.Len(t, ps.Threads, 1)
+	assert.Equal(t, uint64(1), ps.Mmaps[0].Size)
+}

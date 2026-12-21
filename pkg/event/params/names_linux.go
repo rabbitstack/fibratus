@@ -23,10 +23,14 @@ package params
 const (
 	// CloneFlags is the bitmask supplied to clone(2).
 	CloneFlags = "clone_flags"
-	// UID is the effective Linux user identifier.
+	// UID is the real Linux user identifier.
 	UID = "uid"
-	// GID is the effective Linux group identifier.
+	// GID is the real Linux group identifier.
 	GID = "gid"
+	// EUID is the effective Linux user identifier.
+	EUID = "euid"
+	// EGID is the effective Linux group identifier.
+	EGID = "egid"
 	// SyscallID is the raw architecture-specific syscall number.
 	SyscallID = "syscall_id"
 	// Retval is the syscall return value.
@@ -37,8 +41,12 @@ const (
 	DirFD = "dirfd"
 	// NewDirFD is the destination directory file descriptor for renameat.
 	NewDirFD = "new_dirfd"
+	// FileRawPath is the path as it was passed to the syscall.
+	FileRawPath = "file_raw_path"
 	// FileNewPath is the destination path of a rename.
 	FileNewPath = "file_new_path"
+	// FileNewRawPath is the destination path as it was passed to the syscall.
+	FileNewRawPath = "file_new_raw_path"
 	// FileFlags is the raw openat, unlinkat, or renameat2 flags bitmask.
 	FileFlags = "file_flags"
 	// FileMode is the file creation mode supplied to openat.
@@ -67,6 +75,13 @@ const (
 	PtraceData = "ptrace_data"
 	// PrctlOption is the prctl option code.
 	PrctlOption = "prctl_option"
-	// Truncated is a bitmask of truncated variable-length fields.
+	// PrctlArg2 to PrctlArg5 are the prctl arguments. Their meaning depends on
+	// the option.
+	PrctlArg2 = "prctl_arg2"
+	PrctlArg3 = "prctl_arg3"
+	PrctlArg4 = "prctl_arg4"
+	PrctlArg5 = "prctl_arg5"
+	// Truncated tells if some parameters are incomplete, either because they
+	// exceeded the size limit or because their memory was not readable.
 	Truncated = "truncated"
 )

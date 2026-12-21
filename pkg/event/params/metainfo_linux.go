@@ -22,11 +22,34 @@ import (
 	"slices"
 )
 
+// ParamInfo describes the event parameter.
 type ParamInfo struct {
 	BaseParamInfo
+	// Format renders the values that are neither a plain bitmask nor a plain
+	// enumeration. It takes precedence over Flags and Enum.
+	Format func(uint64) string
 }
 
-// SyscallCommonDescriptor represents the common parameters descriptor.
+// Positions of the common parameters, which lead the schema of every event. The
+// decoder relies on them to skip the lookup by name.
+const (
+	ProcessIDIndex = iota
+	ThreadIDIndex
+	ProcessParentIDIndex
+	ProcessNameIndex
+	UIDIndex
+	GIDIndex
+	EUIDIndex
+	EGIDIndex
+	SyscallIDIndex
+	RetvalIndex
+	StartBootTimeIndex
+	TruncatedIndex
+	CommonLen
+)
+
+// SyscallCommonDescriptor represents the common parameters descriptor. The order
+// must match the positions above.
 var SyscallCommonDescriptor = []ParamInfo{
 	{Name: ProcessID, Type: PID},
 	{Name: ThreadID, Type: TID},
@@ -34,9 +57,12 @@ var SyscallCommonDescriptor = []ParamInfo{
 	{Name: ProcessName, Type: String},
 	{Name: UID, Type: Uint32},
 	{Name: GID, Type: Uint32},
+	{Name: EUID, Type: Uint32},
+	{Name: EGID, Type: Uint32},
 	{Name: SyscallID, Type: Uint32},
 	{Name: Retval, Type: Int64},
 	{Name: StartBootTime, Type: Uint64},
+	{Name: Truncated, Type: Flags32, Flags: TruncatedFlags},
 }
 
 // Parameter schemas. Every event starts with the common parameters, followed
@@ -62,7 +88,7 @@ var ExitDescriptor = slices.Concat(
 var CloneDescriptor = slices.Concat(
 	SyscallCommonDescriptor,
 	[]ParamInfo{
-		{Name: CloneFlags, Type: Uint64},
+		{Name: CloneFlags, Type: Flags64, Flags: CloneBits, Format: formatCloneFlags},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},
@@ -71,10 +97,11 @@ var CloneDescriptor = slices.Concat(
 var OpenatDescriptor = slices.Concat(
 	SyscallCommonDescriptor,
 	[]ParamInfo{
-		{Name: DirFD, Type: Int64},
+		{Name: DirFD, Type: Enum, Enum: DirFDs},
 		{Name: FilePath, Type: Path},
-		{Name: FileFlags, Type: Uint64},
-		{Name: FileMode, Type: Uint64},
+		{Name: FileRawPath, Type: String},
+		{Name: FileFlags, Type: Flags64, Flags: OpenFlags, Format: formatOpenFlags},
+		{Name: FileMode, Type: Uint64, Format: formatFileMode},
 		{Name: FD, Type: Int64},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
@@ -84,9 +111,10 @@ var OpenatDescriptor = slices.Concat(
 var UnlinkDescriptor = slices.Concat(
 	SyscallCommonDescriptor,
 	[]ParamInfo{
-		{Name: DirFD, Type: Int64},
+		{Name: DirFD, Type: Enum, Enum: DirFDs},
 		{Name: FilePath, Type: Path},
-		{Name: FileFlags, Type: Uint64},
+		{Name: FileRawPath, Type: String},
+		{Name: FileFlags, Type: Flags64, Flags: UnlinkFlags},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},
@@ -95,11 +123,13 @@ var UnlinkDescriptor = slices.Concat(
 var RenameDescriptor = slices.Concat(
 	SyscallCommonDescriptor,
 	[]ParamInfo{
-		{Name: DirFD, Type: Int64},
-		{Name: NewDirFD, Type: Int64},
+		{Name: DirFD, Type: Enum, Enum: DirFDs},
+		{Name: NewDirFD, Type: Enum, Enum: DirFDs},
 		{Name: FilePath, Type: Path},
+		{Name: FileRawPath, Type: String},
 		{Name: FileNewPath, Type: Path},
-		{Name: FileFlags, Type: Uint64},
+		{Name: FileNewRawPath, Type: String},
+		{Name: FileFlags, Type: Flags64, Flags: RenameFlags},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},
@@ -110,8 +140,8 @@ var SocketDescriptor = slices.Concat(
 	[]ParamInfo{
 		{Name: FD, Type: Int64},
 		{Name: NewFD, Type: Int64},
-		{Name: SockFlags, Type: Uint64},
-		{Name: SockFamily, Type: Uint16},
+		{Name: SockFlags, Type: Flags64, Flags: SocketFlags},
+		{Name: SockFamily, Type: Enum, Enum: SocketFamilies},
 		{Name: SockPath, Type: Path},
 		{Name: NetDIP, Type: IP},
 		{Name: NetDport, Type: Port},
@@ -127,10 +157,11 @@ var MmapDescriptor = slices.Concat(
 	[]ParamInfo{
 		{Name: MemBaseAddress, Type: Address},
 		{Name: MemRegionSize, Type: Uint64},
-		{Name: MemProtect, Type: Uint32},
-		{Name: MmapFlags, Type: Uint64},
+		{Name: MemProtect, Type: Flags32, Flags: ProtectFlags},
+		{Name: MmapFlags, Type: Flags64, Flags: MapFlags},
 		{Name: FD, Type: Int64},
 		{Name: MmapOffset, Type: Uint64},
+		{Name: FilePath, Type: Path},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},
@@ -154,7 +185,7 @@ var KillDescriptor = slices.Concat(
 	SyscallCommonDescriptor,
 	[]ParamInfo{
 		{Name: TargetProcessID, Type: Int64},
-		{Name: Signal, Type: Int32},
+		{Name: Signal, Type: Enum, Enum: Signals},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},
@@ -163,7 +194,7 @@ var KillDescriptor = slices.Concat(
 var PtraceDescriptor = slices.Concat(
 	SyscallCommonDescriptor,
 	[]ParamInfo{
-		{Name: PtraceRequest, Type: Int64},
+		{Name: PtraceRequest, Type: Enum, Enum: PtraceRequests},
 		{Name: TargetProcessID, Type: Int64},
 		{Name: PtraceAddr, Type: Address},
 		{Name: PtraceData, Type: Uint64},
@@ -175,7 +206,11 @@ var PtraceDescriptor = slices.Concat(
 var PrctlDescriptor = slices.Concat(
 	SyscallCommonDescriptor,
 	[]ParamInfo{
-		{Name: PrctlOption, Type: Int64},
+		{Name: PrctlOption, Type: Enum, Enum: PrctlOptions},
+		{Name: PrctlArg2, Type: Uint64},
+		{Name: PrctlArg3, Type: Uint64},
+		{Name: PrctlArg4, Type: Uint64},
+		{Name: PrctlArg5, Type: Uint64},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},

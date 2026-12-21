@@ -43,6 +43,10 @@ func (e *Event) MarshalJSON() []byte {
 	pars := make(map[string]any, len(e.Params))
 	for _, par := range e.Params.WithoutNulls() {
 		v := par.Value
+		if par.info != nil && par.info.Format != nil {
+			pars[par.Name()] = par.String()
+			continue
+		}
 		switch par.Type() {
 		case params.Int64:
 			pars[par.Name()] = v.Int64()
