@@ -51,17 +51,25 @@ type EventConsumer struct {
 // Start runs the consumer loop and handles incoming events.
 func (p *EventConsumer) Start(ctx context.Context, wg *sync.WaitGroup) {
 	wg.Add(1)
+	handle := func(event *event.Event) {
+		if err := p.consumer.HandleEvent(event); err != nil {
+			log.Warnf("event consumer: %v", err)
+		}
+	}
 	go func() {
 		defer wg.Done()
 
 		for {
 			select {
 			case <-ctx.Done():
+				// Deliver what was queued before the shutdown. The count is taken
+				// once, so a producer that is still active can't delay the exit.
+				for range len(p.eventCh) {
+					handle(<-p.eventCh)
+				}
 				return
 			case event := <-p.eventCh:
-				if err := p.consumer.HandleEvent(event); err != nil {
-					log.Warnf("event consumer: %v", err)
-				}
+				handle(event)
 			}
 		}
 	}()
