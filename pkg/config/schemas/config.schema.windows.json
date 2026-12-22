@@ -379,7 +379,7 @@
         "flush-interval": {
           "type": "string",
           "minLength": 2,
-          "pattern": "[0-9]+s"
+          "pattern": "[0-9]+(ms|s)"
         },
         "blacklist": {
           "type": "object",

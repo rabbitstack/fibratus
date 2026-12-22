@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/config"
+	"github.com/rabbitstack/fibratus/pkg/sys/etw"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -47,4 +49,34 @@ func TestStartTrace(t *testing.T) {
 	defer trace.Stop()
 	require.Error(t, trace.Start())
 	require.True(t, trace.IsRunning())
+}
+
+func TestFlushTimer(t *testing.T) {
+	var tests = []struct {
+		name  string
+		flush time.Duration
+		want  time.Duration
+		timer uint32
+		ms    bool
+	}{
+		{"unset", 0, 100 * time.Millisecond, 100, true},
+		{"below the floor", 20 * time.Millisecond, 100 * time.Millisecond, 100, true},
+		{"default", 250 * time.Millisecond, 250 * time.Millisecond, 250, true},
+		{"sub millisecond truncated", 250*time.Millisecond + 400*time.Microsecond, 250 * time.Millisecond, 250, true},
+		{"one second", time.Second, time.Second, 1, false},
+		{"fractional seconds", 2300 * time.Millisecond, 2300 * time.Millisecond, 2300, true},
+		{"whole seconds", 5 * time.Second, 5 * time.Second, 5, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := config.EventSourceConfig{FlushTimer: tt.flush}
+			assert.Equal(t, tt.want, FlushTimer(c))
+
+			props := initEventTraceProps(c)
+			assert.Equal(t, tt.timer, props.FlushTimer)
+			assert.Equal(t, tt.ms, props.LogFileMode&etw.EventTraceUseMsFlushTimer != 0)
+			assert.NotZero(t, props.LogFileMode&etw.ProcessTraceModeRealtime)
+		})
+	}
 }

@@ -94,6 +94,9 @@ const (
 	WnodeTraceFlagGUID = 0x00020000
 	// ProcessTraceModeRealtime denotes that there will be a real-time consumers for events forwarded from the providers
 	ProcessTraceModeRealtime = 0x00000100
+	// EventTraceUseMsFlushTimer makes the session read FlushTimer in milliseconds. The flag
+	// is undocumented. Windows recognizes it since Windows 7.
+	EventTraceUseMsFlushTimer = 0x00000010
 	// ProcessTraceModeEventRecord is the mode that enables the "event record" format for kernel events
 	ProcessTraceModeEventRecord = 0x10000000
 )
@@ -251,6 +254,7 @@ type EventTraceProperties struct {
 	// to disk, and when consumers begin processing real-time events, the events in the playback file are consumed first.
 	LogFileMode uint32
 	// FlushTimer specifies how often, in seconds, the trace buffers are forcibly flushed. The minimum flush time is 1 second.
+	// With EventTraceUseMsFlushTimer in LogFileMode the value is in milliseconds.
 	// This forced flush is in addition to the automatic flush that occurs whenever a buffer is full and when the trace session
 	// stops. If zero, ETW flushes buffers as soon as they become full. If nonzero, ETW flushes all buffers that contain events
 	// based on the timer value. Typically, you want to flush buffers only when they become full. Forcing the buffers to flush

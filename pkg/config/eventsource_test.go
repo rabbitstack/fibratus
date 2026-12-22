@@ -23,6 +23,7 @@ package config
 
 import (
 	"testing"
+	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 
@@ -64,4 +65,25 @@ func TestEventSourceConfig(t *testing.T) {
 
 	c.EventSource.RemoveDropType(event.CloseFile)
 	assert.False(t, c.EventSource.HasDropType(event.CloseFile))
+
+	assert.Equal(t, 250*time.Millisecond, c.EventSource.FlushTimer)
+}
+
+func TestFlushIntervalSchema(t *testing.T) {
+	var tests = []struct {
+		interval string
+		valid    bool
+	}{
+		{"250ms", true},
+		{"1s", true},
+		{"250", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.interval, func(t *testing.T) {
+			m := map[string]any{"eventsource": map[string]any{"flush-interval": tt.interval}}
+			valid, errs := validate(configSchema, m)
+			assert.Equal(t, tt.valid, valid, errs)
+		})
+	}
 }

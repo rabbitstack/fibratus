@@ -51,7 +51,7 @@ const (
 var (
 	defaultMinBuffers    = uint32(runtime.NumCPU() * 2)
 	defaultMaxBuffers    = uint32(runtime.NumCPU() * 8)
-	defaultFlushInterval = time.Second
+	defaultFlushInterval = 250 * time.Millisecond
 )
 
 // EventSourceConfig stores different configuration options for fine-tuning the event source.
@@ -103,6 +103,7 @@ type EventSourceConfig struct {
 	MaxBuffers uint32 `json:"max-buffers" yaml:"max-buffers"`
 
 	// FlushTimer specifies how often the trace buffers are forcibly flushed.
+	// ETW holds an event for about three intervals before it delivers it.
 	FlushTimer time.Duration `json:"flush-interval" yaml:"flush-interval"`
 }
 
@@ -121,7 +122,7 @@ func (c *EventSourceConfig) AddFlags(flags *pflag.FlagSet) {
 	flags.Int(bufferSize, int(defaultBufferSize), "Represents the trace buffer size in kilobytes")
 	flags.Int(minBuffers, int(defaultMinBuffers), "Determines the minimum trace buffer count")
 	flags.Int(maxBuffers, int(defaultMaxBuffers), "Determines the maximum trace buffer count")
-	flags.Duration(flushInterval, defaultFlushInterval, "Specifies how often trace buffers are flushed")
+	flags.Duration(flushInterval, defaultFlushInterval, "Specifies how often trace buffers are flushed. The minimum is 100ms")
 	flags.StringSlice(excludedEvents, []string{"RegCloseKey"}, "A list of event names to drop")
 	flags.StringSlice(excludedProcesses, nil, "A list of image names to drop")
 }
