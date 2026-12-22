@@ -20,28 +20,6 @@ package evasion
 
 import "github.com/rabbitstack/fibratus/pkg/event"
 
-// Type is the alias for the evasion technique type.
-type Type uint32
-
-const (
-	// DirectSyscall represents the direct syscall evasion.
-	DirectSyscall Type = 1 << iota
-	// IndirectSyscall represents the indirect syscall evasion.
-	IndirectSyscall
-)
-
-// String returns the evasion human-friendly name.
-func (t Type) String() string {
-	switch t {
-	case DirectSyscall:
-		return "direct_syscall"
-	case IndirectSyscall:
-		return "indirect_syscall"
-	default:
-		return "unknown"
-	}
-}
-
 // Evasion defines the contract that all evasion detectors need to satisfy.
 type Evasion interface {
 	// Eval executes the evasion logic. The evasion detector usually accesses
@@ -49,8 +27,6 @@ type Evasion interface {
 	// performed on behalf of the process. If the evasion is recognized, this
 	// method returns true, or false otherwise.
 	Eval(*event.Event) (bool, error)
-	// Type returns the type of the evasion technique.
-	Type() Type
-	// SetMask sets the type in the event evasions bitmask.
-	SetMask(*event.Event)
+	// Flag returns the event flag that denotes the evasion technique.
+	Flag() event.Flags
 }

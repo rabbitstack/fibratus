@@ -27,10 +27,11 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/filament/cpython"
+	"github.com/rabbitstack/fibratus/pkg/util/hostname"
 )
 
 var (
-	seq        = cpython.PyUnicodeFromString("seq")
+	num        = cpython.PyUnicodeFromString("num")
 	pid        = cpython.PyUnicodeFromString("pid")
 	ppid       = cpython.PyUnicodeFromString("ppid")
 	cwd        = cpython.PyUnicodeFromString("cwd")
@@ -58,15 +59,15 @@ func newEventDict(evt *event.Event) (*cpython.Dict, error) {
 	}
 
 	// insert canonical event fields
-	dict.Insert(seq, cpython.NewPyObjectFromValue(evt.Seq))
+	dict.Insert(num, cpython.NewPyObjectFromValue(evt.Num))
 	dict.Insert(pid, cpython.NewPyObjectFromValue(evt.PID))
 	dict.Insert(tid, cpython.NewPyObjectFromValue(evt.Tid))
 	dict.Insert(cpu, cpython.NewPyObjectFromValue(evt.CPU))
 	dict.Insert(name, cpython.NewPyObjectFromValue(evt.Name()))
 	dict.Insert(cat, cpython.NewPyObjectFromValue(evt.Category().String()))
 	dict.Insert(desc, cpython.NewPyObjectFromValue(evt.Description()))
-	dict.Insert(host, cpython.NewPyObjectFromValue(evt.Host))
-	dict.Insert(ts, cpython.NewPyObjectFromValue(evt.Timestamp))
+	dict.Insert(host, cpython.NewPyObjectFromValue(hostname.Get()))
+	dict.Insert(ts, cpython.NewPyObjectFromValue(evt.Time()))
 
 	// insert process state fields
 	ps := evt.PS

@@ -75,9 +75,9 @@ func (f *Formatter) Format(evt *Event) []byte {
 // colourTag maps a bare tag name to its coloured string representation.
 func (f *ColorFormatter) colourTag(tag string, e *Event) string {
 	switch tag {
-	case seq:
-		// sequence number is ok to render as dim gray
-		return colorizer.SpanDim(colorizer.Span(colorizer.Gray, strconv.FormatUint(e.Seq, 10)))
+	case num:
+		// event number is ok to render as dim gray
+		return colorizer.SpanDim(colorizer.Span(colorizer.Gray, strconv.FormatUint(e.Num, 10)))
 	case ts:
 		return f.colourTimestamp(e)
 	case cpu:

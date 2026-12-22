@@ -39,6 +39,7 @@ import (
 )
 
 func TestRenderHTMLTemplate(t *testing.T) {
+	ts := time.Date(2026, 3, 4, 17, 6, 7, 0, time.Local)
 	out, err := renderHTMLTemplate(alertsender.Alert{
 		Title:       "Suspicious access to Windows Vault files",
 		Text:        "`cmd.exe` attempted to access Windows Vault files which was considered as a suspicious activity",
@@ -58,16 +59,15 @@ func TestRenderHTMLTemplate(t *testing.T) {
 				Tid:       2484,
 				PID:       859,
 				CPU:       1,
-				Seq:       2,
-				Timestamp: time.Now(),
-				Host:      "archrabbit",
+				Num:       2,
+				Timestamp: ts.UnixNano(),
 				Params: event.ParamsOf(
 					event.NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 					event.NewParam(params.FilePath, params.String, params.Str("C:\\Windows\\system32\\user32.dll")),
 					event.NewParam(params.FileType, params.String, params.Str("file")),
 					event.NewParam(params.FileOperation, params.Enum, params.U32(uint32(1))),
 				),
-				Metadata: map[event.MetadataKey]any{"foo": "bar", "fooz": "barzz"},
+				Tags: map[string]string{"foo": "bar", "fooz": "barzz"},
 				PS: &pstypes.PS{
 					PID:  2436,
 					Ppid: 6304,
@@ -150,15 +150,14 @@ func TestRenderHTMLTemplate(t *testing.T) {
 				Tid:       2184,
 				PID:       1022,
 				CPU:       2,
-				Seq:       3,
-				Timestamp: time.Now(),
-				Host:      "archrabbit",
+				Num:       3,
+				Timestamp: ts.UnixNano(),
 				Params: event.ParamsOf(
 					event.NewParam(params.Cmdline, params.String, params.Str("C:\\Windows\\system32\\svchost.exe -k RPCSS")),
 					event.NewParam(params.Exe, params.String, params.Str("C:\\Windows\\system32\\svchost.exe")),
 					event.NewParam(params.UserSID, params.String, params.Str("admin\\SYSTEM")),
 				),
-				Metadata: map[event.MetadataKey]any{"foo": "bar", "fooz": "barzz"},
+				Tags: map[string]string{"foo": "bar", "fooz": "barzz"},
 				PS: &pstypes.PS{
 					PID:  2436,
 					Ppid: 6304,
@@ -247,4 +246,5 @@ func TestRenderHTMLTemplate(t *testing.T) {
 
 	require.NotNil(t, alertTitle)
 	assert.Equal(t, "Suspicious access to Windows Vault files", htmlquery.InnerText(alertTitle))
+	assert.Contains(t, out, "05:06:07 PM", "the event time must be rendered")
 }

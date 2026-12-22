@@ -71,10 +71,9 @@ func TestOnNextEvent(t *testing.T) {
 			Type:      event.RegCreateKey,
 			Tid:       2484,
 			PID:       859,
-			Host:      "archrabbit",
 			CPU:       uint16(i / 2),
-			Seq:       uint64(i),
-			Timestamp: time.Now(),
+			Num:       uint64(i),
+			Timestamp: time.Now().UnixNano(),
 			Params: event.ParamsOf(
 				event.NewParam(params.RegPath, params.String, params.Str(`HKEY_LOCAL_MACHINE\SYSTEM\Setup`)),
 				event.NewParam(params.RegKeyHandle, params.Address, params.U64(uint64(18446666033449935464))),

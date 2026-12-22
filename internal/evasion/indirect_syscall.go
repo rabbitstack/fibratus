@@ -161,8 +161,4 @@ func (i *indirectSyscall) Eval(e *event.Event) (bool, error) {
 	return !(curr > exp && curr <= exp+syscallStubLength), nil
 }
 
-func (*indirectSyscall) Type() Type { return IndirectSyscall }
-
-func (*indirectSyscall) SetMask(e *event.Event) {
-	e.Evasions |= uint32(IndirectSyscall)
-}
+func (*indirectSyscall) Flag() event.Flags { return event.IndirectSyscall }

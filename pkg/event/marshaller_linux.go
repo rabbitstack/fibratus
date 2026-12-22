@@ -27,13 +27,14 @@ import (
 
 	capver "github.com/rabbitstack/fibratus/pkg/cap/version"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	"github.com/rabbitstack/fibratus/pkg/util/hostname"
 )
 
 // SerializeEnvs indicates if environment variables are serialized with process state.
 var SerializeEnvs bool
 
 // MarshalJSON serializes the event to JSON. The payload has the same shape as
-// on Windows: event header fields, typed parameters, metadata and, when
+// on Windows: event header fields, typed parameters, tags and, when
 // available, a summary of the process state.
 func (e *Event) MarshalJSON() []byte {
 	if e == nil {
@@ -61,38 +62,36 @@ func (e *Event) MarshalJSON() []byte {
 		}
 	}
 
-	e.mmux.RLock()
-	meta := make(map[string]string, len(e.Metadata))
-	for k, v := range e.Metadata {
-		meta[k.String()] = fmt.Sprintf("%v", v)
+	tags := e.Tags
+	if tags == nil {
+		tags = Tags{} // encoded as an empty object instead of null
 	}
-	e.mmux.RUnlock()
 
 	payload := struct {
-		Seq         uint64            `json:"seq"`
-		PID         uint32            `json:"pid"`
-		Tid         uint32            `json:"tid"`
-		CPU         uint16            `json:"cpu"`
-		Name        string            `json:"name"`
-		Category    string            `json:"category"`
-		Description string            `json:"description"`
-		Host        string            `json:"host"`
-		Timestamp   string            `json:"timestamp"`
-		Params      map[string]any    `json:"params"`
-		Meta        map[string]string `json:"meta"`
-		PS          *processSummary   `json:"ps,omitempty"`
+		Num         uint64          `json:"num"`
+		PID         uint32          `json:"pid"`
+		Tid         uint32          `json:"tid"`
+		CPU         uint16          `json:"cpu"`
+		Name        string          `json:"name"`
+		Category    string          `json:"category"`
+		Description string          `json:"description"`
+		Host        string          `json:"host"`
+		Timestamp   string          `json:"timestamp"`
+		Params      map[string]any  `json:"params"`
+		Tags        Tags            `json:"tags"`
+		PS          *processSummary `json:"ps,omitempty"`
 	}{
-		Seq:         e.Seq,
+		Num:         e.Num,
 		PID:         e.PID,
 		Tid:         e.Tid,
 		CPU:         e.CPU,
 		Name:        e.Name(),
 		Category:    e.Category().String(),
 		Description: e.Description(),
-		Host:        e.Host,
-		Timestamp:   e.Timestamp.Format(time.RFC3339Nano),
+		Host:        hostname.Get(),
+		Timestamp:   e.Time().Format(time.RFC3339Nano),
 		Params:      pars,
-		Meta:        meta,
+		Tags:        tags,
 	}
 	if e.PS != nil {
 		e.PS.RLock()

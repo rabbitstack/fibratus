@@ -158,10 +158,10 @@ func parentOf(ctx *eval.Context) *pstypes.PS {
 func init() {
 	RegisterEvaluator(&eval.Uint64Evaluator{
 		Get: func(ctx *eval.Context) uint64 {
-			return ctx.Evt.Seq
+			return ctx.Evt.Num
 		},
-		Field: fields.EvtSeq,
-	})
+		Field: fields.EvtNum,
+	}, fields.EvtSeq)
 
 	RegisterEvaluator(&eval.Uint32Evaluator{
 		Get: func(ctx *eval.Context) uint32 {
@@ -205,13 +205,6 @@ func init() {
 		Field: fields.EvtDesc,
 	})
 
-	RegisterEvaluator(&eval.StringEvaluator{
-		Get: func(ctx *eval.Context) string {
-			return ctx.Evt.Host
-		},
-		Field: fields.EvtHost,
-	})
-
 	RegisterEvaluator(&eval.Uint64Evaluator{
 		Get: func(ctx *eval.Context) uint64 {
 			return uint64(ctx.Evt.Params.Len())
@@ -221,77 +214,77 @@ func init() {
 
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
-			return ctx.Evt.Timestamp.Format(timeFmt)
+			return ctx.Evt.Time().Format(timeFmt)
 		},
 		Field: fields.EvtTime,
 	})
 
 	RegisterEvaluator(&eval.Uint8Evaluator{
 		Get: func(ctx *eval.Context) uint8 {
-			return uint8(ctx.Evt.Timestamp.Hour())
+			return uint8(ctx.Evt.Time().Hour())
 		},
 		Field: fields.EvtTimeHour,
 	})
 
 	RegisterEvaluator(&eval.Uint8Evaluator{
 		Get: func(ctx *eval.Context) uint8 {
-			return uint8(ctx.Evt.Timestamp.Minute())
+			return uint8(ctx.Evt.Time().Minute())
 		},
 		Field: fields.EvtTimeMin,
 	})
 
 	RegisterEvaluator(&eval.Uint8Evaluator{
 		Get: func(ctx *eval.Context) uint8 {
-			return uint8(ctx.Evt.Timestamp.Second())
+			return uint8(ctx.Evt.Time().Second())
 		},
 		Field: fields.EvtTimeSec,
 	})
 
 	RegisterEvaluator(&eval.Int64Evaluator{
 		Get: func(ctx *eval.Context) int64 {
-			return ctx.Evt.Timestamp.UnixNano()
+			return ctx.Evt.Timestamp
 		},
 		Field: fields.EvtTimeNs,
 	})
 
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
-			return ctx.Evt.Timestamp.Format(dateFmt)
+			return ctx.Evt.Time().Format(dateFmt)
 		},
 		Field: fields.EvtDate,
 	})
 
 	RegisterEvaluator(&eval.Uint8Evaluator{
 		Get: func(ctx *eval.Context) uint8 {
-			return uint8(ctx.Evt.Timestamp.Day())
+			return uint8(ctx.Evt.Time().Day())
 		},
 		Field: fields.EvtDateDay,
 	})
 
 	RegisterEvaluator(&eval.Uint8Evaluator{
 		Get: func(ctx *eval.Context) uint8 {
-			return uint8(ctx.Evt.Timestamp.Month())
+			return uint8(ctx.Evt.Time().Month())
 		},
 		Field: fields.EvtDateMonth,
 	})
 
 	RegisterEvaluator(&eval.Uint32Evaluator{
 		Get: func(ctx *eval.Context) uint32 {
-			return uint32(ctx.Evt.Timestamp.Year())
+			return uint32(ctx.Evt.Time().Year())
 		},
 		Field: fields.EvtDateYear,
 	})
 
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
-			return ctx.Evt.Timestamp.Weekday().String()
+			return ctx.Evt.Time().Weekday().String()
 		},
 		Field: fields.EvtDateWeekday,
 	})
 
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
-			tz, _ := ctx.Evt.Timestamp.Zone()
+			tz, _ := ctx.Evt.Time().Zone()
 			return tz
 		},
 		Field: fields.EvtDateTz,
@@ -299,7 +292,7 @@ func init() {
 
 	RegisterEvaluator(&eval.Uint8Evaluator{
 		Get: func(ctx *eval.Context) uint8 {
-			_, week := ctx.Evt.Timestamp.ISOWeek()
+			_, week := ctx.Evt.Time().ISOWeek()
 			return uint8(week)
 		},
 		Field: fields.EvtDateWeek,

@@ -22,76 +22,80 @@ import (
 	"fmt"
 	"maps"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/callstack"
 	capver "github.com/rabbitstack/fibratus/pkg/cap/version"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
+	"github.com/rabbitstack/fibratus/pkg/util/hostname"
 )
 
 // TimestampFormat is the Go valid format for the event timestamp
 var TimestampFormat string
 
-// MetadataKey represents the type definition for the metadata keys
-type MetadataKey string
+// Tags are the key/value pairs attached to the event. They are reserved for the
+// transformers. The rest of the sensor must not write to them.
+type Tags map[string]string
 
-// Metadata is a type alias for event metadata. Any tag, i.e. key/value pair could be attached to metadata.
-type Metadata map[MetadataKey]any
-
-const (
-	// YaraMatchesKey is the tag name for the yara matches JSON representation
-	YaraMatchesKey MetadataKey = "yara.matches"
-	// EvasionsKey represents the evasion behaviours detected on the event
-	EvasionsKey MetadataKey = "evasions"
-)
-
-func (key MetadataKey) String() string { return string(key) }
-
-// String turns event's metadata into string.
-func (md Metadata) String() string {
+// String turns event's tags into string.
+func (t Tags) String() string {
 	var sb strings.Builder
-	for k, v := range md {
-		sb.WriteString(k.String() + ": " + fmt.Sprintf("%v", v) + ", ")
+	for k, v := range t {
+		sb.WriteString(k)
+		sb.WriteString(": ")
+		sb.WriteString(v)
+		sb.WriteString(", ")
 	}
 	return strings.TrimSuffix(sb.String(), ", ")
 }
 
 // Event encapsulates event's state and provides a set of methods for
-// accessing and manipulating event parameters, process state, and other
-// metadata. The fields in this structure are organized for cache-optimal
-// layout.
+// accessing and manipulating event parameters, process state, and tags.
+// The fields the pipeline and the evaluators read on every event come first
+// and fill exactly one 64-byte cache line.
 type Event struct {
-	// Seq is monotonically incremented event sequence.
-	Seq uint64 `json:"seq"`
-	// Timestamp represents the temporal occurrence of the event.
-	Timestamp time.Time `json:"timestamp"`
+	// Num is the monotonic number the pipeline assigns to the event when it
+	// is dispatched. It reflects the order in which the events are delivered.
+	Num uint64 `json:"num"`
+
+	// Timestamp is the time the event occurred, in nanoseconds since the
+	// UNIX epoch. Use Time to get it as time.Time. MarshalJSON writes it as
+	// an RFC 3339 string, so the field can't be decoded from the payload.
+	Timestamp int64 `json:"-"`
+
+	// Flags is the bitmask of the traits detected on the event, such as the
+	// evasion types.
+	Flags Flags `json:"-"`
+
 	// PID is the identifier of the process that generated the event.
 	PID uint32 `json:"pid"`
+
 	// Tid is the thread identifier of the thread that generated the event.
 	Tid uint32 `json:"tid"`
-	// Evasions is the bitmask that stores detected evasion types on this event.
-	Evasions uint32 `json:"-"`
+
 	// Type is the internal representation of the event. This field should be
 	// ignored by serializers.
 	Type Type `json:"-"`
+
 	// CPU designates the processor logical core where the event was originated.
 	CPU uint16 `json:"cpu"`
 
-	// Host is the machine name that reported the generated event.
-	Host string `json:"host"`
 	// Params stores the collection of event parameters.
 	Params Params `json:"-"`
-	// Metadata represents any tags that are meaningful to this event.
-	Metadata Metadata `json:"metadata"`
+
 	// PS represents process' metadata and its allocated resources such as handles, DLLs, etc.
 	PS *pstypes.PS `json:"ps,omitempty"`
+
 	// Callstack represents the call stack for the thread that generated the event.
 	Callstack callstack.Callstack `json:"callstack,omitempty"`
-	// mmux guards the metadata map
-	mmux sync.RWMutex
+
+	// Tags represents any tags that are meaningful to this event.
+	Tags Tags `json:"tags"`
 }
+
+// Time returns the event timestamp as local time.
+func (e *Event) Time() time.Time { return time.Unix(0, e.Timestamp) }
 
 // Name returns the human friendly event name.
 func (e *Event) Name() string {
@@ -116,18 +120,16 @@ func (e *Event) Description() string {
 // Reset clears the event for reuse while keeping the backing arrays. Drops strings,
 // slices and info pointers so nothing is pinned.
 func (e *Event) Reset() {
-	e.Seq = 0
-	e.Timestamp = time.Time{}
-	e.PID, e.Tid, e.Evasions, e.CPU = 0, 0, 0, 0
+	e.Num, e.Timestamp, e.Flags = 0, 0, 0
+	e.PID, e.Tid, e.CPU = 0, 0, 0
 	e.Type = 0
-	e.Host = ""
 
 	e.Callstack.Release()
 
 	clear(e.Params)
 	e.Params = e.Params[:0]
 
-	clear(e.Metadata)
+	clear(e.Tags)
 
 	e.PS = nil
 }
@@ -145,9 +147,9 @@ func (e *Event) Clone() *Event {
 // the storage of c. The callers that keep many events, such as the callstack
 // linker, recycle them this way instead of allocating a clone per event.
 func (e *Event) CopyTo(c *Event) {
-	c.Seq, c.Timestamp = e.Seq, e.Timestamp
-	c.PID, c.Tid, c.Evasions, c.CPU = e.PID, e.Tid, e.Evasions, e.CPU
-	c.Type, c.Host, c.PS = e.Type, e.Host, e.PS
+	c.Num, c.Timestamp, c.Flags = e.Num, e.Timestamp, e.Flags
+	c.PID, c.Tid, c.CPU = e.PID, e.Tid, e.CPU
+	c.Type, c.PS = e.Type, e.PS
 
 	c.Params = append(c.Params[:0], e.Params...)
 	for i := range c.Params {
@@ -156,24 +158,20 @@ func (e *Event) CopyTo(c *Event) {
 
 	c.Callstack = append(c.Callstack[:0], e.Callstack...)
 
-	clear(c.Metadata)
-	e.mmux.RLock()
-	if len(e.Metadata) > 0 {
-		if c.Metadata == nil {
-			c.Metadata = make(map[MetadataKey]any, len(e.Metadata))
+	clear(c.Tags)
+	if len(e.Tags) > 0 {
+		if c.Tags == nil {
+			c.Tags = make(Tags, len(e.Tags))
 		}
-		maps.Copy(c.Metadata, e.Metadata)
+		maps.Copy(c.Tags, e.Tags)
 	}
-	e.mmux.RUnlock()
 }
 
 // String returns event's string representation.
 func (e *Event) String() string {
-	e.mmux.RLock()
-	defer e.mmux.RUnlock()
 	if e.PS != nil {
 		return fmt.Sprintf(`
-		Seq: %d
+		Num: %d
 		Pid: %d
 		Tid: %d
 		Type: %s
@@ -184,11 +182,11 @@ func (e *Event) String() string {
 		Host: %s
 		Timestamp: %s
 		Params: %s
-		Metadata: %s
+		Tags: %s
 	    %s
 		Callstack: %s
 	`,
-			e.Seq,
+			e.Num,
 			e.PID,
 			e.Tid,
 			e.Type,
@@ -196,16 +194,16 @@ func (e *Event) String() string {
 			e.Name(),
 			e.Category(),
 			e.Description(),
-			e.Host,
-			e.Timestamp,
+			hostname.Get(),
+			e.Time(),
 			e.Params,
-			e.Metadata,
+			e.Tags,
 			e.PS,
 			e.Callstack,
 		)
 	}
 	return fmt.Sprintf(`
-		Seq: %d
+		Num: %d
 		Pid: %d
 		Tid: %d
 		Type: %s
@@ -216,10 +214,10 @@ func (e *Event) String() string {
 		Host: %s
 		Timestamp: %s
 		Params: %s
-		Metadata: %s
+		Tags: %s
 		Callstack: %s
 	`,
-		e.Seq,
+		e.Num,
 		e.PID,
 		e.Tid,
 		e.Type,
@@ -227,10 +225,10 @@ func (e *Event) String() string {
 		e.Name(),
 		e.Category(),
 		e.Description(),
-		e.Host,
-		e.Timestamp,
+		hostname.Get(),
+		e.Time(),
 		e.Params,
-		e.Metadata,
+		e.Tags,
 		e.Callstack,
 	)
 }
@@ -238,11 +236,9 @@ func (e *Event) String() string {
 // StringShort returns event's string representation
 // by removing some irrelevant event/process fields.
 func (e *Event) StringShort() string {
-	e.mmux.RLock()
-	defer e.mmux.RUnlock()
 	if e.PS != nil {
 		return fmt.Sprintf(`
-		Seq: %d
+		Num: %d
 		Pid: %d
 		Tid: %d
 		Name: %s
@@ -252,19 +248,19 @@ func (e *Event) StringShort() string {
 		Parameters: %s
     %s
 	`,
-			e.Seq,
+			e.Num,
 			e.PID,
 			e.Tid,
 			e.Name(),
 			e.Category(),
-			e.Host,
-			e.Timestamp,
+			hostname.Get(),
+			e.Time(),
 			e.Params,
 			e.PS.StringShort(),
 		)
 	}
 	return fmt.Sprintf(`
-		Seq: %d
+		Num: %d
 		Pid: %d
 		Tid: %d
 		Name: %s
@@ -273,99 +269,29 @@ func (e *Event) StringShort() string {
 		Timestamp: %s
 		Parameters: %s
 	`,
-		e.Seq,
+		e.Num,
 		e.PID,
 		e.Tid,
 		e.Name(),
 		e.Category(),
-		e.Host,
-		e.Timestamp,
+		hostname.Get(),
+		e.Time(),
 		e.Params,
 	)
 }
 
 // Empty return a pristine event instance.
 func Empty() *Event {
-	return &Event{
-		Metadata: make(map[MetadataKey]any),
-		PS:       &pstypes.PS{},
-	}
+	return &Event{PS: &pstypes.PS{}}
 }
 
 // NewFromCapture recovers the event instance from the capture byte buffer.
 func NewFromCapture(buf []byte, ver capver.Version) (*Event, error) {
-	e := &Event{
-		Metadata: make(map[MetadataKey]any),
-	}
+	e := &Event{}
 	if err := e.UnmarshalRaw(buf, ver); err != nil {
 		return nil, err
 	}
 	return e, nil
-}
-
-// AddMeta appends a key/value pair to event's metadata.
-func (e *Event) AddMeta(k MetadataKey, v any) {
-	e.mmux.Lock()
-	defer e.mmux.Unlock()
-	if e.Metadata == nil {
-		e.Metadata = make(map[MetadataKey]any)
-	}
-	e.Metadata[k] = v
-}
-
-// AddOrAppendMetaSlice puts the provided string into the slice if the key
-// doesn't exist or appends the string to the slice.
-func (e *Event) AddOrAppendMetaSlice(k MetadataKey, s string) {
-	if e.ContainsMeta(k) {
-		v := append(e.GetMeta(k).([]string), s)
-		e.AddMeta(k, v)
-	} else {
-		e.AddMeta(k, []string{s})
-	}
-}
-
-// RemoveMeta removes the event metadata index by given key.
-func (e *Event) RemoveMeta(k MetadataKey) {
-	e.mmux.Lock()
-	defer e.mmux.Unlock()
-	if e.Metadata != nil {
-		delete(e.Metadata, k)
-	}
-}
-
-// GetMetaAsString returns the metadata as a string value.
-func (e *Event) GetMetaAsString(k MetadataKey) string {
-	e.mmux.RLock()
-	defer e.mmux.RUnlock()
-	if e.Metadata == nil {
-		return ""
-	}
-	if v, ok := e.Metadata[k]; ok {
-		if s, ok := v.(string); ok {
-			return s
-		}
-	}
-	return ""
-}
-
-// GetMeta returns the metadata for the given key.
-func (e *Event) GetMeta(k MetadataKey) any {
-	e.mmux.RLock()
-	defer e.mmux.RUnlock()
-	if e.Metadata == nil {
-		return ""
-	}
-	return e.Metadata[k]
-}
-
-// ContainsMeta returns true if the metadata contains the specified key.
-func (e *Event) ContainsMeta(k MetadataKey) bool {
-	e.mmux.RLock()
-	defer e.mmux.RUnlock()
-	if e.Metadata == nil {
-		return false
-	}
-	return e.Metadata[k] != nil
 }
 
 // SetParam sets the parameter value. The parameter type, flags, and

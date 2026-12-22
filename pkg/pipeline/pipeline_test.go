@@ -53,8 +53,8 @@ func (c *collector) Handle(ev *event.Event) {
 		c.t.Error("Handle entered concurrently")
 	}
 	c.mu.Lock()
-	c.ts = append(c.ts, ev.Timestamp.UnixNano())
-	c.seq = append(c.seq, ev.Seq)
+	c.ts = append(c.ts, ev.Timestamp)
+	c.seq = append(c.seq, ev.Num)
 	c.mu.Unlock()
 	c.n.Add(1)
 	if c.onSeen != nil {
@@ -91,7 +91,7 @@ func put(t *testing.T, p *Pipeline, s int, ts int64, pid uint32) error {
 	if ev == nil {
 		return ErrClosed
 	}
-	ev.Timestamp = time.Unix(0, ts)
+	ev.Timestamp = ts
 	ev.PID = pid
 	p.Publish(SourceID(s), ev)
 	return nil
@@ -386,7 +386,7 @@ func TestAfterCloseNothingIsAccepted(t *testing.T) {
 	if err := put(t, p, 0, time.Now().Unix(), 1023); !errors.Is(err, ErrClosed) {
 		t.Fatalf("published after close = %v", err)
 	}
-	p.Publish(0, &event.Event{Timestamp: time.Unix(0, 1)})
+	p.Publish(0, &event.Event{Timestamp: 1})
 	if c.n.Load() != 0 || p.Stats().Reorder.Pending != 0 {
 		t.Fatal("late publish was delivered or leaked")
 	}
@@ -417,7 +417,7 @@ func TestCloseRacingPublishers(t *testing.T) {
 					if ev == nil {
 						return
 					}
-					ev.Timestamp = time.Unix(0, ts)
+					ev.Timestamp = ts
 					runtime.Gosched() // widen the window between Acquire and Publish
 					p.Publish(0, ev)
 				}
@@ -659,7 +659,7 @@ func BenchmarkPublish(b *testing.B) {
 					defer wg.Done()
 					for i := s; i < b.N; i += sources {
 						ev := p.Acquire(SourceID(s))
-						ev.Timestamp = time.Unix(0, base+int64(i))
+						ev.Timestamp = base + int64(i)
 						p.Publish(SourceID(s), ev)
 					}
 				}(s)
@@ -706,7 +706,7 @@ func BenchmarkEndToEnd(b *testing.B) {
 			for i := s; i < b.N; i += 2 {
 				work(parse)
 				ev := p.Acquire(SourceID(s))
-				ev.Timestamp = time.Unix(0, base+int64(i))
+				ev.Timestamp = base + int64(i)
 				p.Publish(SourceID(s), ev)
 			}
 		}(s)
@@ -741,7 +741,7 @@ func BenchmarkLockedSources(b *testing.B) {
 			for i := s; i < b.N; i += 2 {
 				work(parse)
 				ev := p.Acquire(SourceID(s))
-				ev.Timestamp = time.Unix(0, base+int64(i))
+				ev.Timestamp = base + int64(i)
 				p.Publish(SourceID(s), ev)
 			}
 		}(s)
@@ -766,7 +766,7 @@ func BenchmarkForcedRelease(b *testing.B) {
 	base := time.Now().UnixNano()
 	for i := 0; i < b.N; i++ {
 		ev := p.Acquire(0)
-		ev.Timestamp = time.Unix(0, base+int64(i))
+		ev.Timestamp = base + int64(i)
 		p.Publish(0, ev)
 	}
 	b.StopTimer()

@@ -54,7 +54,7 @@ func newFileEvent(ts time.Time) *event.Event {
 		Type:      event.CreateFile,
 		PID:       1000,
 		Tid:       1001,
-		Timestamp: ts,
+		Timestamp: ts.UnixNano(),
 		Params: event.ParamsOf(
 			event.NewParam(params.FilePath, params.Path, params.Str(`C:\Temp\file.txt`)),
 			vacantCallstack(),
@@ -69,7 +69,7 @@ func newProcessEvent(ts time.Time, pid, ppid, realPpid uint32) *event.Event {
 		Type:      event.CreateProcess,
 		PID:       pid,
 		Tid:       1,
-		Timestamp: ts,
+		Timestamp: ts.UnixNano(),
 		Params: event.ParamsOf(
 			event.NewParam(params.ProcessID, params.PID, params.U32(pid)),
 			event.NewParam(params.ProcessParentID, params.PID, params.U32(ppid)),
@@ -86,7 +86,7 @@ func newThreadEvent(ts time.Time, creatorPID, targetPID uint32) *event.Event {
 		Type:      event.CreateThread,
 		PID:       creatorPID,
 		Tid:       1,
-		Timestamp: ts,
+		Timestamp: ts.UnixNano(),
 		Params: event.ParamsOf(
 			event.NewParam(params.ProcessID, params.PID, params.U32(targetPID)),
 			vacantCallstack(),
@@ -101,7 +101,7 @@ func vacantCallstack() event.Param {
 }
 
 // stackIndexOf returns the index the event is parked under.
-func stackIndexOf(e *event.Event) stackIndex { return pair.New(e.RawTimestamp(), e.Tid) }
+func stackIndexOf(e *event.Event) stackIndex { return pair.New(e.SystemTime(), e.Tid) }
 
 func testStack() va.Callstack { return va.Callstack{0x7ffd0001, 0x7ffd0002, 0xfffff80000000001} }
 
@@ -128,7 +128,7 @@ func TestCallstackLinkerEventBeforeStackWalk(t *testing.T) {
 	require.Len(t, l.buckets, 1)
 	require.Empty(t, h.events)
 
-	l.Link(e.RawTimestamp(), 1000, 1001, testStack())
+	l.Link(e.SystemTime(), 1000, 1001, testStack())
 
 	require.Len(t, h.events, 1)
 	assert.Equal(t, []va.Address(testStack()), callstackOf(h.events[0]))
@@ -141,7 +141,7 @@ func TestCallstackLinkerStackWalkBeforeEvent(t *testing.T) {
 	l, h := newTestLinker(t)
 	e := newFileEvent(baseTime)
 
-	l.Link(e.RawTimestamp(), 1000, 1001, testStack())
+	l.Link(e.SystemTime(), 1000, 1001, testStack())
 
 	require.Len(t, l.stacks, 1)
 	assert.Equal(t, uint32(1000), l.stacks[stackIndexOf(e)].pid)
@@ -159,7 +159,7 @@ func TestCallstackLinkerStackWalkBeforeEvent(t *testing.T) {
 func TestCallstackLinkerParksCopyOfEvent(t *testing.T) {
 	l, h := newTestLinker(t)
 	e := newFileEvent(baseTime)
-	ts := e.RawTimestamp()
+	ts := e.SystemTime()
 
 	require.Nil(t, l.Put(e))
 	// the pipeline recycles the event as soon as the sink returns
@@ -179,10 +179,10 @@ func TestCallstackLinkerMatchesOnTimestamp(t *testing.T) {
 	require.Nil(t, l.Put(first))
 	require.Nil(t, l.Put(second))
 
-	l.Link(second.RawTimestamp(), 1000, 1001, testStack())
+	l.Link(second.SystemTime(), 1000, 1001, testStack())
 
 	require.Len(t, h.events, 1)
-	assert.Equal(t, second.Timestamp.UnixNano(), h.events[0].Timestamp.UnixNano())
+	assert.Equal(t, second.Timestamp, h.events[0].Timestamp)
 	assert.Contains(t, l.buckets, stackIndexOf(first))
 }
 
@@ -218,8 +218,8 @@ func TestCallstackLinkerTimestampCollision(t *testing.T) {
 
 		require.Nil(t, l.Put(first))
 		require.Nil(t, l.Put(second))
-		l.Link(second.RawTimestamp(), 2000, 2001, otherStack)
-		l.Link(first.RawTimestamp(), 1000, 1001, testStack())
+		l.Link(second.SystemTime(), 2000, 2001, otherStack)
+		l.Link(first.SystemTime(), 1000, 1001, testStack())
 
 		assertLinked(t, h.events)
 		assert.Empty(t, l.buckets)
@@ -230,8 +230,8 @@ func TestCallstackLinkerTimestampCollision(t *testing.T) {
 		l, _ := newTestLinker(t)
 		first, second := newEvents()
 
-		l.Link(first.RawTimestamp(), 1000, 1001, testStack())
-		l.Link(second.RawTimestamp(), 2000, 2001, otherStack)
+		l.Link(first.SystemTime(), 1000, 1001, testStack())
+		l.Link(second.SystemTime(), 2000, 2001, otherStack)
 
 		paired := []*event.Event{l.Put(first), l.Put(second)}
 		require.NotContains(t, paired, (*event.Event)(nil))
@@ -246,8 +246,8 @@ func TestCallstackLinkerRepeatedStackWalkIsParked(t *testing.T) {
 	e := newFileEvent(baseTime)
 
 	require.Nil(t, l.Put(e))
-	l.Link(e.RawTimestamp(), 1000, 1001, testStack())
-	l.Link(e.RawTimestamp(), 1000, 1001, testStack())
+	l.Link(e.SystemTime(), 1000, 1001, testStack())
+	l.Link(e.SystemTime(), 1000, 1001, testStack())
 
 	assert.Len(t, h.events, 1, "the event is dispatched only once")
 	assert.Len(t, l.stacks, 1)
@@ -269,7 +269,7 @@ func TestCallstackLinkerTracksOnlyParkedSurrogates(t *testing.T) {
 	t.Run("surrogate with an early stack walk is not tracked", func(t *testing.T) {
 		l, _ := newTestLinker(t)
 		e := newProcessEvent(baseTime, 200, 10, 20)
-		l.Link(e.RawTimestamp(), 20, 1, testStack())
+		l.Link(e.SystemTime(), 20, 1, testStack())
 		require.NotNil(t, l.Put(e))
 		assert.Empty(t, l.procs, "an unparked event would never be cleaned up")
 	})
@@ -278,7 +278,7 @@ func TestCallstackLinkerTracksOnlyParkedSurrogates(t *testing.T) {
 		l, h := newTestLinker(t)
 		e := newProcessEvent(baseTime, 200, 10, 20)
 		require.Nil(t, l.Put(e))
-		l.Link(e.RawTimestamp(), 20, 1, testStack())
+		l.Link(e.SystemTime(), 20, 1, testStack())
 		assert.Len(t, h.events, 1)
 		assert.Empty(t, l.procs)
 		assert.Empty(t, l.buckets)
@@ -293,7 +293,7 @@ func TestCallstackLinkerSurrogateProcess(t *testing.T) {
 	require.Nil(t, l.Put(proc))
 	require.Nil(t, l.Put(thread))
 
-	l.Link(thread.RawTimestamp(), 20, 1, testStack())
+	l.Link(thread.SystemTime(), 20, 1, testStack())
 
 	require.Len(t, h.events, 2)
 	assert.Equal(t, event.CreateProcess, h.events[0].Type, "the process was created first")
@@ -314,7 +314,7 @@ func TestCallstackLinkerLocalThreadDoesNotCompleteSurrogate(t *testing.T) {
 
 	require.Nil(t, l.Put(proc))
 	require.Nil(t, l.Put(thread))
-	l.Link(thread.RawTimestamp(), 200, 1, testStack())
+	l.Link(thread.SystemTime(), 200, 1, testStack())
 
 	require.Len(t, h.events, 1)
 	assert.Equal(t, event.CreateThread, h.events[0].Type)
@@ -328,7 +328,7 @@ func TestCallstackLinkerSurrogateWithEarlyThreadStackWalk(t *testing.T) {
 	thread := newThreadEvent(baseTime.Add(time.Millisecond), 20, 200)
 
 	require.Nil(t, l.Put(proc))
-	l.Link(thread.RawTimestamp(), 20, 1, testStack())
+	l.Link(thread.SystemTime(), 20, 1, testStack())
 	require.NotNil(t, l.Put(thread))
 
 	require.Len(t, h.events, 1)
@@ -355,9 +355,9 @@ func TestCallstackLinkerEviction(t *testing.T) {
 			orphan := newFileEvent(baseTime.Add(100 * time.Nanosecond))
 
 			require.Nil(t, l.Put(parked))
-			l.Link(orphan.RawTimestamp(), 1, 2, testStack().Clone())
+			l.Link(orphan.SystemTime(), 1, 2, testStack().Clone())
 
-			l.doPeriodic(orphan.Timestamp.Add(tt.age).UnixNano() - 100)
+			l.doPeriodic(orphan.Timestamp + int64(tt.age) - 100)
 			if !tt.wantEvict {
 				assert.Empty(t, h.events)
 				assert.Len(t, l.buckets, 1)
@@ -369,7 +369,7 @@ func TestCallstackLinkerEviction(t *testing.T) {
 			assert.Empty(t, l.buckets)
 
 			// the orphan is 100ns younger than the parked event
-			l.doPeriodic(orphan.Timestamp.Add(tt.age + evictInterval).UnixNano())
+			l.doPeriodic(orphan.Timestamp + int64(tt.age+evictInterval))
 			assert.Empty(t, l.stacks, "orphaned stack walks are discarded")
 			assert.Len(t, h.events, 1, "orphaned stack walks are never published")
 		})
@@ -401,7 +401,7 @@ func TestCallstackLinkerEvictsInTimestampOrder(t *testing.T) {
 
 	require.Len(t, h.events, n)
 	for i := 1; i < n; i++ {
-		require.True(t, h.events[i-1].Timestamp.Before(h.events[i].Timestamp), "event %d is out of order", i)
+		require.True(t, h.events[i-1].Timestamp < h.events[i].Timestamp, "event %d is out of order", i)
 	}
 }
 
@@ -450,7 +450,7 @@ func TestCallstackLinkerHandlerErrorStillRemovesEntry(t *testing.T) {
 	e := newFileEvent(baseTime)
 
 	require.Nil(t, l.Put(e))
-	l.Link(e.RawTimestamp(), 1000, 1001, testStack())
+	l.Link(e.SystemTime(), 1000, 1001, testStack())
 
 	assert.Len(t, h.events, 1)
 	assert.Empty(t, l.buckets)
@@ -462,7 +462,7 @@ func TestCallstackLinkerReusesParkedEvents(t *testing.T) {
 
 	require.Nil(t, l.Put(first))
 	parked := l.buckets[stackIndexOf(first)]
-	l.Link(first.RawTimestamp(), 1000, 1001, testStack())
+	l.Link(first.SystemTime(), 1000, 1001, testStack())
 
 	require.Len(t, h.events, 1)
 	require.Len(t, l.free, 1)
@@ -474,7 +474,7 @@ func TestCallstackLinkerReusesParkedEvents(t *testing.T) {
 	assert.Same(t, parked, l.buckets[stackIndexOf(second)])
 	assert.Empty(t, l.free)
 
-	l.Link(second.RawTimestamp(), 1000, 1001, testStack())
+	l.Link(second.SystemTime(), 1000, 1001, testStack())
 	require.Len(t, h.events, 2)
 	assert.Equal(t, `C:\Temp\file.txt`, h.events[1].GetParamAsString(params.FilePath))
 	assert.Equal(t, second.Timestamp, h.events[1].Timestamp)
@@ -494,7 +494,7 @@ func TestCallstackLinkerRecyclesEvicted(t *testing.T) {
 	e.PS = &pstypes.PS{Name: "cmd.exe"}
 
 	require.Nil(t, l.Put(e))
-	l.doPeriodic(e.Timestamp.Add(maxStackWait * 2).UnixNano())
+	l.doPeriodic(e.Timestamp + int64(maxStackWait*2))
 
 	require.Len(t, h.events, 1)
 	assert.Equal(t, event.CreateFile, h.events[0].Type)
@@ -527,7 +527,7 @@ func BenchmarkCallstackLinkerParkAndLink(b *testing.B) {
 	p.AddEventHandler(discardHandler{})
 	l := NewCallstackLinker(p)
 	e := newFileEvent(baseTime)
-	ts := e.RawTimestamp()
+	ts := e.SystemTime()
 	stack := testStack()
 
 	b.ReportAllocs()

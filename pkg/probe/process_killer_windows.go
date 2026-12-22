@@ -117,7 +117,7 @@ func (p *processKiller) getProcesses(events []*event.Event) []killContext {
 				pid:       pid,
 				name:      e.Params.GetStringByName(params.ProcessName),
 				exe:       e.Params.GetStringByName(params.Exe),
-				createdAt: uint64(e.Timestamp.UnixNano()),
+				createdAt: uint64(e.Timestamp),
 			}
 		} else {
 			kc = killContext{pid: e.PID}

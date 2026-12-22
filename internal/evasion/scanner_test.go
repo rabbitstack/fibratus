@@ -40,9 +40,9 @@ func TestScannerProcessEvent(t *testing.T) {
 			Tid:       2484,
 			PID:       859,
 			CPU:       1,
-			Seq:       2,
-			Timestamp: time.Now(),
-			Metadata:  event.Metadata{},
+			Num:       2,
+			Timestamp: time.Now().UnixNano(),
+			Tags:      event.Tags{},
 			Params: event.ParamsOf(
 				event.NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 				event.NewParam(params.FilePath, params.String, params.Str("C:\\Windows\\system32\\user32.dll")),
@@ -65,9 +65,8 @@ func TestScannerProcessEvent(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, err == nil && len(tt.expectedEvasions) > 0)
 			if len(tt.expectedEvasions) > 0 {
-				require.True(t, tt.evt.Evasions&uint32(DirectSyscall) != 0)
-				require.True(t, tt.evt.ContainsMeta(event.EvasionsKey))
-				require.Equal(t, tt.expectedEvasions, tt.evt.GetMeta(event.EvasionsKey).([]string))
+				require.True(t, tt.evt.Flags&event.DirectSyscall != 0)
+				require.Empty(t, tt.evt.Tags)
 			}
 		})
 	}

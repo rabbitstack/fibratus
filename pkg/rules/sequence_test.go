@@ -436,11 +436,11 @@ func TestSequenceSweepDropsExpiredChains(t *testing.T) {
 	_, _ = evalSeq(rule, makeEvent(event.CreateFile, 1, testutil.WithTimestamp(now.Add(31*time.Second))))
 	require.Equal(t, 2, pendingSeq(rule))
 
-	rule.Sweep(now.Add(59 * time.Second))
+	rule.Sweep(now.Add(59 * time.Second).UnixNano())
 	require.Equal(t, 2, pendingSeq(rule), "the chains are within the maxspan")
 
 	// the chain is dropped from whichever stage it occupies
-	rule.Sweep(now.Add(61 * time.Second))
+	rule.Sweep(now.Add(61 * time.Second).UnixNano())
 	require.Equal(t, 1, pendingSeq(rule))
 	_, ok := evalSeq(rule, makeEvent(event.Connect, 1, testutil.WithTimestamp(now.Add(62*time.Second))))
 	assert.False(t, ok)
@@ -457,7 +457,7 @@ func TestSequenceSweepWithoutMaxSpan(t *testing.T) {
 		  |evt.name = 'CreateFile'| by ps.pid
 	`)
 	_, _ = evalSeq(rule, makeEvent(event.CreateProcess, 1))
-	rule.Sweep(time.Now().Add(24 * time.Hour))
+	rule.Sweep(time.Now().Add(24 * time.Hour).UnixNano())
 	assert.Equal(t, 1, pendingSeq(rule))
 }
 
@@ -784,7 +784,7 @@ func TestSequenceBoundEqualityIndex(t *testing.T) {
 	evts, ok := evalSeq(rule, mk(event.CreateFile, "target.exe", 7, 2*time.Millisecond))
 	require.True(t, ok)
 	assert.Equal(t, uint32(7), evts[0].PS.PID)
-	assert.Zero(t, evts[0].Timestamp.Compare(testutil.BaseTime()), "the oldest chain is picked")
+	assert.Equal(t, testutil.BaseTime().UnixNano(), evts[0].Timestamp, "the oldest chain is picked")
 	assert.Equal(t, 50, pendingSeq(rule))
 }
 

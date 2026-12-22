@@ -89,13 +89,13 @@ func testPS(name, exe string, pid uint32, start uint64) *pstypes.PS {
 
 func linuxEvent(typ event.Type, seq uint64, ps *pstypes.PS, args ...event.Param) *event.Event {
 	return &event.Event{
-		Seq:       seq,
+		Num:       seq,
 		Type:      typ,
 		PID:       ps.PID,
-		Timestamp: time.Now().Add(time.Duration(seq) * time.Millisecond),
+		Timestamp: time.Now().Add(time.Duration(seq) * time.Millisecond).UnixNano(),
 		PS:        ps,
 		Params:    event.ParamsOf(args...),
-		Metadata:  make(map[event.MetadataKey]any),
+		Tags:      make(map[string]string),
 	}
 }
 

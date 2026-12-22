@@ -33,6 +33,7 @@ import (
 	htypes "github.com/rabbitstack/fibratus/pkg/handle/types"
 	pex "github.com/rabbitstack/fibratus/pkg/pe"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
+	"github.com/rabbitstack/fibratus/pkg/util/hostname"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -51,9 +52,8 @@ func TestUnmarshalCPU(t *testing.T) {
 		Tid:       2484,
 		PID:       859,
 		CPU:       300,
-		Seq:       2,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params:    ParamsOf(NewParam(params.FilePath, params.String, params.Str(`C:\Windows\notepad.exe`))),
 	}
 	b := evt.MarshalRaw()
@@ -78,31 +78,28 @@ func TestUnmarshalCPU(t *testing.T) {
 			clone, err := NewFromCapture(tt.buf, tt.ver)
 			require.NoError(t, err)
 			assert.Equal(t, tt.cpu, clone.CPU)
-			assert.Equal(t, "archrabbit", clone.Host)
 			assert.Equal(t, `C:\Windows\notepad.exe`, clone.Params.GetStringByName(params.FilePath))
 		})
 	}
 }
 
 func TestMarshaller(t *testing.T) {
-	now, err := time.Parse(time.RFC3339Nano, time.Now().Format(time.RFC3339Nano))
-	require.NoError(t, err)
+	now := time.Now()
 
 	evt := &Event{
 		Type:      CreateFile,
 		Tid:       2484,
 		PID:       859,
 		CPU:       1,
-		Seq:       2,
-		Timestamp: now,
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: now.UnixNano(),
 		Params: ParamsOf(
 			NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 			NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
 			NewParam(params.FileType, params.String, params.Str("file")),
 			NewParam(params.FileOperation, params.String, params.Str("open")),
 		),
-		Metadata: map[MetadataKey]any{"foo": "bar", "fooz": "barzz"},
+		Tags: map[string]string{"foo": "bar", "fooz": "barzz"},
 	}
 
 	b := evt.MarshalRaw()
@@ -111,7 +108,7 @@ func TestMarshaller(t *testing.T) {
 	clone, err := NewFromCapture(b, capver.EvtSecV4)
 	require.NoError(t, err)
 
-	assert.Equal(t, uint64(2), clone.Seq)
+	assert.Equal(t, uint64(2), clone.Num)
 	assert.Equal(t, uint32(859), clone.PID)
 	assert.Equal(t, uint32(2484), clone.Tid)
 	assert.Equal(t, CreateFile, clone.Type)
@@ -119,8 +116,7 @@ func TestMarshaller(t *testing.T) {
 	assert.Equal(t, "CreateFile", clone.Name())
 	assert.Equal(t, File, clone.Category())
 	assert.Equal(t, "Creates or opens a new file, directory, I/O device, pipe, console", clone.Description())
-	assert.Equal(t, "archrabbit", clone.Host)
-	assert.Equal(t, now, clone.Timestamp)
+	assert.Equal(t, now.UnixNano(), clone.Timestamp)
 
 	assert.Equal(t, 4, clone.Params.Len())
 
@@ -129,10 +125,27 @@ func TestMarshaller(t *testing.T) {
 	fileobject := clone.Params.GetUint64ByName(params.FileObject)
 	assert.Equal(t, uint64(12456738026482168384), fileobject)
 
-	assert.Len(t, clone.Metadata, 2)
+	assert.Len(t, clone.Tags, 2)
 
-	assert.Equal(t, "bar", clone.Metadata["foo"])
-	assert.Equal(t, "barzz", clone.Metadata["fooz"])
+	assert.Equal(t, "bar", clone.Tags["foo"])
+	assert.Equal(t, "barzz", clone.Tags["fooz"])
+}
+
+func TestMarshalJSONHeader(t *testing.T) {
+	ts := time.Date(2026, 3, 4, 5, 6, 7, 123456700, time.Local)
+	evt := &Event{Num: 7, Type: CreateFile, Timestamp: ts.UnixNano(), Tags: Tags{"env": "staging"}}
+
+	var got struct {
+		Num       uint64            `json:"num"`
+		Host      string            `json:"host"`
+		Timestamp string            `json:"timestamp"`
+		Tags      map[string]string `json:"tags"`
+	}
+	require.NoError(t, json.Unmarshal(evt.MarshalJSON(), &got))
+	assert.Equal(t, uint64(7), got.Num)
+	assert.Equal(t, hostname.Get(), got.Host)
+	assert.Equal(t, ts.Format(time.RFC3339Nano), got.Timestamp)
+	assert.Equal(t, map[string]string{"env": "staging"}, got.Tags)
 }
 
 func TestEventMarshalJSON(t *testing.T) {
@@ -141,9 +154,8 @@ func TestEventMarshalJSON(t *testing.T) {
 		Tid:       2484,
 		PID:       859,
 		CPU:       1,
-		Seq:       2,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params: ParamsOf(
 			NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 			NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
@@ -153,7 +165,7 @@ func TestEventMarshalJSON(t *testing.T) {
 			NewParam(params.PagePrio, params.Uint8, params.U8(uint8(2))),
 			NewParam(params.NetDIPNames, params.Slice, params.StrSlice([]string{"dns.google.", "github.com."})),
 		),
-		Metadata: map[MetadataKey]any{"foo": "bar", "fooz": "baarz"},
+		Tags: map[string]string{"foo": "bar", "fooz": "baarz"},
 		PS: &pstypes.PS{
 			PID:  2436,
 			Ppid: 6304,
@@ -255,9 +267,8 @@ func TestUnmarshalHugeHandles(t *testing.T) {
 		Tid:       2484,
 		PID:       859,
 		CPU:       1,
-		Seq:       2,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params: ParamsOf(
 			NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 			NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
@@ -266,7 +277,7 @@ func TestUnmarshalHugeHandles(t *testing.T) {
 			NewParam(params.BasePrio, params.Int8, params.I8(int8(2))),
 			NewParam(params.PagePrio, params.Uint8, params.U8(uint8(2))),
 		),
-		Metadata: map[MetadataKey]any{"foo": "bar", "fooz": "baarz"},
+		Tags: map[string]string{"foo": "bar", "fooz": "baarz"},
 		PS: &pstypes.PS{
 			PID:       2436,
 			Ppid:      6304,
@@ -314,9 +325,8 @@ func TestEventMarshalJSONMultiple(t *testing.T) {
 			Tid:       2484,
 			PID:       859,
 			CPU:       1,
-			Seq:       seq,
-			Timestamp: time.Now(),
-			Host:      "archrabbit",
+			Num:       seq,
+			Timestamp: time.Now().UnixNano(),
 			Params: ParamsOf(
 				NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 				NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
@@ -325,7 +335,7 @@ func TestEventMarshalJSONMultiple(t *testing.T) {
 				NewParam(params.BasePrio, params.Int8, params.I8(int8(2))),
 				NewParam(params.PagePrio, params.Uint8, params.U8(uint8(2))),
 			),
-			Metadata: map[MetadataKey]any{"foo": "bar", "fooz": "baarz"},
+			Tags: map[string]string{"foo": "bar", "fooz": "baarz"},
 			PS: &pstypes.PS{
 				PID:       2436,
 				Ppid:      6304,
@@ -380,7 +390,7 @@ func TestEventMarshalJSONMultiple(t *testing.T) {
 
 		assert.Equal(t, uint32(2484), newKevt.Tid)
 		assert.Equal(t, uint32(859), newKevt.PID)
-		assert.Equal(t, seq, newKevt.Seq)
+		assert.Equal(t, seq, newKevt.Num)
 		assert.Len(t, newKevt.PS.Handles, 3)
 	}
 }
@@ -391,9 +401,8 @@ func BenchmarkEventMarshalJSON(b *testing.B) {
 		Tid:       2484,
 		PID:       859,
 		CPU:       1,
-		Seq:       2,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params: ParamsOf(
 			NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 			NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
@@ -402,7 +411,7 @@ func BenchmarkEventMarshalJSON(b *testing.B) {
 			NewParam(params.BasePrio, params.Int8, params.I8(int8(2))),
 			NewParam(params.PagePrio, params.Uint8, params.U8(uint8(2))),
 		),
-		Metadata: map[MetadataKey]any{"foo": "bar", "fooz": "baarz"},
+		Tags: map[string]string{"foo": "bar", "fooz": "baarz"},
 		PS: &pstypes.PS{
 			PID:       2436,
 			Ppid:      6304,
@@ -472,9 +481,8 @@ func BenchmarkEventMarshalJSONStdlib(b *testing.B) {
 		Tid:       2484,
 		PID:       859,
 		CPU:       1,
-		Seq:       2,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params: ParamsOf(
 			NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 			NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
@@ -483,7 +491,7 @@ func BenchmarkEventMarshalJSONStdlib(b *testing.B) {
 			NewParam(params.BasePrio, params.Int8, params.I8(int8(2))),
 			NewParam(params.PagePrio, params.Uint8, params.U8(uint8(2))),
 		),
-		Metadata: map[MetadataKey]any{"foo": "bar", "fooz": "baarz"},
+		Tags: map[string]string{"foo": "bar", "fooz": "baarz"},
 		PS: &pstypes.PS{
 			PID:       2436,
 			Ppid:      6304,
@@ -555,16 +563,15 @@ func BenchmarkMarshal(b *testing.B) {
 		Tid:       2484,
 		PID:       859,
 		CPU:       1,
-		Seq:       2,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params: ParamsOf(
 			NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 			NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
 			NewParam(params.FileType, params.String, params.Str("file")),
 			NewParam(params.FileOperation, params.String, params.Str("open")),
 		),
-		Metadata: map[MetadataKey]any{"foo": "bar", "fooz": "barz"},
+		Tags: map[string]string{"foo": "bar", "fooz": "barz"},
 	}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
@@ -580,16 +587,15 @@ func BenchmarkUnmarshal(b *testing.B) {
 		Tid:       2484,
 		PID:       859,
 		CPU:       1,
-		Seq:       2,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params: ParamsOf(
 			NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 			NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
 			NewParam(params.FileType, params.String, params.Str("file")),
 			NewParam(params.FileOperation, params.String, params.Str("open")),
 		),
-		Metadata: map[MetadataKey]any{"foo": "bar", "fooz": "barz"},
+		Tags: map[string]string{"foo": "bar", "fooz": "barz"},
 	}
 	buf := evt.MarshalRaw()
 	b.ReportAllocs()

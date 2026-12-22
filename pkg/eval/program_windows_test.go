@@ -84,9 +84,6 @@ func newProgModel() *progModel {
 				return ctx.Evt.PS.UUID()
 			}},
 			fields.FilePath: &StringEvaluator{Field: fields.FilePath, Get: func(ctx *Context) string {
-				if path := ctx.Evt.GetMetaAsString(params.FilePath); path != "" {
-					return path
-				}
 				return ctx.Evt.GetParamAsString(params.FilePath)
 			}},
 			fields.FileObject: &Uint64Evaluator{Field: fields.FileObject, Get: func(ctx *Context) uint64 {

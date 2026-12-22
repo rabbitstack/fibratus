@@ -59,9 +59,9 @@ func TestParseGolden(t *testing.T) {
 		Name   string            `json:"name"`
 		PID    uint32            `json:"pid"`
 		Tid    uint32            `json:"tid"`
-		Seq    uint64            `json:"seq"`
+		Num    uint64            `json:"num"`
 		Params map[string]string `json:"params"`
-	}{Name: evt.Name(), PID: evt.PID, Tid: evt.Tid, Seq: 7, Params: map[string]string{}}
+	}{Name: evt.Name(), PID: evt.PID, Tid: evt.Tid, Num: 7, Params: map[string]string{}}
 	for _, par := range evt.Params.WithoutNulls() {
 		got.Params[par.Name()] = evt.GetParamAsString(par.Name())
 	}
@@ -86,7 +86,7 @@ func TestParseTimestampIsWallClock(t *testing.T) {
 	require.NoError(t, unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts))
 	r := sampleExecveRecord()
 	r.TimestampNs = uint64(ts.Nano())
-	assert.WithinDuration(t, time.Now(), parse(t, r).Timestamp, time.Second)
+	assert.WithinDuration(t, time.Now(), parse(t, r).Time(), time.Second)
 }
 
 func TestStartTime(t *testing.T) {
@@ -95,7 +95,7 @@ func TestStartTime(t *testing.T) {
 	require.NoError(t, unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts))
 	assert.WithinDuration(t, time.Now(), d.StartTime(uint64(ts.Nano())), time.Second)
 	assert.True(t, d.StartTime(0).IsZero())
-	assert.True(t, d.Timestamp(0).IsZero())
+	assert.Zero(t, d.Timestamp(0))
 }
 
 func TestParseReusedEventDoesNotLeakParams(t *testing.T) {

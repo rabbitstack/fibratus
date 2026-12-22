@@ -133,8 +133,8 @@ func TestScan(t *testing.T) {
 						event.NewParam(params.ProcessName, params.String, params.Str("notepad.exe")),
 						event.NewParam(params.ProcessID, params.PID, params.U32(pi.ProcessId)),
 					),
-					Metadata: make(map[event.MetadataKey]any),
-					PS:       proc,
+					Tags: make(map[string]string),
+					PS:   proc,
 				}
 				return e, nil
 			},
@@ -215,8 +215,8 @@ func TestScan(t *testing.T) {
 						event.NewParam(params.ProcessName, params.String, params.Str("notepad.exe")),
 						event.NewParam(params.ProcessID, params.PID, params.U32(pi.ProcessId)),
 					),
-					Metadata: make(map[event.MetadataKey]any),
-					PS:       proc,
+					Tags: make(map[string]string),
+					PS:   proc,
 				}
 				return e, nil
 			},
@@ -301,8 +301,8 @@ func TestScan(t *testing.T) {
 						event.NewParam(params.ModuleSignatureType, params.Uint32, params.U32(uint32(signature.TypeNone))),
 						event.NewParam(params.ProcessID, params.PID, params.U32(pid)),
 					),
-					Metadata: make(map[event.MetadataKey]any),
-					PS:       proc,
+					Tags: make(map[string]string),
+					PS:   proc,
 				}
 				return e, nil
 			},
@@ -352,8 +352,8 @@ func TestScan(t *testing.T) {
 						event.NewParam(params.FilePath, params.String, params.Str(filepath.Join(os.Getenv("windir"), "notepad.exe"))),
 						event.NewParam(params.FileOperation, params.Uint32, params.U32(uint32(windows.FILE_CREATE))),
 					),
-					Metadata: make(map[event.MetadataKey]any),
-					PS:       proc,
+					Tags: make(map[string]string),
+					PS:   proc,
 				}
 				return e, nil
 			},
@@ -403,8 +403,8 @@ func TestScan(t *testing.T) {
 						event.NewParam(params.FilePath, params.String, params.Str(filepath.Join(os.Getenv("windir"), "System32", "cmd.exe"))),
 						event.NewParam(params.FileOperation, params.Uint32, params.U32(uint32(windows.FILE_CREATE))),
 					),
-					Metadata: make(map[event.MetadataKey]any),
-					PS:       proc,
+					Tags: make(map[string]string),
+					PS:   proc,
 				}
 				return e, nil
 			},
@@ -452,8 +452,8 @@ func TestScan(t *testing.T) {
 						event.NewParam(params.FilePath, params.String, params.Str(filepath.Join(os.Getenv("windir"), "splwow64.xml"))),
 						event.NewParam(params.FileOperation, params.Uint32, params.U32(uint32(windows.FILE_CREATE))),
 					),
-					Metadata: make(map[event.MetadataKey]any),
-					PS:       proc,
+					Tags: make(map[string]string),
+					PS:   proc,
 				}
 				return e, nil
 			},
@@ -498,8 +498,8 @@ func TestScan(t *testing.T) {
 						event.NewParam(params.FilePath, params.String, params.Str(filepath.Join(os.Getenv("windir"), "System32", "cmd.exe"))),
 						event.NewParam(params.FileOperation, params.Uint32, params.U32(uint32(windows.FILE_CREATE))),
 					),
-					Metadata: make(map[event.MetadataKey]any),
-					PS:       proc,
+					Tags: make(map[string]string),
+					PS:   proc,
 				}
 				return e, nil
 			},
@@ -558,8 +558,8 @@ func TestScan(t *testing.T) {
 						event.NewParam(params.FilePath, params.String, params.Str(ads)),
 						event.NewParam(params.FileOperation, params.Uint32, params.U32(uint32(windows.FILE_CREATE))),
 					),
-					Metadata: make(map[event.MetadataKey]any),
-					PS:       proc,
+					Tags: make(map[string]string),
+					PS:   proc,
 				}
 				return e, nil
 			},
@@ -640,8 +640,8 @@ func TestScan(t *testing.T) {
 						event.NewParam(params.MemBaseAddress, params.Address, params.U64(uint64(0x7ffe0000))),
 						event.NewParam(params.MemProtect, params.Flags32, params.U32(uint32(windows.PAGE_EXECUTE_READWRITE)), params.WithFlags(params.MemProtectionFlags)),
 					),
-					Metadata: make(map[event.MetadataKey]any),
-					PS:       proc,
+					Tags: make(map[string]string),
+					PS:   proc,
 				}
 				return e, nil
 			},
@@ -723,8 +723,8 @@ func TestScan(t *testing.T) {
 						event.NewParam(params.FileViewSize, params.Uint64, params.U64(uint64(12333))),
 						event.NewParam(params.MemProtect, params.Flags32, params.U32(uint32(sys.SectionRX)), params.WithFlags(params.ViewProtectionFlags)),
 					),
-					Metadata: make(map[event.MetadataKey]any),
-					PS:       proc,
+					Tags: make(map[string]string),
+					PS:   proc,
 				}
 				return e, nil
 			},
@@ -775,8 +775,8 @@ func TestScan(t *testing.T) {
 						event.NewParam(params.FileViewSize, params.Uint64, params.U64(uint64(12333))),
 						event.NewParam(params.MemProtect, params.Flags32, params.U32(uint32(0x10000)), params.WithFlags(params.ViewProtectionFlags)),
 					),
-					Metadata: make(map[event.MetadataKey]any),
-					PS:       proc,
+					Tags: make(map[string]string),
+					PS:   proc,
 				}
 				return e, nil
 			},
@@ -823,8 +823,8 @@ func TestScan(t *testing.T) {
 						event.NewParam(params.FileViewSize, params.Uint64, params.U64(uint64(12333))),
 						event.NewParam(params.MemProtect, params.Flags32, params.U32(uint32(sys.SectionRWX)), params.WithFlags(params.ViewProtectionFlags)),
 					),
-					Metadata: make(map[event.MetadataKey]any),
-					PS:       proc,
+					Tags: make(map[string]string),
+					PS:   proc,
 				}
 				return e, nil
 			},
@@ -875,8 +875,8 @@ func TestScan(t *testing.T) {
 						event.NewParam(params.RegData, params.Binary, params.Bin(data)),
 						event.NewParam(params.RegPath, params.String, params.Str(`HKEY_LOCAL_MACHINE\CurrentControlSet\Control\DeviceGuard\Mal`)),
 					),
-					Metadata: make(map[event.MetadataKey]any),
-					PS:       proc,
+					Tags: make(map[string]string),
+					PS:   proc,
 				}
 				return e, nil
 			},
@@ -935,8 +935,7 @@ func TestScan(t *testing.T) {
 				assert.Equal(t, tt.expectedAlert.Tags, yaraAlert.Tags)
 				assert.True(t, len(yaraAlert.Labels) > 0)
 				assert.Len(t, yaraAlert.Events, 1)
-				assert.NotEmpty(t, e.Metadata)
-				assert.Contains(t, e.Metadata, event.YaraMatchesKey)
+				assert.Empty(t, e.Tags)
 			}
 
 			if e.IsCreateProcess() || e.IsLoadModule() || e.IsVirtualAlloc() || e.IsMapViewOfSection() {

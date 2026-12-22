@@ -327,7 +327,7 @@ output:
 
     # Template that's feed into event formatter. The default event formatter template is:
     #
-    # {{ .Seq }} {{ .Timestamp }} - {{ .CPU }} {{ .Process }} ({{ .Pid }}) - {{ .Type }} ({{ .Params }})
+    # {{ .Num }} {{ .Timestamp }} - {{ .CPU }} {{ .Process }} ({{ .Pid }}) - {{ .Type }} ({{ .Params }})
     #
     #template:
 

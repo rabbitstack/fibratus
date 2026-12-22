@@ -105,7 +105,7 @@ type Config struct {
 	OnPanic func(ev *event.Event, v any)
 
 	// Clock returns the current time in the same domain as Event.Timestamp
-	// (UnixNano). Defaults to time.Now.
+	// (UNIX nanoseconds). Defaults to time.Now.
 	Clock func() int64
 
 	// Health configures the pipeline watchdog, for example with the
@@ -298,7 +298,7 @@ func (p *Pipeline) insert(sourceID SourceID, ev *event.Event) {
 	if ev == nil {
 		return
 	}
-	if !p.stages[sourceID].add(ev, ev.Timestamp.UnixNano(), p.clock(), &p.closed) {
+	if !p.stages[sourceID].add(ev, ev.Timestamp, p.clock(), &p.closed) {
 		p.stages[sourceID].put(ev) // a callback that outlived the sources' shutdown
 		return
 	}
@@ -405,7 +405,7 @@ func (p *Pipeline) pop(all bool) int {
 
 func (p *Pipeline) dispatch(ev *event.Event) {
 	p.emitSeq++
-	ev.Seq = p.emitSeq
+	ev.Num = p.emitSeq
 	p.handle(ev)
 	ev.Reset()
 	p.recycled = append(p.recycled, ev)

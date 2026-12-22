@@ -29,7 +29,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rabbitstack/fibratus/internal/evasion"
 	"github.com/rabbitstack/fibratus/pkg/callstack"
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/eval"
@@ -557,12 +556,11 @@ func TestFsctlFieldEvaluators(t *testing.T) {
 
 func TestEventFieldEvaluatorsWindows(t *testing.T) {
 	evt := &event.Event{
-		Type:     event.CreateFile,
-		Tid:      2484,
-		PID:      859,
-		Host:     "archrabbit",
-		Evasions: uint32(evasion.IndirectSyscall),
-		Params:   event.NewParams(event.CreateFile),
+		Type:   event.CreateFile,
+		Tid:    2484,
+		PID:    859,
+		Flags:  event.IndirectSyscall,
+		Params: event.NewParams(event.CreateFile),
 	}
 	evt.Params.Append(params.ProcessID, params.PID, params.U32(uint32(3434)))
 	evt.SetParam(params.FileObject, params.U64(uint64(12456738026482168384)))
@@ -578,8 +576,8 @@ func TestEventFieldEvaluatorsWindows(t *testing.T) {
 		{`evt.is_indirect_syscall`, true},
 		{`evt.desc contains 'Creates or opens a new file'`, true},
 
-		{`concat(evt.name, evt.host, evt.nparams) = 'CreateFilearchrabbit5'`, true},
-		{`concat(ltrim(evt.name, 'Create'), evt.host) = 'Filearchrabbit'`, true},
+		{`concat(evt.name, evt.category, evt.nparams) = 'CreateFilefile5'`, true},
+		{`concat(ltrim(evt.name, 'Create'), evt.category) = 'Filefile'`, true},
 		{`lower(rtrim(evt.name, 'File')) = 'create'`, true},
 		{`upper(rtrim(evt.name, 'File')) = 'CREATE'`, true},
 		{`split(file.path, '\\') in ('windows', 'system32')`, true},

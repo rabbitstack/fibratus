@@ -40,7 +40,7 @@ func TestTransform(t *testing.T) {
 			event.NewParam(params.NetSIP, params.IPv4, params.IPAddr(net.ParseIP("127.0.0.1"))),
 			event.NewParam(params.NetDIP, params.IPv4, params.IPAddr(net.ParseIP("216.58.201.174"))),
 		),
-		Metadata: make(map[event.MetadataKey]any),
+		Tags: make(map[string]string),
 	}
 
 	transf, err := transformers.Load(transformers.Config{Type: transformers.Rename, Transformer: Config{Params: []Rename{{Old: "dport", New: "dstport"}, {Old: "sip", New: "srcip"}}}})

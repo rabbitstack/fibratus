@@ -19,6 +19,7 @@
 package tags
 
 import (
+	"maps"
 	"os"
 	"strings"
 
@@ -26,7 +27,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event"
 )
 
-// tags transformer appends tags to the event's metadata. It is capable of adding literal values as well as
+// tags transformer appends tags to the event. It is capable of adding literal values as well as
 // tags that are stored in environment variables.
 type tags struct {
 	tags map[string]string
@@ -42,7 +43,7 @@ func initTagsTransformer(config transformers.Config) (transformers.Transformer, 
 		return nil, transformers.ErrInvalidConfig(transformers.Tags)
 	}
 
-	ktags := make(map[string]string)
+	t := make(map[string]string)
 
 	for _, tag := range cfg.Tags {
 		// if the value is enclosed within % symbols this means
@@ -52,18 +53,22 @@ func initTagsTransformer(config transformers.Config) (transformers.Transformer, 
 			continue
 		}
 		if val[0] == '%' && val[len(val)-1] == '%' {
-			ktags[key] = os.Getenv(strings.ReplaceAll(val, "%", ""))
+			t[key] = os.Getenv(strings.ReplaceAll(val, "%", ""))
 			continue
 		}
-		ktags[key] = val
+		t[key] = val
 	}
 
-	return &tags{tags: ktags}, nil
+	return &tags{tags: t}, nil
 }
 
 func (t tags) Transform(evt *event.Event) error {
-	for k, v := range t.tags {
-		evt.AddMeta(event.MetadataKey(k), v)
+	if len(t.tags) == 0 {
+		return nil
 	}
+	if evt.Tags == nil {
+		evt.Tags = make(event.Tags, len(t.tags))
+	}
+	maps.Copy(evt.Tags, t.tags)
 	return nil
 }

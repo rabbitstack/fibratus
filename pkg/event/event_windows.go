@@ -28,7 +28,6 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/sys/etw"
 	"github.com/rabbitstack/fibratus/pkg/util/filetime"
-	"github.com/rabbitstack/fibratus/pkg/util/hostname"
 	"github.com/rabbitstack/fibratus/pkg/util/ntstatus"
 	"github.com/rabbitstack/fibratus/pkg/util/signature"
 	"golang.org/x/sys/windows"
@@ -47,7 +46,7 @@ func (e *Event) Init(rec *etw.EventRecord, t Type, params Params) {
 		pid = rec.Header.ProcessID
 		tid = rec.Header.ThreadID
 		cpu = rec.BufferContext.Processor()
-		ts  = filetime.ToEpoch(rec.Header.Timestamp)
+		ts  = filetime.Nanoseconds(rec.Header.Timestamp)
 	)
 
 	e.PID = pid
@@ -56,7 +55,6 @@ func (e *Event) Init(rec *etw.EventRecord, t Type, params Params) {
 	e.Type = t
 	e.Timestamp = ts
 	e.Params = params
-	e.Host = hostname.Get()
 
 	e.adjustPID()
 }
@@ -67,7 +65,7 @@ func (e *Event) Parse(rec *etw.EventRecord, dec *ParamDecoder) error {
 		pid = rec.Header.ProcessID
 		tid = rec.Header.ThreadID
 		cpu = rec.BufferContext.Processor()
-		ts  = filetime.ToEpoch(rec.Header.Timestamp)
+		ts  = filetime.Nanoseconds(rec.Header.Timestamp)
 	)
 
 	e.PID = pid
@@ -76,7 +74,6 @@ func (e *Event) Parse(rec *etw.EventRecord, dec *ParamDecoder) error {
 	e.Type = TypeFromEventRecord(rec)
 	e.Params = e.Params.Init(e.Type)
 	e.Timestamp = ts
-	e.Host = hostname.Get()
 
 	if err := dec.Decode(rec, e); err != nil {
 		return err
@@ -86,12 +83,11 @@ func (e *Event) Parse(rec *etw.EventRecord, dec *ParamDecoder) error {
 	return nil
 }
 
-// RawTimestamp returns the raw event record system timestamp.
-func (e *Event) RawTimestamp() uint64 {
-	nsec := e.Timestamp.UnixNano()
-	nsec /= 100
-	nsec += 116444736000000000
-	return uint64(nsec)
+// SystemTime returns the timestamp in the format of the event record, that is,
+// in 100-nanosecond intervals since January 1, 1601. The stack walk records
+// refer to their event by this value.
+func (e *Event) SystemTime() uint64 {
+	return uint64(e.Timestamp/100 + 116444736000000000)
 }
 
 func (e *Event) adjustPID() {

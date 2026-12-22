@@ -201,7 +201,7 @@ func (a Alert) MarshalJSON() ([]byte, error) {
 		evt := alertJSONEvent{
 			Name:      e.Name(),
 			Category:  e.Category().String(),
-			Timestamp: e.Timestamp,
+			Timestamp: e.Time(),
 			Params:    make(map[string]any),
 			Callstack: alertCallstack(e),
 			Proc:      newAlertProcess(e),

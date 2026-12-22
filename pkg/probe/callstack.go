@@ -90,7 +90,7 @@ func (s *CallstackStats) Events() map[string]uint64 {
 	return events
 }
 
-// stackIndex pairs an event with its stack walk. The raw timestamp alone
+// stackIndex pairs an event with its stack walk. The system time alone
 // collides when two threads log an event within the same 100ns tick.
 type stackIndex = pair.Pair[uint64, uint32]
 
@@ -130,7 +130,7 @@ type CallstackLinker struct {
 // is attached and the event is returned for publishing. Otherwise, the event
 // is parked until splice receives the stack walk.
 func (l *CallstackLinker) Put(e *event.Event) *event.Event {
-	index := pair.New(e.RawTimestamp(), e.Tid)
+	index := pair.New(e.SystemTime(), e.Tid)
 
 	// the stack walk arrived ahead of the event
 	if stack, ok := l.stacks[index]; ok {
@@ -226,7 +226,7 @@ func (l *CallstackLinker) completeSurrogate(evt *event.Event, addrs va.Callstack
 
 	proc.SetParam(params.Callstack, params.Addresses(addrs.Clone()))
 	delete(l.procs, pid)
-	delete(l.buckets, pair.New(proc.RawTimestamp(), proc.Tid))
+	delete(l.buckets, pair.New(proc.SystemTime(), proc.Tid))
 	l.probe.stats.Callstack.SurrogateProcessCompletions.Add(1)
 	l.dispatchParked(proc)
 }

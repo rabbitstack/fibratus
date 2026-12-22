@@ -29,6 +29,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/filament/cpython"
+	"github.com/rabbitstack/fibratus/pkg/util/hostname"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -42,26 +43,25 @@ func TestProduceEventDict(t *testing.T) {
 	defer cpython.Finalize()
 	now := time.Now()
 	evt := &event.Event{
-		Seq:       uint64(12456738026482168384),
+		Num:       uint64(12456738026482168384),
 		Tid:       2484,
 		PID:       859,
 		CPU:       1,
 		Type:      event.CreateFile,
-		Timestamp: now,
-		Host:      "archrabbit",
+		Timestamp: now.UnixNano(),
 	}
 
 	dict, err := newEventDict(evt)
 	require.NoError(t, err)
 	require.NotNil(t, dict)
 
-	assert.Equal(t, uint64(12456738026482168384), dict.Get(seq).Uint64())
+	assert.Equal(t, uint64(12456738026482168384), dict.Get(num).Uint64())
 	assert.Equal(t, uint32(859), dict.Get(pid).Uint32())
 	assert.Equal(t, uint32(2484), dict.Get(tid).Uint32())
 	assert.Equal(t, uint8(1), uint8(dict.Get(cpu).Uint32()))
 	assert.Equal(t, "CreateFile", dict.Get(name).String())
 	assert.Equal(t, "file", dict.Get(cat).String())
-	assert.Equal(t, "archrabbit", dict.Get(host).String())
+	assert.Equal(t, hostname.Get(), dict.Get(host).String())
 	assert.Equal(t, "Creates or opens a new file, directory, I/O device, pipe, console", dict.Get(desc).String())
 
 	timestamp, err := time.Parse("2006-01-02 15:04:05.000000", dict.Get(ts).String())
@@ -112,13 +112,12 @@ func BenchmarkTestProduceEventDict(b *testing.B) {
 	defer cpython.Finalize()
 
 	evt := &event.Event{
-		Seq:       uint64(12456738026482168384),
+		Num:       uint64(12456738026482168384),
 		Tid:       2484,
 		PID:       859,
 		CPU:       1,
 		Type:      event.CreateFile,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Timestamp: time.Now().UnixNano(),
 	}
 
 	for i := 0; i < b.N; i++ {

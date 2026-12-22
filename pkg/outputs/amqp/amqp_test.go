@@ -199,9 +199,8 @@ func getBatch() *event.Batch {
 		Tid:       2484,
 		PID:       859,
 		CPU:       1,
-		Seq:       2,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params: event.ParamsOf(
 			event.NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 			event.NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
@@ -210,7 +209,7 @@ func getBatch() *event.Batch {
 			event.NewParam(params.BasePrio, params.Int8, params.I8(int8(2))),
 			event.NewParam(params.PagePrio, params.Uint8, params.U8(uint8(2))),
 		),
-		Metadata: map[event.MetadataKey]any{"foo": "bar", "fooz": "baarz"},
+		Tags: map[string]string{"foo": "bar", "fooz": "baarz"},
 		PS: &pstypes.PS{
 			PID:       2436,
 			Ppid:      6304,
@@ -264,9 +263,8 @@ func getBatch() *event.Batch {
 		Tid:       2484,
 		PID:       459,
 		CPU:       1,
-		Seq:       2,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params: event.ParamsOf(
 			event.NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 			event.NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
@@ -275,7 +273,7 @@ func getBatch() *event.Batch {
 			event.NewParam(params.BasePrio, params.Int8, params.I8(int8(2))),
 			event.NewParam(params.PagePrio, params.Uint8, params.U8(uint8(2))),
 		),
-		Metadata: map[event.MetadataKey]any{"foo": "bar", "fooz": "baarz"},
+		Tags: map[string]string{"foo": "bar", "fooz": "baarz"},
 		PS: &pstypes.PS{
 			PID:       2436,
 			Ppid:      6304,
@@ -329,9 +327,8 @@ func getBatch() *event.Batch {
 		Tid:       2484,
 		PID:       829,
 		CPU:       1,
-		Seq:       2,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params: event.ParamsOf(
 			event.NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 			event.NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
@@ -340,7 +337,7 @@ func getBatch() *event.Batch {
 			event.NewParam(params.BasePrio, params.Int8, params.I8(int8(2))),
 			event.NewParam(params.PagePrio, params.Uint8, params.U8(uint8(2))),
 		),
-		Metadata: map[event.MetadataKey]any{"foo": "bar", "fooz": "baarz"},
+		Tags: map[string]string{"foo": "bar", "fooz": "baarz"},
 		PS: &pstypes.PS{
 			PID:       829,
 			Ppid:      6304,

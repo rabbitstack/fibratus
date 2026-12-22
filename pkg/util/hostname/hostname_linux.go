@@ -24,21 +24,21 @@ import (
 	"expvar"
 	"net"
 	"os"
+	"sync"
 )
-
-// hostname is the current host name or FQDN
-var hostname string
 
 // hostnameErrors exposes host/fqdn resolution errors
 var hostnameErrors = expvar.NewMap("hostname.errors")
 
-// Get returns the host name of the machine.
-func Get() string {
-	if hostname != "" {
-		return hostname
-	}
-	var err error
-	hostname, err = os.Hostname()
+var get = sync.OnceValue(resolve)
+
+// Get returns the host name of the machine. It is resolved once, on the
+// first call.
+func Get() string { return get() }
+
+// resolve looks up the host name of the machine.
+func resolve() string {
+	hostname, err := os.Hostname()
 	if err != nil {
 		hostnameErrors.Add(err.Error(), 1)
 	}

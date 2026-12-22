@@ -33,6 +33,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	ptypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/util/bytes"
+	"github.com/rabbitstack/fibratus/pkg/util/hostname"
 )
 
 var (
@@ -56,7 +57,7 @@ func (e *Event) MarshalRaw() []byte {
 	b := make([]byte, 0)
 
 	// write seq, pid, tid fields
-	b = append(b, bytes.WriteUint64(e.Seq)...)
+	b = append(b, bytes.WriteUint64(e.Num)...)
 	b = append(b, bytes.WriteUint32(e.PID)...)
 	b = append(b, bytes.WriteUint32(e.Tid)...)
 
@@ -67,12 +68,13 @@ func (e *Event) MarshalRaw() []byte {
 	// for the string fields we have to write the length prior to
 	// the string buffer itself, so we can decode the string correctly
 	// write host name
-	b = append(b, bytes.WriteUint16(uint16(len(e.Host)))...)
-	b = append(b, e.Host...)
+	host := hostname.Get()
+	b = append(b, bytes.WriteUint16(uint16(len(host)))...)
+	b = append(b, host...)
 
 	// write event's timestamp
 	timestamp := make([]byte, 0)
-	timestamp = e.Timestamp.AppendFormat(timestamp, time.RFC3339Nano)
+	timestamp = e.Time().AppendFormat(timestamp, time.RFC3339Nano)
 	b = append(b, bytes.WriteUint16(uint16(len(timestamp)))...)
 	b = append(b, timestamp...)
 
@@ -95,14 +97,13 @@ func (e *Event) MarshalRaw() []byte {
 	b = append(b, bytes.WriteUint16(nparams)...)
 	b = append(b, pb...)
 
-	// write metadata key/value pairs
-	b = append(b, bytes.WriteUint16(uint16(len(e.Metadata)))...)
-	for key, value := range e.Metadata {
+	// write tags
+	b = append(b, bytes.WriteUint16(uint16(len(e.Tags)))...)
+	for key, value := range e.Tags {
 		b = append(b, bytes.WriteUint16(uint16(len(key)))...)
 		b = append(b, key...)
-		v := fmt.Sprintf("%s", value)
-		b = append(b, bytes.WriteUint16(uint16(len(v)))...)
-		b = append(b, v...)
+		b = append(b, bytes.WriteUint16(uint16(len(value)))...)
+		b = append(b, value...)
 	}
 
 	// write process state
@@ -234,7 +235,7 @@ func (e *Event) UnmarshalRaw(b []byte, ver capver.Version) error {
 	}
 
 	// read seq, pid, tid
-	e.Seq = bytes.ReadUint64(b[0:])
+	e.Num = bytes.ReadUint64(b[0:])
 	e.PID = bytes.ReadUint32(b[8:])
 	e.Tid = bytes.ReadUint32(b[12:])
 
@@ -263,21 +264,20 @@ func (e *Event) UnmarshalRaw(b []byte, ver capver.Version) error {
 	}
 	var offset uint32
 
-	// read host name
+	// skip host name
 	l := bytes.ReadUint16(b[inc(idx, 0):])
-	buf := b[inc(idx, 2):]
 	offset = uint32(l)
-	e.Host = string((*[1<<30 - 1]byte)(unsafe.Pointer(&buf[0]))[:l:l])
 
 	// read timestamp
 	l = bytes.ReadUint16(b[inc(idx, 2)+offset:])
-	buf = b[inc(idx, 4)+offset:]
+	buf := b[inc(idx, 4)+offset:]
 	offset += uint32(l)
 	if len(buf) > 0 {
-		var err error
-		e.Timestamp, err = time.Parse(time.RFC3339Nano, string((*[1<<30 - 1]byte)(unsafe.Pointer(&buf[0]))[:l:l]))
+		t, err := time.Parse(time.RFC3339Nano, string((*[1<<30 - 1]byte)(unsafe.Pointer(&buf[0]))[:l:l]))
 		if err != nil {
 			unmarshalTimestampErrors.Add(1)
+		} else {
+			e.Timestamp = t.UnixNano()
 		}
 	}
 
@@ -415,7 +415,7 @@ func (e *Event) UnmarshalRaw(b []byte, ver capver.Version) error {
 
 	offset += poffset
 
-	// read metadata tags
+	// read tags
 	ntags := bytes.ReadUint16(b[inc(idx, 6)+offset:])
 	var moffset uint32
 	for i := 0; i < int(ntags); i++ {
@@ -431,7 +431,10 @@ func (e *Event) UnmarshalRaw(b []byte, ver capver.Version) error {
 		// that corresponds to bytes storing the lengths of keys/values
 		moffset += klen + vlen + 4
 		if key != "" {
-			e.AddMeta(MetadataKey(key), value)
+			if e.Tags == nil {
+				e.Tags = make(Tags, ntags)
+			}
+			e.Tags[key] = value
 		}
 	}
 
@@ -465,7 +468,7 @@ func (e *Event) MarshalJSON() []byte {
 	// start of JSON
 	js.writeObjectStart()
 
-	js.writeObjectField("seq").writeUint64(e.Seq).writeMore()
+	js.writeObjectField("num").writeUint64(e.Num).writeMore()
 	js.writeObjectField("pid").writeUint32(e.PID).writeMore()
 	js.writeObjectField("tid").writeUint32(e.Tid).writeMore()
 	js.writeObjectField("cpu").writeUint16(e.CPU).writeMore()
@@ -473,10 +476,10 @@ func (e *Event) MarshalJSON() []byte {
 	js.writeObjectField("name").writeString(e.Name()).writeMore()
 	js.writeObjectField("category").writeString(e.Category().String()).writeMore()
 	js.writeObjectField("description").writeString(e.Description()).writeMore()
-	js.writeObjectField("host").writeString(e.Host).writeMore()
+	js.writeObjectField("host").writeString(hostname.Get()).writeMore()
 
 	timestamp := make([]byte, 0)
-	timestamp = e.Timestamp.AppendFormat(timestamp, time.RFC3339Nano)
+	timestamp = e.Time().AppendFormat(timestamp, time.RFC3339Nano)
 	js.writeObjectField("timestamp").writeString(string(timestamp)).writeMore()
 
 	// start params
@@ -555,20 +558,20 @@ func (e *Event) MarshalJSON() []byte {
 	// end params
 	js.writeObjectEnd().writeMore()
 
-	// start metadata
-	js.writeObjectField("meta")
+	// start tags
+	js.writeObjectField("tags")
 	js.writeObjectStart()
 	var i int
-	for k, v := range e.Metadata {
-		writeMore := js.shouldWriteMore(i, len(e.Metadata))
-		js.writeObjectField(k.String()).writeEscapeString(fmt.Sprintf("%s", v))
+	for k, v := range e.Tags {
+		writeMore := js.shouldWriteMore(i, len(e.Tags))
+		js.writeObjectField(k).writeEscapeString(v)
 		if writeMore {
 			js.writeMore()
 		}
 		i++
 	}
 
-	// end metadata
+	// end tags
 	js.writeObjectEnd()
 	ps := e.PS
 	if ps != nil {
@@ -728,7 +731,7 @@ func (e *Event) MarshalJSON() []byte {
 			js.writeObjectField("entrypoint").writeString(pe.EntryPoint).writeMore()
 
 			timestamp := make([]byte, 0)
-			timestamp = e.Timestamp.AppendFormat(timestamp, time.RFC3339Nano)
+			timestamp = e.Time().AppendFormat(timestamp, time.RFC3339Nano)
 			js.writeObjectField("link_time").writeString(string(timestamp)).writeMore()
 
 			// sections

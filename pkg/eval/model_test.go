@@ -59,8 +59,8 @@ func newFakeModel() *fakeModel {
 			fields.EvtPID: &Uint32Evaluator{Field: fields.EvtPID, Get: func(ctx *Context) uint32 {
 				return ctx.Evt.PID
 			}},
-			fields.EvtHost: &StringEvaluator{Field: fields.EvtHost, Get: func(ctx *Context) string {
-				return ctx.Evt.Host
+			fields.EvtDesc: &StringEvaluator{Field: fields.EvtDesc, Get: func(ctx *Context) string {
+				return ctx.Evt.Tags["desc"]
 			}},
 		},
 	}
@@ -72,27 +72,27 @@ func TestProgramRequiresAModel(t *testing.T) {
 }
 
 func TestProgramEvaluatesTheFieldsOfTheModel(t *testing.T) {
-	p, err := NewProgram("t", `evt.pid = 1023 and evt.host = 'rabbit'`, WithModel(newFakeModel()))
+	p, err := NewProgram("t", `evt.pid = 1023 and evt.desc = 'rabbit'`, WithModel(newFakeModel()))
 	require.NoError(t, err)
 	pred := p.GetPredicate()
 	require.NotNil(t, pred)
 
-	assert.True(t, pred.Eval(&event.Event{PID: 1023, Host: "rabbit"}, AcquireCtx()))
-	assert.False(t, pred.Eval(&event.Event{PID: 1023, Host: "bunny"}, AcquireCtx()))
-	assert.False(t, pred.Eval(&event.Event{PID: 7, Host: "kitty"}, AcquireCtx()))
+	assert.True(t, pred.Eval(&event.Event{PID: 1023, Tags: event.Tags{"desc": "rabbit"}}, AcquireCtx()))
+	assert.False(t, pred.Eval(&event.Event{PID: 1023, Tags: event.Tags{"desc": "bunny"}}, AcquireCtx()))
+	assert.False(t, pred.Eval(&event.Event{PID: 7, Tags: event.Tags{"desc": "kitty"}}, AcquireCtx()))
 }
 
 func TestProgramReadsTheFieldTheModelDoesNotServe(t *testing.T) {
 	m := newFakeModel()
-	delete(m.evaluators, fields.EvtHost)
-	p, err := NewProgram("t", `evt.host = ''`, WithModel(m))
+	delete(m.evaluators, fields.EvtDesc)
+	p, err := NewProgram("t", `evt.desc = ''`, WithModel(m))
 	require.NoError(t, err)
-	assert.True(t, p.GetPredicate().Eval(&event.Event{Host: "rabbit"}, AcquireCtx()))
+	assert.True(t, p.GetPredicate().Eval(&event.Event{Tags: event.Tags{"desc": "rabbit"}}, AcquireCtx()))
 }
 
 func TestModelPreparesResolversOfTheProgram(t *testing.T) {
 	m := newFakeModel()
-	_, err := NewProgram("t", `evt.pid = 1 and evt.host = 'a'`, WithModel(m))
+	_, err := NewProgram("t", `evt.pid = 1 and evt.desc = 'a'`, WithModel(m))
 	require.NoError(t, err)
 	assert.Len(t, m.prepared, 2, "the model is told about the fields of the expression")
 
@@ -110,16 +110,16 @@ func TestModelPreparesResolversOfTheProgram(t *testing.T) {
 }
 
 func TestSequenceStepsAreEvaluatedWithTheFieldsOfTheModel(t *testing.T) {
-	p, err := NewProgram("t", `sequence by evt.host
+	p, err := NewProgram("t", `sequence by evt.desc
 	|evt.pid = 1| as e1
-	|evt.pid = 2 and evt.host = $e1.evt.host|`, WithModel(newFakeModel()))
+	|evt.pid = 2 and evt.desc = $e1.evt.desc|`, WithModel(newFakeModel()))
 	require.NoError(t, err)
 	seq := p.GetSequence()
 	require.NotNil(t, seq)
 	require.Equal(t, 2, seq.Len())
 
-	assert.True(t, seq.Step(0).Eval(&event.Event{PID: 1, Host: "rabbit"}, AcquireCtx()))
-	assert.False(t, seq.Step(0).Eval(&event.Event{PID: 2, Host: "rabbit"}, AcquireCtx()))
+	assert.True(t, seq.Step(0).Eval(&event.Event{PID: 1, Tags: event.Tags{"desc": "rabbit"}}, AcquireCtx()))
+	assert.False(t, seq.Step(0).Eval(&event.Event{PID: 2, Tags: event.Tags{"desc": "rabbit"}}, AcquireCtx()))
 	assert.True(t, seq.Step(1).HasBound())
 	assert.True(t, seq.Step(1).HasLink())
 }
@@ -136,11 +136,11 @@ func TestFieldEvaluatorGate(t *testing.T) {
 func TestForeachOverAFieldThatTheModelServesAsAnIterator(t *testing.T) {
 	m := newFakeModel()
 	m.evaluators[fields.PsModules] = &IteratorEvaluator[string]{
-		Iter: Iterated(func(ctx *Context) []string { return []string{ctx.Evt.Host, "b"} }),
+		Iter: Iterated(func(ctx *Context) []string { return []string{ctx.Evt.Tags["desc"], "b"} }),
 		Self: func(_ *Context, s string) any { return s },
 	}
 	p, err := NewProgram("t", `foreach(ps._modules, $m, $m = 'kitty')`, WithModel(m))
 	require.NoError(t, err)
-	assert.True(t, p.GetPredicate().Eval(&event.Event{Host: "kitty"}, AcquireCtx()))
-	assert.False(t, p.GetPredicate().Eval(&event.Event{Host: "bunny"}, AcquireCtx()))
+	assert.True(t, p.GetPredicate().Eval(&event.Event{Tags: event.Tags{"desc": "kitty"}}, AcquireCtx()))
+	assert.False(t, p.GetPredicate().Eval(&event.Event{Tags: event.Tags{"desc": "bunny"}}, AcquireCtx()))
 }

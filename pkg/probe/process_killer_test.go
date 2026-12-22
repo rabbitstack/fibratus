@@ -58,7 +58,7 @@ func (f *fakeKillerOS) getProcesses(events []*event.Event) []killContext {
 		if containsPid(kcs, e.PID) {
 			continue
 		}
-		kcs = append(kcs, killContext{pid: e.PID, name: e.PS.Name, createdAt: e.Seq})
+		kcs = append(kcs, killContext{pid: e.PID, name: e.PS.Name, createdAt: e.Num})
 	}
 	return kcs
 }
@@ -85,7 +85,7 @@ func testRule(actions ...policy.ActionDefinition) *rules.Rule {
 }
 
 func psEvent(pid uint32, name string) *event.Event {
-	return &event.Event{Seq: 1000, PID: pid, PS: &pstypes.PS{PID: pid, Name: name}}
+	return &event.Event{Num: 1000, PID: pid, PS: &pstypes.PS{PID: pid, Name: name}}
 }
 
 func TestProcessKillerKillsProcessesOfMatchedEvents(t *testing.T) {
@@ -130,7 +130,7 @@ func TestProcessKillerKillsProcessOnce(t *testing.T) {
 
 	// the process with the same pid, but a different start time is another process
 	reused := psEvent(100, "a")
-	reused.Seq = 2000
+	reused.Num = 2000
 	require.NotNil(t, k.KillAndReport(testRule(), []*event.Event{reused}))
 	assert.Equal(t, 2, pkos.numKilled())
 

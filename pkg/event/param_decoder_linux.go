@@ -29,7 +29,6 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/sys/ebpf"
-	"github.com/rabbitstack/fibratus/pkg/util/hostname"
 	"golang.org/x/sys/unix"
 )
 
@@ -72,13 +71,13 @@ func clockOffset(clock int32) (int64, bool) {
 	return real.Nano() - other.Nano(), true
 }
 
-// Timestamp converts a bpf_ktime_get_ns reading into wall-clock time. A zero
-// reading yields the zero time.
-func (d *ParamDecoder) Timestamp(ns uint64) time.Time {
+// Timestamp converts a bpf_ktime_get_ns reading into nanoseconds since the
+// UNIX epoch. A zero reading yields zero.
+func (d *ParamDecoder) Timestamp(ns uint64) int64 {
 	if ns == 0 {
-		return time.Time{}
+		return 0
 	}
-	return time.Unix(0, int64(ns)+d.monoOffset.Load())
+	return int64(ns) + d.monoOffset.Load()
 }
 
 // StartTime converts a process start time measured from boot into wall-clock
@@ -102,7 +101,6 @@ func (e *Event) Parse(r *ebpf.EventRecord, d *ParamDecoder) error {
 	e.Type = typ
 	e.PID = r.ProcessID()
 	e.Tid = r.TID
-	e.Host = hostname.Get()
 	e.Timestamp = d.Timestamp(r.TimestampNs)
 	e.Params = e.Params.Init(typ)
 

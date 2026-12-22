@@ -65,10 +65,9 @@ func (s *Scanner) HandleEvent(e *event.Event) error {
 			return err
 		}
 		if matches {
-			evasion.SetMask(e)
-			evasionsCount.Add(evasion.Type().String(), 1)
-			e.AddOrAppendMetaSlice(event.EvasionsKey, evasion.Type().String())
-			log.Debugf("detected evasion %q on event [%s] and callstack [%s]", evasion.Type(), e, e.Callstack)
+			e.Flags |= evasion.Flag()
+			evasionsCount.Add(evasion.Flag().String(), 1)
+			log.Debugf("detected evasion %q on event [%s] and callstack [%s]", evasion.Flag(), e, e.Callstack)
 		}
 	}
 	return nil
