@@ -21,6 +21,7 @@ package pipeline
 import (
 	"errors"
 	"math/rand"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -380,6 +381,46 @@ func TestAfterCloseNothingIsAccepted(t *testing.T) {
 	p.Publish(0, ev)
 	if c.n.Load() != 0 || p.Stats().Reorder.Pending != 0 {
 		t.Fatal("late publish was delivered or leaked")
+	}
+}
+
+// TestCloseRacingPublishers closes the pipeline while callbacks are still
+// publishing. Every event inserted before Close is delivered by it, and none
+// reaches the sink once Close has returned.
+func TestCloseRacingPublishers(t *testing.T) {
+	for i := 0; i < 500; i++ {
+		var closed atomic.Bool
+		var late atomic.Int64
+		sink := SinkFunc(func(*event.Event) {
+			if closed.Load() {
+				late.Add(1)
+			}
+		})
+		p := newTestPipeline(t, 1, sink, nil)
+
+		var wg sync.WaitGroup
+		for g := 0; g < 4; g++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for ts := int64(1); ; ts++ {
+					ev := p.Acquire(0)
+					if ev == nil {
+						return
+					}
+					ev.Timestamp = time.Unix(0, ts)
+					runtime.Gosched() // widen the window between Acquire and Publish
+					p.Publish(0, ev)
+				}
+			}()
+		}
+		runtime.Gosched()
+		p.Close()
+		closed.Store(true)
+		wg.Wait()
+
+		require.Zero(t, late.Load(), "events handled after Close returned")
+		require.Zero(t, p.Stats().Reorder.Pending, "events stranded in the reorderer")
 	}
 }
 

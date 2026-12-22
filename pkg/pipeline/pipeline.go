@@ -211,8 +211,10 @@ func (p *Pipeline) Start() {
 func (p *Pipeline) Close() {
 	p.closeOnce.Do(func() {
 		p.MarkTerminated()
-		p.closed.Store(true)
+		// set under the lock, so an insert either lands before the final
+		// flush or sees the pipeline closed
 		p.mu.Lock()
+		p.closed.Store(true)
 		p.cond.Broadcast() // wake callbacks blocked in Acquire
 		p.mu.Unlock()
 		// claiming the started flag prevents a Start that runs late from
@@ -250,12 +252,13 @@ func (p *Pipeline) Stats() Stats {
 }
 
 func (p *Pipeline) insert(sourceID SourceID, ev *event.Event) {
+	now := p.clock()
+	p.mu.Lock()
 	if p.closed.Load() { // a callback that outlived the sources' shutdown
+		p.mu.Unlock()
 		p.pool.put(ev)
 		return
 	}
-	now := p.clock()
-	p.mu.Lock()
 	p.ro.Add(sourceID, ev, now)
 	l := p.ro.Len()
 	p.pending.Store(int64(l))
