@@ -235,8 +235,8 @@ var OpenProcessDescriptor = []ParamInfo{
 	{Name: ProcessName, Type: String},
 }
 
-// CreateProcessInternalDescriptor represents the parameters schema for process creation
-// events emitted by the Windows Kernel Process provider. The event template defines the
+// processInternalDescriptor represents the parameters schema for the process events
+// emitted by the Windows Kernel Process provider. The event template defines the
 // binary layout.
 //
 // <template tid="ProcessStartArgs_V4">
@@ -261,25 +261,32 @@ var OpenProcessDescriptor = []ParamInfo{
 // </template>
 //
 // The token elevation type, the elevation flag, the mandatory label and sequence numbers
-// are reported starting from the version 3 of the event schema. Older versions don't carry
-// them, and the image name directly follows the flags. If the version of the event record
-// is lower, these parameters are not decoded, so the process snapshotter has to query the
-// token attributes/sequence numbers on demand.
-var CreateProcessInternalDescriptor = []ParamInfo{
-	{Name: ProcessID, Type: PID, WireFormat: WireU32},
-	{Name: ProcessSequenceNumber, Type: Uint64, WireFormat: WireU64, MinVersion: 3},
-	{Name: StartTime, Type: Time, WireFormat: WireFileTime},
-	{Name: ProcessParentID, Type: PID, WireFormat: WireU32},
-	{Name: ParentProcessSequenceNumber, Type: Uint64, WireFormat: WireU64, MinVersion: 3},
-	{Name: SessionID, Type: Uint32, WireFormat: WireU32},
-	{Name: ProcessFlags, Type: Flags32, WireFormat: WireU32, Flags: PsCreationFlags},
-	{Name: ProcessTokenElevationType, Type: Enum, WireFormat: WireU32, Enum: PsTokenElevationTypes, MinVersion: 3},
-	{Name: ProcessTokenIsElevated, Type: Bool, WireFormat: WireU32Bool, MinVersion: 3},
-	{Name: ProcessTokenIntegrityLevel, Type: TokenIntegrityLevel, WireFormat: WireSID, MinVersion: 3},
-	{Name: Exe, Type: DOSPath, WireFormat: WireNTUnicode},
+// are reported starting from the version 3 of the process start schema, but from the
+// version 1 of the rundown schema. Older versions don't carry them, and the image name
+// directly follows the flags. If the version of the event record is lower, these
+// parameters are not decoded, so the process snapshotter has to query the token
+// attributes/sequence numbers on demand.
+func processInternalDescriptor(extendedVersion uint8) []ParamInfo {
+	return []ParamInfo{
+		{Name: ProcessID, Type: PID, WireFormat: WireU32},
+		{Name: ProcessSequenceNumber, Type: Uint64, WireFormat: WireU64, MinVersion: extendedVersion},
+		{Name: StartTime, Type: Time, WireFormat: WireFileTime},
+		{Name: ProcessParentID, Type: PID, WireFormat: WireU32},
+		{Name: ParentProcessSequenceNumber, Type: Uint64, WireFormat: WireU64, MinVersion: extendedVersion},
+		{Name: SessionID, Type: Uint32, WireFormat: WireU32},
+		{Name: ProcessFlags, Type: Flags32, WireFormat: WireU32, Flags: PsCreationFlags},
+		{Name: ProcessTokenElevationType, Type: Enum, WireFormat: WireU32, Enum: PsTokenElevationTypes, MinVersion: extendedVersion},
+		{Name: ProcessTokenIsElevated, Type: Bool, WireFormat: WireU32Bool, MinVersion: extendedVersion},
+		{Name: ProcessTokenIntegrityLevel, Type: TokenIntegrityLevel, WireFormat: WireSID, MinVersion: extendedVersion},
+		{Name: Exe, Type: DOSPath, WireFormat: WireNTUnicode},
+	}
 }
 
-var ProcessRundownInternalDescriptor = CreateProcessInternalDescriptor
+// CreateProcessInternalDescriptor is the schema of the process start event.
+var CreateProcessInternalDescriptor = processInternalDescriptor(3)
+
+// ProcessRundownInternalDescriptor is the schema of the process rundown event.
+var ProcessRundownInternalDescriptor = processInternalDescriptor(1)
 
 // CreateThreadDescriptor represents the parameters schema for thread creation events.
 // Thread termination and rundown events share the same schema. The binary layout is

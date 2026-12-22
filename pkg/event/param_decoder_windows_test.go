@@ -21,6 +21,7 @@ package event
 import (
 	"bytes"
 	"encoding/binary"
+	enchex "encoding/hex"
 	"net"
 	"runtime"
 	"testing"
@@ -1112,6 +1113,47 @@ func TestDecodeProcessInternalOlderSchema(t *testing.T) {
 		assert.False(t, e.Params.Contains(params.ProcessTokenIntegrityLevel))
 		assert.Empty(t, e.GetParamAsString(params.ProcessTokenIntegrityLevel))
 	}
+}
+
+func TestDecodeProcessRundownInternal(t *testing.T) {
+	// rundown reports the extended layout from the version 1 of its
+	// schema. The record was captured from a version 2 provider
+	buf, err := enchex.DecodeString("940400000400000000000000fb4ad7cfed91dd010400000001000000000000000000000000000000" +
+		"01000000010000000101000000000010004000005c004400650076006900630065005c0048006100" +
+		"720064006400690073006b0056006f006c0075006d00650033005c00570069006e0064006f00770073005c00530079007300740065006d00330032005c0073006d00730073002e0065007800650000005ca20400856a6e820000000001000000")
+	require.NoError(t, err)
+
+	for _, version := range []uint8{1, 2} {
+		r := initEventRecord(0, 0, buf, withVersion(version))
+		e := &Event{Type: ProcessRundownInternal, Params: NewParams(ProcessRundownInternal)}
+		require.NoError(t, DecodeParams(r, e))
+
+		assert.Equal(t, 11, e.Params.Len())
+		assert.Equal(t, `\Device\HarddiskVolume3\Windows\System32\smss.exe`, e.Params.GetStringByName(params.Exe))
+		assert.Equal(t, uint32(1172), e.Params.GetPid())
+		assert.Equal(t, uint32(4), e.Params.GetPpid())
+		assert.Equal(t, uint64(4), e.Params.GetUint64ByName(params.ProcessSequenceNumber))
+		assert.Equal(t, "SYSTEM", e.GetParamAsString(params.ProcessTokenIntegrityLevel))
+	}
+}
+
+func TestDecodeProcessRundownInternalOlderSchema(t *testing.T) {
+	buf := buildBuf(
+		uint32(19800),              // ProcessID
+		uint64(0x01DCDE220799A166), // CreateTime
+		uint32(6828),               // ParentProcessID
+		uint32(1),                  // SessionID
+		uint32(0),                  // Flags
+		`\Device\HarddiskVolume3\Windows\System32\smss.exe`,
+	)
+
+	r := initEventRecord(0, 0, buf, withVersion(0))
+	e := &Event{Type: ProcessRundownInternal, Params: NewParams(ProcessRundownInternal)}
+	require.NoError(t, DecodeParams(r, e))
+
+	assert.Equal(t, 6, e.Params.Len())
+	assert.Equal(t, `\Device\HarddiskVolume3\Windows\System32\smss.exe`, e.Params.GetStringByName(params.Exe))
+	assert.Equal(t, uint32(6828), e.Params.GetPpid())
 }
 
 func TestDecodeModule(t *testing.T) {
