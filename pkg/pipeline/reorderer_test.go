@@ -41,7 +41,7 @@ func release(r *Reorderer, now int64) []int64 {
 }
 
 func TestReorderMergesTwoSources(t *testing.T) {
-	r := NewReorderer(2, 0, 1<<60, 1<<10)
+	r := NewReorderer(ReorderConfig{Sources: 2, Slack: 0, Lag: 1 << 60, MaxPending: 1 << 10})
 
 	// Source 0 runs ahead. source 1 hasn't spoken yet, so nothing may leave.
 	for _, ts := range []int64{1, 3, 5} {
@@ -74,7 +74,7 @@ func TestReorderMergesTwoSources(t *testing.T) {
 }
 
 func TestReorderSlackHoldsBackRecentEvents(t *testing.T) {
-	r := NewReorderer(1, 10, 1<<60, 1<<10)
+	r := NewReorderer(ReorderConfig{Sources: 1, Slack: 10, Lag: 1 << 60, MaxPending: 1 << 10})
 	r.Add(0, evAt(100), 0)
 	r.Add(0, evAt(105), 0)
 	if got := release(r, 0); len(got) != 0 {
@@ -93,7 +93,7 @@ func TestReorderSlackHoldsBackRecentEvents(t *testing.T) {
 }
 
 func TestReorderIdlesourceDoesNotFreezeWatermark(t *testing.T) {
-	r := NewReorderer(2, 0, 10, 1<<10)
+	r := NewReorderer(ReorderConfig{Sources: 2, Slack: 0, Lag: 10, MaxPending: 1 << 10})
 	r.Add(0, evAt(5), 18)
 	r.Add(0, evAt(7), 18)
 
@@ -103,7 +103,7 @@ func TestReorderIdlesourceDoesNotFreezeWatermark(t *testing.T) {
 	}
 
 	// Before the idle timeout the silent source still holds the watermark.
-	r2 := NewReorderer(2, 0, 10, 1<<10)
+	r2 := NewReorderer(ReorderConfig{Sources: 2, Slack: 0, Lag: 10, MaxPending: 1 << 10})
 	r2.Add(0, evAt(5), 4)
 	if got := release(r2, 5); len(got) != 0 {
 		t.Fatalf("released %v before the idle timeout", got)
@@ -111,7 +111,7 @@ func TestReorderIdlesourceDoesNotFreezeWatermark(t *testing.T) {
 }
 
 func TestReorderCountsLateEvents(t *testing.T) {
-	r := NewReorderer(1, 0, 1<<60, 1<<10)
+	r := NewReorderer(ReorderConfig{Sources: 1, Slack: 0, Lag: 1 << 60, MaxPending: 1 << 10})
 	r.Add(0, evAt(10), 0)
 	r.Add(0, evAt(20), 0)
 	release(r, 0) // releases 10 (watermark 20 releases both actually)
@@ -126,7 +126,7 @@ func TestReorderCountsLateEvents(t *testing.T) {
 }
 
 func TestReorderForcesReleaseWhenFull(t *testing.T) {
-	r := NewReorderer(2, 0, 1<<60, 3)
+	r := NewReorderer(ReorderConfig{Sources: 2, Slack: 0, Lag: 1 << 60, MaxPending: 3})
 	for _, ts := range []int64{30, 10, 20} { // source 1 never reports
 		r.Add(0, evAt(ts), 0)
 	}
@@ -140,7 +140,7 @@ func TestReorderForcesReleaseWhenFull(t *testing.T) {
 }
 
 func TestReorderStableForEqualTimestamps(t *testing.T) {
-	r := NewReorderer(1, 0, 1<<60, 1<<10)
+	r := NewReorderer(ReorderConfig{Sources: 1, Slack: 0, Lag: 1 << 60, MaxPending: 1 << 10})
 	var evs []*event.Event
 	for i := 0; i < 5; i++ {
 		e := evAt(50)
@@ -168,5 +168,27 @@ func TestHeapOrdersRandomInput(t *testing.T) {
 	}
 	if !slices.IsSorted(out) || len(out) != len(in) {
 		t.Fatalf("heap output %v", out)
+	}
+}
+
+func TestReorderForcesABatchOnceFull(t *testing.T) {
+	r := NewReorderer(ReorderConfig{Sources: 2, Lag: 1 << 60, MaxPending: 8, ForceBatch: 3})
+	for ts := int64(1); ts <= 7; ts++ { // source 1 never reports
+		r.Add(0, evAt(ts), 0)
+	}
+	if got := release(r, 0); len(got) != 0 {
+		t.Fatalf("released %v before the reorderer was full", got)
+	}
+	r.Add(0, evAt(8), 0)
+	if got := release(r, 0); !slices.Equal(got, []int64{1, 2, 3}) {
+		t.Fatalf("released %v, want the three oldest", got)
+	}
+	// below MaxPending again, so nothing is forced until it fills up
+	r.Add(0, evAt(9), 0)
+	if got := release(r, 0); len(got) != 0 {
+		t.Fatalf("released %v below MaxPending", got)
+	}
+	if s := r.Stats(); s.Forced != 3 || s.Pending != 6 {
+		t.Fatalf("stats = %+v", s)
 	}
 }

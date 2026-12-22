@@ -76,8 +76,8 @@ type Config struct {
 	// late.
 	Slack time.Duration
 
-	// FlushInterval is the flusher's tick: the worst-case extra latency of an
-	// event when traffic is too low for Publish to drain it.
+	// FlushInterval is the drainer's tick: the longest a releasable event
+	// waits for delivery.
 	FlushInterval time.Duration
 
 	// Lag is the longest an event can wait before it is delivered. In other words
@@ -96,7 +96,7 @@ type Config struct {
 	Sink Sink
 
 	// OnPanic is called when Sink.Handle panics. The event is dropped and the
-	// pipeline keeps running (a panic must not leave the drain flag held).
+	// drainer keeps running.
 	OnPanic func(ev *event.Event, v any)
 
 	// Clock returns the current time in the same domain as Event.Timestamp
@@ -140,11 +140,15 @@ func (c *Config) validate() error {
 	return nil
 }
 
-// Pipeline owns the pool, the reorderer and the flusher.
+// Pipeline owns the pool, the reorderer and the drainer.
 //
-// It is the health.Pipeline watchdog. The drain-flag holder beats once per
-// round, and the flusher drives a round every FlushInterval even when idle.
-// A sink that never returns keeps the flag and so stops the heartbeat.
+// The drainer is the only goroutine that runs the sink. The sources never
+// do, so a slow sink holds a source back only through Acquire, and a source
+// is never kept from reading its own buffers to deliver another one's events.
+//
+// It is the health.Pipeline watchdog. The drainer beats once per round and
+// runs a round every FlushInterval even when idle. A sink that never returns
+// stops the heartbeat.
 type Pipeline struct {
 	health.Heartbeater
 
@@ -161,15 +165,10 @@ type Pipeline struct {
 	pending     atomic.Int64 // len(ro), stored under mu by every insert and pop, read lock-free by Acquire
 	maxPending  int64
 
-	added    atomic.Uint64  // events inserted; lets a drainer detect a missed wake-up
-	draining atomic.Bool    // single-flight flag: held by the goroutine delivering
-	batch    []*event.Event // drainer-owned scratch
+	batch   []*event.Event // drainer-owned scratch
+	emitSeq uint64
 
-	// beforeRelease, if set, runs after the last empty pop and before the drain
-	// flag is released: the window a missed wake-up lives in. Tests only.
-	beforeRelease func()
-	emitSeq       uint64
-
+	wake      chan struct{} // nudges the drainer when a source runs out of room
 	started   atomic.Bool
 	closed    atomic.Bool
 	closeOnce sync.Once
@@ -178,7 +177,7 @@ type Pipeline struct {
 	panics    atomic.Uint64
 }
 
-// New builds a pipeline. Call Start to launch the flusher.
+// New builds a pipeline. Events are only delivered once Start runs the drainer.
 func New(cfg Config) (*Pipeline, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -193,26 +192,34 @@ func New(cfg Config) (*Pipeline, error) {
 		sink:  cfg.Sink,
 		pool:  newPool(),
 		batch: make([]*event.Event, cfg.BatchSize),
+		wake:  make(chan struct{}, 1),
 		quit:  make(chan struct{}),
 		done:  make(chan struct{}),
 	}
 	p.sources = make([]sourceStats, cfg.Sources)
 	p.cond = sync.NewCond(&p.mu)
 	p.maxPending = int64(cfg.MaxPending)
-	p.ro = NewReorderer(cfg.Sources, int64(cfg.Slack), int64(cfg.Lag), cfg.MaxPending)
+	p.ro = NewReorderer(ReorderConfig{
+		Sources:    cfg.Sources,
+		Slack:      int64(cfg.Slack),
+		Lag:        int64(cfg.Lag),
+		MaxPending: cfg.MaxPending,
+		ForceBatch: cfg.BatchSize,
+	})
 	p.ro.SetLateHook(cfg.OnLate)
 	p.InitHeartbeat(health.Pipeline, cfg.Health...)
 	return p, nil
 }
 
-// Start launches the flusher. Calling it more than once is a no-op.
+// Start runs the drainer until Close. It blocks, so run it on a goroutine of
+// its own. Calling it more than once is a no-op.
 func (p *Pipeline) Start() {
 	if p.started.CompareAndSwap(false, true) {
-		p.flusher()
+		p.drainer()
 	}
 }
 
-// Close stops the flusher, delivers everything that is left in timestamp
+// Close stops the drainer, delivers everything that is left in timestamp
 // order and returns. Safe to call more than once. If the sink is wedged
 // Close waits for it, so run it with a timeout.
 func (p *Pipeline) Close() {
@@ -225,16 +232,13 @@ func (p *Pipeline) Close() {
 		p.cond.Broadcast() // wake callbacks blocked in Acquire
 		p.mu.Unlock()
 		// claiming the started flag prevents a Start that runs late from
-		// launching a flusher nobody would stop
+		// launching a drainer nobody would stop
 		if !p.started.CompareAndSwap(false, true) {
 			close(p.quit)
 			<-p.done
 		}
-		for !p.draining.CompareAndSwap(false, true) { // wait out an active drainer
-			time.Sleep(50 * time.Microsecond)
-		}
+		// the drainer is gone, so Close is the only one delivering
 		p.run(true)
-		p.draining.Store(false)
 	})
 }
 
@@ -283,60 +287,40 @@ func (p *Pipeline) insert(sourceID SourceID, ev *event.Event) {
 		p.pendingHigh = l
 	}
 	p.mu.Unlock()
-	p.added.Add(1)
-	p.drain()
 }
 
-func (p *Pipeline) flusher() {
+// drainer delivers whatever is releasable on every tick, and at once when a
+// source runs out of room. Events that become releasable in between wait for
+// the tick, which batches the delivery instead of waking the drainer per
+// event.
+func (p *Pipeline) drainer() {
 	defer close(p.done)
 	t := time.NewTicker(p.cfg.FlushInterval)
 	defer t.Stop()
 	for {
+		p.run(false)
 		select {
 		case <-t.C:
-			p.drain()
+		case <-p.wake:
 		case <-p.quit:
 			return
 		}
 	}
 }
 
-// drain delivers whatever is ready, unless another goroutine is already doing
-// it. The added counter closes the window in which that goroutine decided it
-// was done just before our event arrived: if it moved, we go round again.
-func (p *Pipeline) drain() {
-	for {
-		if !p.draining.CompareAndSwap(false, true) {
-			return
-		}
-		seq := p.run(false)
-		if p.beforeRelease != nil {
-			p.beforeRelease()
-		}
-		p.draining.Store(false)
-		if p.added.Load() == seq {
-			return
-		}
-	}
-}
-
-// run delivers batches until a pop comes back short and returns the value of
-// added observed before that pop. A short batch means nothing more was
-// releasable at that moment, so no confirming empty pop is needed (it cost a
-// lock and a clock read per event): anything inserted afterwards moves added,
-// and drain goes round again. Only the drain-flag holder may call it.
-func (p *Pipeline) run(all bool) uint64 {
+// run delivers batches until a pop comes back short. Only the drainer, or
+// Close once the drainer has stopped, may call it.
+func (p *Pipeline) run(all bool) {
 	for {
 		p.Heartbeat()
-		seq := p.added.Load()
 		n := p.pop(all)
-		for i := 0; i < n; i++ {
+		for i := range n {
 			ev := p.batch[i]
 			p.batch[i] = nil
 			p.dispatch(ev)
 		}
 		if n < len(p.batch) {
-			return seq
+			return
 		}
 	}
 }
@@ -344,10 +328,11 @@ func (p *Pipeline) run(all bool) uint64 {
 // pop moves up to BatchSize releasable events from the reorderer into p.batch.
 func (p *Pipeline) pop(all bool) int {
 	n := 0
+	wm := int64(math.MaxInt64)
+	now := p.clock()
 	p.mu.Lock()
-	var wm int64 = math.MaxInt64
 	if !all {
-		wm = p.ro.Watermark(p.clock())
+		wm = p.ro.Watermark(now)
 	}
 	for n < len(p.batch) {
 		ev, more := p.ro.Next(wm)
@@ -411,34 +396,29 @@ type sourceStats struct {
 func (p *Pipeline) waitForRoom(stats *sourceStats) bool {
 	stats.blocked.Add(1)
 	t0 := time.Now()
-	defer func() { stats.blockedNs.Add(int64(time.Since(t0))) }()
-	for {
-		if p.closed.Load() {
-			return false
+	p.mu.Lock()
+	for p.ro.Len() >= p.cfg.MaxPending && !p.closed.Load() {
+		// every wait nudges the drainer, since the room a pop made may have
+		// gone to another source before this one woke up
+		select {
+		case p.wake <- struct{}{}:
+		default:
 		}
-		// Help: if nobody is delivering, becoming the drainer forces the
-		// oldest events out. If someone is, its next pop wakes us.
-		p.drain()
-
-		p.mu.Lock()
-		for p.ro.Len() >= p.cfg.MaxPending && !p.closed.Load() {
-			p.cond.Wait() // woken by every pop and by Close
-		}
-		full := p.ro.Len() >= p.cfg.MaxPending
-		p.mu.Unlock()
-		if !full {
-			return true
-		}
+		p.cond.Wait() // woken by every pop and by Close
 	}
+	ok := !p.closed.Load()
+	p.mu.Unlock()
+	stats.blockedNs.Add(int64(time.Since(t0)))
+	return ok
 }
 
 // Acquire returns a reset event for the caller to fill, or nil if the pipeline
 // is closed. Source is the index of the ETW/eBPF source the event comes from.
 //
 // Acquire is where back-pressure happens: while the reorderer holds
-// MaxPending events it blocks (helping to drain meanwhile) until there is
-// room. The callback then stops returning. A sink that never returns therefore
-// stalls the event worker thread.
+// MaxPending events it blocks until the drainer has made room. The callback
+// then stops returning. A sink that never returns therefore stalls the event
+// worker thread, and so does a pipeline that is full before Start.
 //
 // A non-nil event must be handed back with exactly one of Publish or Release,
 // with the same source. Set Timestamp before Publish: the reorderer sorts on

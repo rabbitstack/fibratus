@@ -269,6 +269,18 @@ func (p *Probe) toKernelEventFlags(rs *config.RulesCompileResult) etw.EventTrace
 // consumers. It also registers up the supervisor health watchdogs for user and
 // kernel traces.
 func (p *Probe) Start() error {
+	// the drainer and the consumers run before the traces so the first
+	// events don't fill the pipeline while nothing delivers them
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		p.pipeline.Start()
+	}()
+
+	for _, pc := range p.consumers {
+		pc.Start(p.ctx, &p.wg)
+	}
+
 	if err := p.userTrace.Run(&p.wg, p.errs); err != nil {
 		return err
 	}
@@ -294,16 +306,6 @@ func (p *Probe) Start() error {
 			}
 		}
 	}()
-
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
-		p.pipeline.Start()
-	}()
-
-	for _, pc := range p.consumers {
-		pc.Start(p.ctx, &p.wg)
-	}
 
 	if p.supervisor == nil {
 		return nil
