@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && !integration
 
 /*
  * Copyright 2026 by Mostafa Moradian

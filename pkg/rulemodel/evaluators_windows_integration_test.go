@@ -29,14 +29,37 @@ import (
 	"unsafe"
 
 	"github.com/rabbitstack/fibratus/pkg/callstack"
+	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
 )
+
+// syscallStub is the syscall stub written over the ntdll code.
+var syscallStub = []byte{
+	0x4C, 0x8B, 0xD1, // mov r10, rcx
+	0xB8, 0x55, 0x0, 0x0, 0x0, // mov eax, 55h
+	0xF6, 0x04, 0x25, 0x08, 0x03, 0xFE, 0x7F, 0x01, // test byte ptr[7FFE0308h]
+	0x0F, 0x05, // syscall
+	0xC3, // ret
+}
+
+// assertMatches checks that the event matches each of the expressions.
+func assertMatches(t *testing.T, evt *event.Event, exprs ...string) {
+	t.Helper()
+	for _, expr := range exprs {
+		p, err := eval.NewProgram("test", expr, eval.WithModel(New()))
+		require.NoError(t, err, expr)
+		ctx := eval.AcquireCtx()
+		assert.True(t, p.GetPredicate().Eval(evt, ctx), expr)
+		ctx.Release()
+	}
+}
 
 // TestThreadFieldEvaluatorsStompedModule spawns the process and overwrites the
 // ntdll code, so the callstack frame lands in the private copy of the
@@ -68,13 +91,14 @@ func TestThreadFieldEvaluatorsStompedModule(t *testing.T) {
 	var n uintptr
 	require.NoError(t, windows.WriteProcessMemory(pi.Process, ntdll, &syscallStub[0], uintptr(len(syscallStub)), &n))
 
-	evt := newThreadEvent(pi.ProcessId, 0)
-	evt.Callstack[0] = callstack.Frame{PID: pi.ProcessId, Addr: va.Address(ntdll), Offset: 0, Symbol: "?", Module: "C:\\Windows\\System32\\ntdll.dll"}
+	evt := &event.Event{Type: event.CreateThread, PID: pi.ProcessId, PS: &pstypes.PS{Name: "svchost.exe"}}
+	evt.Callstack.Init(1)
+	evt.Callstack.PushFrame(callstack.Frame{PID: pi.ProcessId, Addr: va.Address(ntdll), Symbol: "?", Module: "C:\\Windows\\System32\\ntdll.dll"})
 
-	runFieldTests(t, evt, []fieldTest{
-		{`thread.callstack.allocation_sizes > 0`, true},
-		{`foreach(thread._callstack, $frame, $frame.allocation_size > 2048 and $frame.protection = 'RWXC')`, true},
-	})
+	assertMatches(t, evt,
+		`thread.callstack.allocation_sizes > 0`,
+		`foreach(thread._callstack, $frame, $frame.allocation_size > 2048 and $frame.protection = 'RWXC')`,
+	)
 }
 
 // TestNetFieldEvaluatorsReverseDNS resolves the names of the addresses.
@@ -92,10 +116,10 @@ func TestNetFieldEvaluatorsReverseDNS(t *testing.T) {
 		),
 	}
 
-	runFieldTests(t, evt, []fieldTest{
-		{`net.dip.names in ('dns.google.')`, true},
-		{`length(net.sip.names) > 0`, true},
-	})
+	assertMatches(t, evt,
+		`net.dip.names in ('dns.google.')`,
+		`length(net.sip.names) > 0`,
+	)
 }
 
 // getNtdllAddress returns the base address of the second module of the

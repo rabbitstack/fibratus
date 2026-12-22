@@ -28,16 +28,53 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// recorder is both an event handler and an event consumer.
+type recorder struct {
+	mu     sync.Mutex
+	events []*event.Event
+	types  []event.Type
+	err    error
+}
+
+func (r *recorder) HandleEvent(evt *event.Event) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, evt.Clone())
+	return r.err
+}
+
+func (r *recorder) ID() probehandlers.ID     { return probehandlers.Filter }
+func (r *recorder) ChanSize() int            { return 4096 }
+func (r *recorder) EventTypes() []event.Type { return r.types }
+
+func (r *recorder) all() []*event.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]*event.Event(nil), r.events...)
+}
+
+func testConfig() *config.Config {
+	cfg := &config.Config{}
+	cfg.EventSource.EnableFileIOEvents = true
+	cfg.EventSource.EnableNetEvents = true
+	cfg.EventSource.EnableMemEvents = true
+	cfg.EventSource.Init()
+	return cfg
+}
 
 // startProbe starts a probe on top of the real eBPF source. The test has to run
 // as root on a kernel offering BTF, ring buffers and task iterators.

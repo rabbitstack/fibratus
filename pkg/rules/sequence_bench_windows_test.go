@@ -143,10 +143,12 @@ func BenchmarkSequenceEvaluate(b *testing.B) {
 	b.Run("with pending chains", func(b *testing.B) {
 		b.ReportAllocs()
 		seq := seqRule(b, linked)
-		for i := 0; i < 10_000; i++ {
+		// leave room for one more chain, so that none is evicted
+		const pending = maxChains - 1
+		for i := 0; i < pending; i++ {
 			evalSeq(seq, makeEvent(event.CreateProcess, uint32(100_000+i)))
 		}
-		require.Equal(b, 10_000, seq.Len())
+		require.Equal(b, pending, seq.Len())
 		seeds, ends := benchEvents(event.CreateProcess, event.CreateFile)
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
@@ -154,6 +156,8 @@ func BenchmarkSequenceEvaluate(b *testing.B) {
 			evalSeq(seq, seeds[j])
 			evalSeq(seq, ends[j])
 		}
+		b.StopTimer()
+		require.Equal(b, pending, seq.Len())
 	})
 
 	const bound = `

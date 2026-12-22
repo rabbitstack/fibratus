@@ -1,4 +1,4 @@
-//go:build integration
+//go:build !integration
 
 /*
  * Copyright 2019-present by Nedim Sabic Sabic

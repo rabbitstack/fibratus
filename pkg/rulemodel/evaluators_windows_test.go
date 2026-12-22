@@ -1,3 +1,5 @@
+//go:build !integration
+
 /*
  * Copyright 2026 by Nedim Sabic Sabic
  * https://www.fibratus.io
