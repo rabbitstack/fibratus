@@ -232,6 +232,12 @@ func init() {
 	fields[FileInfoAllocationSize] = FieldInfo{FileInfoAllocationSize, "file allocation size", params.Uint64, []string{"file.info.allocation_size > 645400"}, nil, nil}
 	fields[FileInfoEOFSize] = FieldInfo{FileInfoEOFSize, "file EOF size", params.Uint64, []string{"file.info.eof_size > 1000"}, nil, nil}
 	fields[FileInfoIsDispositionDeleteFile] = FieldInfo{FileInfoIsDispositionDeleteFile, "indicates if the file is deleted when its handle is closed", params.Bool, []string{"file.info.is_disposition_file_delete = true"}, nil, nil}
+	fields[FileFsctlCode] = FieldInfo{FileFsctlCode, "raw file system control code", params.Uint32, []string{"file.fsctl.code = 589988"}, nil, nil}
+	fields[FileFsctlName] = FieldInfo{FileFsctlName, "file system control code name", params.Enum, []string{"file.fsctl.name = 'SET_REPARSE_POINT'"}, nil, nil}
+	fields[FileFsctlDeviceType] = FieldInfo{FileFsctlDeviceType, "device type targeted by the file system control code", params.Enum, []string{"file.fsctl.device_type = 'FILE_SYSTEM'"}, nil, nil}
+	fields[FileFsctlAccess] = FieldInfo{FileFsctlAccess, "access rights required by the file system control code", params.Enum, []string{"file.fsctl.access = 'WRITE'"}, nil, nil}
+	fields[FileFsctlFunction] = FieldInfo{FileFsctlFunction, "function number of the file system control code", params.Uint32, []string{"file.fsctl.function = 41"}, nil, nil}
+	fields[FileFsctlMethod] = FieldInfo{FileFsctlMethod, "buffering method of the file system control code", params.Enum, []string{"file.fsctl.method = 'BUFFERED'"}, nil, nil}
 	fields[RegistryPath] = FieldInfo{RegistryPath, "fully qualified registry path", params.String, []string{"registry.path = 'HKEY_LOCAL_MACHINE\\SYSTEM'"}, nil, nil}
 	fields[RegistryKeyName] = FieldInfo{RegistryKeyName, "registry key name", params.String, []string{"registry.key.name = 'CurrentControlSet'"}, nil, nil}
 	fields[RegistryKCB] = FieldInfo{RegistryKCB, "registry KCB address", params.Address, []string{"registry.kcb = 'FFFFB905D60C2268'"}, nil, nil}

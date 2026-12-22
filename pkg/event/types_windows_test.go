@@ -184,6 +184,12 @@ func TestNewTypeFromEventRecord(t *testing.T) {
 			want:     EnumDirectory,
 		},
 		{
+			name:     "File/FsControlFile",
+			provider: FileEventGUID,
+			opcode:   FsControlFileID,
+			want:     FsControlFile,
+		},
+		{
 			name:     "File/FileOpEnd",
 			provider: FileEventGUID,
 			opcode:   FileOpEndID,

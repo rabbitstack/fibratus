@@ -659,6 +659,30 @@ var SetFileInformationDescriptor = []ParamInfo{
 	{Name: FileType, Type: Enum, Enum: fs.FileTypes},
 }
 
+// FsControlFileDescriptor represents the event schema for file system control events.
+// It shares the binary layout with SetFileInformationDescriptor, but InfoClass is the control code.
+var FsControlFileDescriptor = []ParamInfo{
+	{Name: FileIrpPtr, Type: Address, WireFormat: WireU64},
+	{Name: FileObject, Type: Address, WireFormat: WireU64},
+	{Name: FileKey, Type: Address, WireFormat: WireU64},
+	{Name: FileExtraInfo, Type: Address, WireFormat: WireU64},
+	{Name: ThreadID, Type: TID, WireFormat: WireU32},
+	{Name: IoControlCode, Type: Uint32, WireFormat: WireU32Bits, Derives: []*BitField{
+		{},                                       // name
+		{Shift: 16, Dir: ShiftRight},             // device type
+		{Mask: 0x3, Shift: 14, Dir: ShiftRight},  // access
+		{Mask: 0xFFF, Shift: 2, Dir: ShiftRight}, // function
+		{Mask: 0x3},                              // method
+	}},
+	{Name: IoControlName, Type: Enum, Enum: FsControlCodes},
+	{Name: DeviceType, Type: Enum, Enum: DeviceTypes},
+	{Name: IoControlAccess, Type: Enum, Enum: IoControlAccessRights},
+	{Name: IoControlFunction, Type: Uint32},
+	{Name: IoControlMethod, Type: Enum, Enum: IoControlMethods},
+	{Name: FilePath, Type: Path},
+	{Name: FileType, Type: Enum, Enum: fs.FileTypes},
+}
+
 var DeleteFileDescriptor = []ParamInfo{
 	{Name: FileIrpPtr, Type: Address, WireFormat: WireU64},
 	{Name: FileObject, Type: Address, WireFormat: WireU64},

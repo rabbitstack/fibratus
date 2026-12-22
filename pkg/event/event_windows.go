@@ -330,6 +330,13 @@ func (e *Event) Summary() string {
 		filename := e.GetParamAsString(params.FilePath)
 		class := e.GetParamAsString(params.FileInfoClass)
 		return printSummary(e, fmt.Sprintf("set <code>%s</code> information class on <code>%s</code> file", class, filename))
+	case FsControlFile:
+		filename := e.GetParamAsString(params.FilePath)
+		code := e.GetParamAsString(params.IoControlName)
+		if code == "" {
+			code = e.GetParamAsString(params.IoControlCode)
+		}
+		return printSummary(e, fmt.Sprintf("sent <code>%s</code> control code to <code>%s</code> file", code, filename))
 	case DeleteFile:
 		filename := e.GetParamAsString(params.FilePath)
 		return printSummary(e, fmt.Sprintf("deleted <code>%s</code> file", filename))

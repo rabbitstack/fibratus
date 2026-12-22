@@ -533,6 +533,26 @@ func TestFileInfoFieldEvaluators(t *testing.T) {
 	}
 }
 
+func TestFsctlFieldEvaluators(t *testing.T) {
+	evt := &event.Event{Type: event.FsControlFile, Params: event.NewParams(event.FsControlFile)}
+	evt.SetParam(params.IoControlCode, params.U32(0x900a4))
+	evt.SetParam(params.IoControlName, params.U32(0x900a4))
+	evt.SetParam(params.DeviceType, params.U32(0x9))
+	evt.SetParam(params.IoControlAccess, params.U32(0))
+	evt.SetParam(params.IoControlFunction, params.U32(41))
+	evt.SetParam(params.IoControlMethod, params.U32(0))
+
+	runFieldTests(t, evt, []fieldTest{
+		{`file.fsctl.code = 589988`, true},
+		{`file.fsctl.name = 'SET_REPARSE_POINT'`, true},
+		{`file.fsctl.name in ('LOCK_VOLUME', 'DISMOUNT_VOLUME')`, false},
+		{`file.fsctl.device_type = 'FILE_SYSTEM'`, true},
+		{`file.fsctl.access = 'ANY'`, true},
+		{`file.fsctl.function = 41`, true},
+		{`file.fsctl.method = 'BUFFERED'`, true},
+	})
+}
+
 func TestEventFieldEvaluatorsWindows(t *testing.T) {
 	evt := &event.Event{
 		Type:     event.CreateFile,

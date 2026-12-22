@@ -469,6 +469,18 @@ const (
 	FileInfoEOFSize Field = "file.info.eof_size"
 	// FileInfoIsDispositionDeleteFile represents the field that indicates if the file is deleted when its handle is closed
 	FileInfoIsDispositionDeleteFile Field = "file.info.is_disposition_delete_file"
+	// FileFsctlCode represents the raw file system control code
+	FileFsctlCode Field = "file.fsctl.code"
+	// FileFsctlName represents the name of the file system control code
+	FileFsctlName Field = "file.fsctl.name"
+	// FileFsctlDeviceType represents the device type the file system control code targets
+	FileFsctlDeviceType Field = "file.fsctl.device_type"
+	// FileFsctlAccess represents the access rights required by the file system control code
+	FileFsctlAccess Field = "file.fsctl.access"
+	// FileFsctlFunction represents the function number of the file system control code
+	FileFsctlFunction Field = "file.fsctl.function"
+	// FileFsctlMethod represents the buffering method of the file system control code
+	FileFsctlMethod Field = "file.fsctl.method"
 
 	// RegistryPath represents the full registry path
 	RegistryPath Field = "registry.path"

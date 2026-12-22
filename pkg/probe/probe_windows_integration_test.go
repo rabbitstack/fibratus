@@ -590,6 +590,7 @@ func TestProbeAllEvents(t *testing.T) {
 	var (
 		child       uint32
 		newFile     = uniqueName("fibratus-test", ".tmp")
+		sparseFile  = uniqueName("fibratus-sparse", ".tmp")
 		serverPort  uint16
 		imageView   uintptr
 		dataView    uintptr
@@ -641,6 +642,20 @@ func TestProbeAllEvents(t *testing.T) {
 			match: func(e *event.Event) bool {
 				return currentProcess(e, event.CreateFile) && baseNameIs(e, params.FilePath, newFile) &&
 					!e.IsOpenDisposition()
+			},
+		},
+		{
+			name: "control file system",
+			gen: func(t *testing.T) {
+				f, err := os.Create(filepath.Join(t.TempDir(), sparseFile))
+				require.NoError(t, err)
+				defer func() { _ = f.Close() }()
+				var n uint32
+				require.NoError(t, windows.DeviceIoControl(windows.Handle(f.Fd()), windows.FSCTL_SET_SPARSE, nil, 0, nil, 0, &n, nil))
+			},
+			match: func(e *event.Event) bool {
+				return currentProcess(e, event.FsControlFile) && baseNameIs(e, params.FilePath, sparseFile) &&
+					e.GetParamAsString(params.IoControlName) == "SET_SPARSE"
 			},
 		},
 		{

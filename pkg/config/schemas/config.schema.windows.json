@@ -385,6 +385,7 @@
                   "DeleteFile",
                   "RenameFile",
                   "SetFileInformation",
+                  "FsControlFile",
                   "EnumDirectory",
                   "MapViewFile",
                   "UnmapViewFile",

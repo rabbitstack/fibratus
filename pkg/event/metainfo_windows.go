@@ -81,6 +81,7 @@ var table = [MaxEvent]Info{
 	DeleteFile:         {Name: "DeleteFile", Category: File, Source: SystemLogger, Description: "Removes the file from the file system", Flags: WaitStack, Params: params.DeleteFileDescriptor},
 	RenameFile:         {Name: "RenameFile", Category: File, Source: SystemLogger, Description: "Changes the file name", Flags: WaitStack, Params: params.RenameFileDescriptor},
 	EnumDirectory:      {Name: "EnumDirectory", Category: File, Source: SystemLogger, Description: "Enumerates a directory or dispatches a directory change notification to registered listeners", Params: params.EnumDirectoryDescriptor},
+	FsControlFile:      {Name: "FsControlFile", Category: File, Source: SystemLogger, Description: "Sends the control code to the file system driver", Params: params.FsControlFileDescriptor},
 	FileRundown:        {Name: "FileRundown", Category: File, Source: SystemLogger, Description: "Builds the snapshot of existing file objects", Flags: OnlyState | StateSnapshot, Params: params.FileRundownDescriptor},
 	FileOpEnd:          {Name: "FileOpEnd", Category: File, Source: SystemLogger, Description: "Reports the I/O request packet status. Never published to the event stream", Flags: OnlyState, Params: params.FileOpEndDescriptor},
 

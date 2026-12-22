@@ -131,4 +131,12 @@ const (
 	DeviceObject = "device_object"
 	// IoControlCode is the I/O control code sent to the device driver.
 	IoControlCode = "ioctl_code"
+	// IoControlName is the name of the I/O control code.
+	IoControlName = "ioctl_name"
+	// IoControlAccess is the access right encoded in the I/O control code.
+	IoControlAccess = "ioctl_access"
+	// IoControlFunction is the driver function encoded in the I/O control code.
+	IoControlFunction = "ioctl_function"
+	// IoControlMethod is the buffering method encoded in the I/O control code.
+	IoControlMethod = "ioctl_method"
 )
