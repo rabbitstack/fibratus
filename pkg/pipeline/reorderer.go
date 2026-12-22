@@ -21,7 +21,6 @@ package pipeline
 import (
 	"fmt"
 	"math"
-	"sync/atomic"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 )
@@ -132,10 +131,9 @@ type Reorderer struct {
 
 	onLate LateHook
 
-	emitted atomic.Uint64
-	late    atomic.Uint64
-	forced  atomic.Uint64
-	pending atomic.Int64
+	emitted uint64
+	late    uint64
+	forced  uint64
 }
 
 // NewReorderer creates a best-effort timestamp reorderer for the given number of sources. slack and
@@ -195,7 +193,6 @@ func (r *Reorderer) Add(sourceID SourceID, ev *event.Event, now int64) {
 
 	r.n++
 	r.h.push(node{key: key, n: r.n, ev: ev})
-	r.pending.Add(1)
 
 	if !r.initialized[sourceID] || key > r.maxTS[sourceID] {
 		r.maxTS[sourceID] = key
@@ -247,29 +244,28 @@ func (r *Reorderer) Next(wm int64) (*event.Event, bool) {
 	}
 
 	e := r.h.pop()
-	r.pending.Add(-1)
 
 	if forced {
-		r.forced.Add(1)
+		r.forced++
 	}
 
 	if e.key < r.lastEmitted {
-		r.late.Add(1)
+		r.late++
 	} else {
 		r.lastEmitted = e.key
 	}
 
-	r.emitted.Add(1)
+	r.emitted++
 	return e.ev, true
 }
 
-// Stats returns a snapshot of the counters. Safe from any goroutine except for
-// Pending, which is only accurate when read by the owner.
+// Stats returns a snapshot of the counters. Like every other method, it must
+// not run concurrently with the owner. The pipeline reads it under its lock.
 func (r *Reorderer) Stats() ReorderStats {
 	return ReorderStats{
-		Emitted: r.emitted.Load(),
-		Late:    r.late.Load(),
-		Forced:  r.forced.Load(),
+		Emitted: r.emitted,
+		Late:    r.late,
+		Forced:  r.forced,
 		Pending: len(r.h),
 	}
 }

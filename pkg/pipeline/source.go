@@ -18,14 +18,14 @@
 
 package pipeline
 
-// ProducerID is the unique source index.
+// SourceID is the unique source index.
 type SourceID int
 
 const (
-	// ProducerUser is the source ID for the user trace.
+	// SourceUser is the source ID for the user trace.
 	SourceUser SourceID = iota
 
-	// ProducerKernel is the source ID for the kernel trace.
+	// SourceKernel is the source ID for the kernel trace.
 	SourceKernel
 
 	SourceMax
