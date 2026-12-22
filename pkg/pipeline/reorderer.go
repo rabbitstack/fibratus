@@ -107,11 +107,13 @@ type LateHook func(id SourceID, behind, delay int64)
 // timestamp seen (its frontier). The watermark is the minimum frontier minus
 // Slack, and everything at or below it is released in order.
 //
-// Worst-case emission latency is about lag + slack.
+// A source that goes quiet still holds the watermark back, but only by lag if
+// it was caught up and by maxLag otherwise. Worst-case emission latency is
+// about maxLag + slack.
 //
-// maxPending must be at least the peak event rate multiplied by (lag + slack),
-// otherwise the forced path pops events before the watermark and causes the
-// same inversions.
+// maxPending must be at least the peak event rate multiplied by (maxLag +
+// slack), otherwise the forced path pops events before the watermark and
+// causes the same inversions.
 //
 // Timestamps and the clock must be in the same domain (system time derived
 // from QPC, for example). The reorderer is not safe for concurrent use.
@@ -119,16 +121,14 @@ type Reorderer struct {
 	h          eventHeap
 	slack      int64
 	lag        int64
+	maxLag     int64
 	maxPending int
 	// lowWater is where a forced release stops. Once full, the reorderer
 	// forces out events down to it.
 	lowWater int
 	forcing  bool
 
-	// maxTS is the maximum timestamp observed for each source.
-	maxTS []int64
-	// initialized distinguishes an unseen source from a timestamp of zero.
-	initialized []bool
+	fronts []frontier
 
 	n           uint64
 	lastEmitted int64
@@ -140,11 +140,27 @@ type Reorderer struct {
 	forced  uint64
 }
 
-// ReorderConfig configures a Reorderer. Slack and Lag are in nanoseconds.
+// frontier is how far a source has shown to have progressed.
+type frontier struct {
+	// ts is the highest timestamp seen, capped at its arrival time. A
+	// timestamp from the future would otherwise declare the source complete
+	// past events it has yet to deliver.
+	ts int64
+	// arrived is when the event that set ts arrived.
+	arrived int64
+	// seen distinguishes an unseen source from a timestamp of zero.
+	seen bool
+}
+
+// ReorderConfig configures a Reorderer. Slack, Lag and MaxLag are in
+// nanoseconds.
 type ReorderConfig struct {
-	Sources    int
-	Slack      int64
-	Lag        int64
+	Sources int
+	Slack   int64
+	Lag     int64
+	// MaxLag bounds how long a source that is behind holds the watermark
+	// back. Zero means Lag.
+	MaxLag     int64
 	MaxPending int
 	// ForceBatch is how many events a full reorderer forces out at once. A
 	// batch, not one event at a time, spares the sources that wait for room
@@ -161,6 +177,8 @@ func NewReorderer(c ReorderConfig) *Reorderer {
 		panic("pipeline: slack must be non-negative")
 	case c.Lag <= 0:
 		panic("pipeline: lag must be greater than zero")
+	case c.MaxLag != 0 && c.MaxLag < c.Lag:
+		panic("pipeline: maxLag must not be below lag")
 	case c.MaxPending <= 0:
 		panic("pipeline: maxPending must be positive")
 	}
@@ -168,10 +186,10 @@ func NewReorderer(c ReorderConfig) *Reorderer {
 	r := &Reorderer{
 		slack:       c.Slack,
 		lag:         c.Lag,
+		maxLag:      max(c.MaxLag, c.Lag),
 		maxPending:  c.MaxPending,
 		lowWater:    c.MaxPending - min(max(c.ForceBatch, 1), c.MaxPending),
-		maxTS:       make([]int64, c.Sources),
-		initialized: make([]bool, c.Sources),
+		fronts:      make([]frontier, c.Sources),
 		lastEmitted: math.MinInt64,
 	}
 	r.h = make(eventHeap, 0, min(c.MaxPending, 1<<12))
@@ -198,7 +216,7 @@ func (r *Reorderer) Len() int { return len(r.h) }
 
 // Add inserts an event that arrived from the given event source at time now.
 func (r *Reorderer) Add(sourceID SourceID, ev *event.Event, now int64) {
-	if sourceID < 0 || int(sourceID) >= len(r.maxTS) {
+	if sourceID < 0 || int(sourceID) >= len(r.fronts) {
 		panic(fmt.Sprintf("pipeline: invalid source index %d", sourceID))
 	}
 	if ev == nil {
@@ -210,10 +228,10 @@ func (r *Reorderer) Add(sourceID SourceID, ev *event.Event, now int64) {
 	r.n++
 	r.h.push(node{key: key, n: r.n, ev: ev})
 
-	if !r.initialized[sourceID] || key > r.maxTS[sourceID] {
-		r.maxTS[sourceID] = key
+	f := &r.fronts[sourceID]
+	if ts := min(key, now); !f.seen || ts > f.ts {
+		f.ts, f.arrived, f.seen = ts, now, true
 	}
-	r.initialized[sourceID] = true
 
 	if key < r.lastEmitted && r.onLate != nil {
 		r.onLate(
@@ -225,22 +243,26 @@ func (r *Reorderer) Add(sourceID SourceID, ev *event.Event, now int64) {
 }
 
 // Watermark returns the timestamp up to which events can be released. Every
-// source frontier is clamped to at least now-lag, because anything not yet
-// delivered by a source is newer than that. A quiet source therefore cannot
-// hold the watermark back past now-lag, and it cannot be declared complete
-// beyond it either.
+// source frontier is raised to a floor below which the source is assumed to
+// have nothing left to deliver. A source whose newest event arrived within
+// lag of its timestamp was caught up, so its floor is now-lag. A source that
+// is behind, or hasn't delivered anything yet, gets the more cautious
+// now-maxLag.
 func (r *Reorderer) Watermark(now int64) (wm int64) {
-	floor := saturatingSub(now, r.lag)
+	soft := saturatingSub(now, r.lag)
+	hard := saturatingSub(now, r.maxLag)
 	wm = math.MaxInt64
 
-	for i, ts := range r.maxTS {
-		frontier := floor
-		if r.initialized[i] && ts > frontier {
-			frontier = ts
+	for i := range r.fronts {
+		f := &r.fronts[i]
+		floor := hard
+		if f.seen && saturatingSub(f.arrived, f.ts) <= r.lag {
+			floor = soft
 		}
-		if frontier < wm {
-			wm = frontier
+		if f.seen && f.ts > floor {
+			floor = f.ts
 		}
+		wm = min(wm, floor)
 	}
 
 	return saturatingSub(wm, r.slack)

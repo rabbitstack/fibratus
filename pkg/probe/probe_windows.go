@@ -70,7 +70,23 @@ const (
 	// eventDelay bounds the age of the newest event. An older one
 	// means the processing is behind.
 	eventDelay = 30 * time.Second
+
+	// flushDeliveryJitter is how much longer than three flush intervals a
+	// caught up session takes to deliver an event.
+	flushDeliveryJitter = 100 * time.Millisecond
+	// pipelineBacklog is how much longer than the lag a session that fell
+	// behind may hold back the events of the other.
+	pipelineBacklog = 1800 * time.Millisecond
+	// pipelineSlack absorbs the timestamp skew between events the two
+	// sessions deliver around the same time.
+	pipelineSlack = 50 * time.Millisecond
 )
+
+// pipelineLag is the longest a caught up session takes to deliver an event.
+// ETW holds events for about three flush intervals to sort them.
+func pipelineLag(c config.EventSourceConfig) time.Duration {
+	return 3*libetw.FlushTimer(c) + flushDeliveryJitter
+}
 
 // Probe is the Windows event source. It consumes the records of the NT Kernel
 // Logger and the security telemetry ETW sessions, maintains the state required to
@@ -1213,6 +1229,9 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, super
 	}
 
 	pipeConfig := pipeline.DefaultConfig(2)
+	pipeConfig.Lag = pipelineLag(config.EventSource)
+	pipeConfig.MaxLag = pipeConfig.Lag + pipelineBacklog
+	pipeConfig.Slack = pipelineSlack
 	pipeConfig.Sink = p
 	pipeConfig.Health = []health.Option{health.WithPressure(health.PressureConfig{Counters: p.consumerLoad})}
 	pipeConfig.OnPanic = p.onSinkPanic

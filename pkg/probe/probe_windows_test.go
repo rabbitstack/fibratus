@@ -283,6 +283,24 @@ func TestNew(t *testing.T) {
 	})
 }
 
+func TestPipelineLagFollowsFlushTimer(t *testing.T) {
+	var tests = []struct {
+		flush time.Duration
+		want  time.Duration
+	}{
+		{0, 400 * time.Millisecond},
+		{250 * time.Millisecond, 850 * time.Millisecond},
+		{time.Second, 3100 * time.Millisecond},
+		{2300 * time.Millisecond, 7 * time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.flush.String(), func(t *testing.T) {
+			assert.Equal(t, tt.want, pipelineLag(config.EventSourceConfig{FlushTimer: tt.flush}))
+		})
+	}
+}
+
 func userProviders(p *Probe) map[windows.GUID]bool {
 	m := make(map[windows.GUID]bool)
 	for _, provider := range p.userTrace.Trace.Providers {

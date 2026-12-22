@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/stretchr/testify/assert"
 )
 
 func evAt(ts int64) *event.Event { return &event.Event{Timestamp: time.Unix(0, ts)} }
@@ -45,20 +46,20 @@ func TestReorderMergesTwoSources(t *testing.T) {
 
 	// Source 0 runs ahead. source 1 hasn't spoken yet, so nothing may leave.
 	for _, ts := range []int64{1, 3, 5} {
-		r.Add(0, evAt(ts), 0)
+		r.Add(0, evAt(ts), ts)
 	}
 	if got := release(r, 0); len(got) != 0 {
 		t.Fatalf("released %v before source 1 reported", got)
 	}
 
 	// Source 1 reports ts=2: The watermark becomes min(5,2)=2.
-	r.Add(1, evAt(2), 0)
+	r.Add(1, evAt(2), 2)
 	if got := release(r, 0); !slices.Equal(got, []int64{1, 2}) {
 		t.Fatalf("released %v, want [1 2]", got)
 	}
 
-	r.Add(1, evAt(4), 0)
-	r.Add(1, evAt(6), 0)
+	r.Add(1, evAt(4), 4)
+	r.Add(1, evAt(6), 6)
 	if got := release(r, 0); !slices.Equal(got, []int64{3, 4, 5}) {
 		t.Fatalf("released %v, want [3 4 5]", got)
 	}
@@ -75,18 +76,18 @@ func TestReorderMergesTwoSources(t *testing.T) {
 
 func TestReorderSlackHoldsBackRecentEvents(t *testing.T) {
 	r := NewReorderer(ReorderConfig{Sources: 1, Slack: 10, Lag: 1 << 60, MaxPending: 1 << 10})
-	r.Add(0, evAt(100), 0)
-	r.Add(0, evAt(105), 0)
+	r.Add(0, evAt(100), 100)
+	r.Add(0, evAt(105), 105)
 	if got := release(r, 0); len(got) != 0 {
 		t.Fatalf("released %v inside the slack window", got)
 	}
-	r.Add(0, evAt(111), 0) // watermark = 111-10 = 101
+	r.Add(0, evAt(111), 111) // watermark = 111-10 = 101
 	if got := release(r, 0); !slices.Equal(got, []int64{100}) {
 		t.Fatalf("released %v, want [100]", got)
 	}
 	// A straggler within the slack is still ordered correctly.
-	r.Add(0, evAt(102), 0)
-	r.Add(0, evAt(120), 0) // watermark = 110
+	r.Add(0, evAt(102), 102)
+	r.Add(0, evAt(120), 120) // watermark = 110
 	if got := release(r, 0); !slices.Equal(got, []int64{102, 105}) {
 		t.Fatalf("released %v, want [102 105]", got)
 	}
@@ -104,7 +105,7 @@ func TestReorderIdlesourceDoesNotFreezeWatermark(t *testing.T) {
 
 	// Before the idle timeout the silent source still holds the watermark.
 	r2 := NewReorderer(ReorderConfig{Sources: 2, Slack: 0, Lag: 10, MaxPending: 1 << 10})
-	r2.Add(0, evAt(5), 4)
+	r2.Add(0, evAt(5), 5)
 	if got := release(r2, 5); len(got) != 0 {
 		t.Fatalf("released %v before the idle timeout", got)
 	}
@@ -112,10 +113,10 @@ func TestReorderIdlesourceDoesNotFreezeWatermark(t *testing.T) {
 
 func TestReorderCountsLateEvents(t *testing.T) {
 	r := NewReorderer(ReorderConfig{Sources: 1, Slack: 0, Lag: 1 << 60, MaxPending: 1 << 10})
-	r.Add(0, evAt(10), 0)
-	r.Add(0, evAt(20), 0)
+	r.Add(0, evAt(10), 10)
+	r.Add(0, evAt(20), 20)
 	release(r, 0) // releases 10 (watermark 20 releases both actually)
-	r.Add(0, evAt(4), 0)
+	r.Add(0, evAt(4), 4)
 	got := release(r, 0)
 	if !slices.Equal(got, []int64{4}) {
 		t.Fatalf("late event released as %v", got)
@@ -128,7 +129,7 @@ func TestReorderCountsLateEvents(t *testing.T) {
 func TestReorderForcesReleaseWhenFull(t *testing.T) {
 	r := NewReorderer(ReorderConfig{Sources: 2, Slack: 0, Lag: 1 << 60, MaxPending: 3})
 	for _, ts := range []int64{30, 10, 20} { // source 1 never reports
-		r.Add(0, evAt(ts), 0)
+		r.Add(0, evAt(ts), ts)
 	}
 	got := release(r, 0)
 	if !slices.Equal(got, []int64{10}) {
@@ -146,7 +147,7 @@ func TestReorderStableForEqualTimestamps(t *testing.T) {
 		e := evAt(50)
 		e.PID = uint32(i)
 		evs = append(evs, e)
-		r.Add(0, e, 0)
+		r.Add(0, e, 50)
 	}
 	for i := 0; i < 5; i++ {
 		got, ok := r.Next(1 << 62)
@@ -174,21 +175,78 @@ func TestHeapOrdersRandomInput(t *testing.T) {
 func TestReorderForcesABatchOnceFull(t *testing.T) {
 	r := NewReorderer(ReorderConfig{Sources: 2, Lag: 1 << 60, MaxPending: 8, ForceBatch: 3})
 	for ts := int64(1); ts <= 7; ts++ { // source 1 never reports
-		r.Add(0, evAt(ts), 0)
+		r.Add(0, evAt(ts), ts)
 	}
 	if got := release(r, 0); len(got) != 0 {
 		t.Fatalf("released %v before the reorderer was full", got)
 	}
-	r.Add(0, evAt(8), 0)
+	r.Add(0, evAt(8), 8)
 	if got := release(r, 0); !slices.Equal(got, []int64{1, 2, 3}) {
 		t.Fatalf("released %v, want the three oldest", got)
 	}
 	// below MaxPending again, so nothing is forced until it fills up
-	r.Add(0, evAt(9), 0)
+	r.Add(0, evAt(9), 9)
 	if got := release(r, 0); len(got) != 0 {
 		t.Fatalf("released %v below MaxPending", got)
 	}
 	if s := r.Stats(); s.Forced != 3 || s.Pending != 6 {
 		t.Fatalf("stats = %+v", s)
+	}
+}
+
+type arrival struct {
+	src     SourceID
+	ts, now int64
+}
+
+func TestReorderFloors(t *testing.T) {
+	caughtUp := []arrival{{0, 60, 60}, {0, 65, 65}, {1, 50, 52}}
+	behind := []arrival{{0, 60, 60}, {0, 65, 65}, {1, 50, 90}}
+	unseen := []arrival{{0, 50, 50}}
+
+	var tests = []struct {
+		name   string
+		maxLag int64
+		adds   []arrival
+		now    int64
+		want   []int64
+	}{
+		{"caught up source holds lag", 100, caughtUp, 70, []int64{50, 60}},
+		{"caught up source releases past lag", 100, caughtUp, 80, []int64{50, 60, 65}},
+		{"behind source holds max lag", 100, behind, 100, []int64{50}},
+		{"behind source releases past max lag", 100, behind, 165, []int64{50, 60, 65}},
+		{"unseen source holds max lag", 100, unseen, 70, nil},
+		{"unseen source releases past max lag", 100, unseen, 150, []int64{50}},
+		{"max lag defaults to lag", 0, behind, 100, []int64{50, 60, 65}},
+		{"future timestamp is capped at arrival", 100, []arrival{{0, 1 << 50, 50}, {1, 60, 60}}, 60, nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := NewReorderer(ReorderConfig{Sources: 2, Lag: 10, MaxLag: tt.maxLag, MaxPending: 1 << 10})
+			for _, a := range tt.adds {
+				r.Add(a.src, evAt(a.ts), a.now)
+			}
+			assert.Equal(t, tt.want, release(r, tt.now))
+		})
+	}
+}
+
+func TestReorderRejectsMaxLagBelowLag(t *testing.T) {
+	assert.Panics(t, func() {
+		NewReorderer(ReorderConfig{Sources: 1, Lag: 10, MaxLag: 5, MaxPending: 1})
+	})
+}
+
+func BenchmarkWatermark(b *testing.B) {
+	r := NewReorderer(ReorderConfig{Sources: 2, Lag: 850e6, MaxLag: 2650e6, MaxPending: 1 << 10})
+	now := time.Now().UnixNano()
+	r.Add(0, evAt(now-1e6), now)
+	r.Add(1, evAt(now-2e9), now)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		now++
+		_ = r.Watermark(now)
 	}
 }
