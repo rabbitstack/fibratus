@@ -780,14 +780,7 @@ func (e *EventRecord) ReadNTUnicodeString(offset uint16) (string, uint16) {
 		return "", e.end()
 	}
 
-	size := uint16(len(units) * 2)
-	s := windows.NTUnicodeString{
-		Length:        size,
-		MaximumLength: size,
-		Buffer:        &units[0],
-	}
-
-	return s.String(), size + offset
+	return utf16.Decode(units), uint16(len(units)*2) + offset
 }
 
 // ConsumeUTF16String reads the byte slice with UTF16-encoded string

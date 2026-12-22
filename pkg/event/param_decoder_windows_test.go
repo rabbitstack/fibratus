@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"net"
+	"runtime"
 	"testing"
 	"unicode/utf16"
 	"unsafe"
@@ -1553,6 +1554,35 @@ func TestDecodeDNS(t *testing.T) {
 	assert.Equal(t, "ACCEPT_TRUNCATED_RESPONSE|NO_NETBT|NO_MULTICAST|DONT_RESET_TTL_VALUES", e.GetParamAsString(params.DNSOpts))
 	assert.Equal(t, "NOERROR", e.GetParamAsString(params.DNSRcode))
 	assert.Equal(t, "AAAA", e.GetParamAsString(params.DNSRR))
+}
+
+func BenchmarkParse(b *testing.B) {
+	tests := []struct {
+		name     string
+		opcode   uint8
+		provider windows.GUID
+		buf      []byte
+	}{
+		{"CreateFile", CreateFileID, FileEventGUID, buildBuf(
+			uint64(0xffffd78d965e07c8), uint64(0xffffd78d920b6650), uint32(6536), uint32(0x03008024),
+			uint32(128), uint32(0), `\Device\HarddiskVolume3\WINDOWS\AppCompat\Programs\Amcache.hve`)},
+		{"RegQueryValue", RegQueryValueID, RegistryEventGUID, buildBuf(
+			uint64(21558011128), uint32(0), uint32(0), uint64(0xffffb58b742ff990), `ShellState`)},
+	}
+	for _, tt := range tests {
+		b.Run(tt.name, func(b *testing.B) {
+			r := initEventRecord(tt.opcode, 0, tt.buf, withProviderID(tt.provider))
+			d, e := AcquireDecoder(), &Event{}
+			b.ReportAllocs()
+			for b.Loop() {
+				e.Reset()
+				if err := e.Parse(r, d); err != nil {
+					b.Fatal(err)
+				}
+			}
+			runtime.KeepAlive(tt.buf)
+		})
+	}
 }
 
 type option func(*options)
