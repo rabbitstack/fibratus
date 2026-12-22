@@ -76,3 +76,16 @@ func TestSinkPanicLogIsRateLimited(t *testing.T) {
 	p.onSinkPanic(evt, "boom")
 	assert.Len(t, hook.AllEntries(), 2, "a panic after the interval is not logged")
 }
+
+// A consumer that can't keep up must not cost a clone per dropped event.
+func TestFullConsumerQueueIsNotOfferedAClone(t *testing.T) {
+	p := PlatformProbe{config: &config.Config{}}
+	require.NoError(t, p.AddEventConsumer(consumerStub{size: 1}))
+	evt := &event.Event{Type: routed}
+	require.NoError(t, p.sendEventToConsumers(evt)) // fills the queue
+
+	allocs := testing.AllocsPerRun(100, func() { _ = p.sendEventToConsumers(evt) })
+	assert.Zero(t, allocs)
+	dropped, _ := p.consumerLoad()
+	assert.Equal(t, uint64(101), dropped)
+}
