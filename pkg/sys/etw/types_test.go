@@ -277,6 +277,13 @@ func TestReadNTUnicodeString(t *testing.T) {
 	s, next = ev.ReadNTUnicodeString(5)
 	assert.Equal(t, "", s)
 	assert.Equal(t, uint16(5), next)
+
+	// a surrogate pair and a lone low surrogate
+	ev, backing = newRecord([]byte{0xe9, 0, 0x3d, 0xd8, 0x00, 0xde, 0x00, 0xdc, 0, 0})
+	defer runtime.KeepAlive(backing)
+	s, next = ev.ReadNTUnicodeString(0)
+	assert.Equal(t, "\u00e9\U0001F600\uFFFD", s)
+	assert.Equal(t, uint16(8), next)
 }
 
 func TestConsumeUTF16String(t *testing.T) {

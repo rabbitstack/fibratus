@@ -38,13 +38,9 @@ func isHighSurrogate(r rune) bool { return r >= surr1 && r <= 0xdbff }
 func isLowSurrogate(r rune) bool  { return r >= surr2 && r <= 0xdfff }
 
 // Decode decodes the UTF16-encoded string to UTF-8 string using fast ASCII path.
-// This function exhibits much better performance than the standard library counterpart.
+// It sizes the string exactly and builds it in a single allocation.
 func Decode(p []uint16) string {
-	n := len(p)
-	if n == 0 {
-		return ""
-	}
-	return string(appendDecoded(make([]byte, 0, n*2), p))
+	return DecodePrefixed("", p)
 }
 
 // DecodePrefixed returns prefix followed by the UTF-8 form of p. It sizes the
@@ -54,9 +50,17 @@ func DecodePrefixed(prefix string, p []uint16) string {
 	if len(p) == 0 {
 		return prefix
 	}
-	b := make([]byte, len(prefix), len(prefix)+decodedLen(p))
+	n := decodedLen(p)
+	b := make([]byte, len(prefix)+n)
 	copy(b, prefix)
-	b = appendDecoded(b, p)
+	if dst := b[len(prefix):]; n == len(p) {
+		// all ASCII, the common case for paths and names
+		for i, u := range p {
+			dst[i] = byte(u)
+		}
+	} else {
+		appendDecoded(dst[:0], p)
+	}
 	// b is not reachable from anywhere else, so it can't change under the string
 	return unsafe.String(unsafe.SliceData(b), len(b))
 }
@@ -64,8 +68,12 @@ func DecodePrefixed(prefix string, p []uint16) string {
 // decodedLen returns the length of the UTF-8 form of p. It mirrors
 // appendDecoded, unpaired surrogates included.
 func decodedLen(p []uint16) int {
-	n := 0
-	for i := 0; i < len(p); i++ {
+	i := 0
+	for i < len(p) && p[i] <= 0x7F {
+		i++
+	}
+	n := i
+	for ; i < len(p); i++ {
 		r := rune(p[i])
 		switch {
 		case r <= 0x7F:
