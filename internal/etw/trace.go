@@ -519,7 +519,16 @@ func initEventTraceProps(c config.EventSourceConfig) etw.EventTraceProperties {
 	pool := sizeBufferPool(c, runtime.NumCPU())
 	log.Debugf("trace buffer pool: %d KB buffers, %d min, %d max", pool.size, pool.min, pool.max)
 
-	flushTimer := max(c.FlushTimer, time.Second)
+	flush := FlushTimer(c)
+	mode := uint32(etw.ProcessTraceModeRealtime)
+	timer := uint32(flush / time.Second)
+	// ETW documents the timer in whole seconds. Only a sub-second interval
+	// relies on the undocumented millisecond flag, so a whole second interval
+	// stays on the documented path.
+	if flush%time.Second != 0 {
+		mode |= etw.EventTraceUseMsFlushTimer
+		timer = uint32(flush / time.Millisecond)
+	}
 
 	return etw.EventTraceProperties{
 		Wnode: etw.WnodeHeader{
@@ -527,9 +536,19 @@ func initEventTraceProps(c config.EventSourceConfig) etw.EventTraceProperties {
 			ClientContext: 2, // System time: The system time provides a time stamp that tracks changes to the system's clock
 		},
 		BufferSize:     pool.size,
-		LogFileMode:    uint32(etw.ProcessTraceModeRealtime),
+		LogFileMode:    mode,
 		MinimumBuffers: pool.min,
 		MaximumBuffers: pool.max,
-		FlushTimer:     uint32(flushTimer.Seconds()),
+		FlushTimer:     timer,
 	}
+}
+
+// minFlushTimer is the shortest flush interval. Shorter intervals mostly
+// deliver near empty buffers and cost more than they save in latency.
+const minFlushTimer = 100 * time.Millisecond
+
+// FlushTimer returns how often the sessions flush their buffers. The
+// configured interval is raised to 100 ms and truncated to milliseconds.
+func FlushTimer(c config.EventSourceConfig) time.Duration {
+	return max(c.FlushTimer, minFlushTimer).Truncate(time.Millisecond)
 }
