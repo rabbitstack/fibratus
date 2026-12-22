@@ -152,6 +152,8 @@ func (c *Config) validate() error {
 // The drainer is the only goroutine that runs the sink. The sources never
 // do, so a slow sink holds a source back only through Acquire, and a source
 // is never kept from reading its own buffers to deliver another one's events.
+// A source only stages its events, and the drainer moves them into the
+// reorderer, so a source never waits for the reorderer either.
 //
 // It is the health.Pipeline watchdog. The drainer beats once per round and
 // runs a round every FlushInterval even when idle. A sink that never returns
@@ -165,14 +167,17 @@ type Pipeline struct {
 	pool    *pool
 	sources []sourceStats
 
+	stages []stage
+
 	mu          sync.Mutex // guards ro and pendingHigh
 	cond        *sync.Cond // on mu: signalled by every pop and by Close
 	ro          *Reorderer
 	pendingHigh int
-	pending     atomic.Int64 // len(ro), stored under mu by every insert and pop, read lock-free by Acquire
+	pending     atomic.Int64 // events published and not yet released, read lock-free by Acquire
 	maxPending  int64
 
 	batch   []*event.Event // drainer-owned scratch
+	spare   [][]staged     // drainer-owned, swapped with the stages
 	emitSeq uint64
 
 	wake      chan struct{} // nudges the drainer when a source runs out of room
@@ -204,6 +209,8 @@ func New(cfg Config) (*Pipeline, error) {
 		done:  make(chan struct{}),
 	}
 	p.sources = make([]sourceStats, cfg.Sources)
+	p.stages = make([]stage, cfg.Sources)
+	p.spare = make([][]staged, cfg.Sources)
 	p.cond = sync.NewCond(&p.mu)
 	p.maxPending = int64(cfg.MaxPending)
 	p.ro = NewReorderer(ReorderConfig{
@@ -233,12 +240,15 @@ func (p *Pipeline) Start() {
 func (p *Pipeline) Close() {
 	p.closeOnce.Do(func() {
 		p.MarkTerminated()
-		// set under the lock, so an insert either lands before the final
-		// flush or sees the pipeline closed
 		p.mu.Lock()
 		p.closed.Store(true)
 		p.cond.Broadcast() // wake callbacks blocked in Acquire
 		p.mu.Unlock()
+		// an insert either lands before the final flush or sees the
+		// pipeline closed
+		for i := range p.stages {
+			p.stages[i].barrier()
+		}
 		// claiming the started flag prevents a Start that runs late from
 		// launching a drainer nobody would stop
 		if !p.started.CompareAndSwap(false, true) {
@@ -255,6 +265,8 @@ func (p *Pipeline) Stats() Stats {
 	p.mu.Lock()
 	s := Stats{Reorder: p.ro.Stats(), PendingHigh: p.pendingHigh}
 	p.mu.Unlock()
+	// staged events wait for delivery too
+	s.Reorder.Pending = int(max(p.pending.Load(), 0))
 	s.Panics = p.panics.Load()
 	for i := range p.sources {
 		src := &p.sources[i]
@@ -281,20 +293,33 @@ func (p *Pipeline) ExpvarPublish() {
 }
 
 func (p *Pipeline) insert(sourceID SourceID, ev *event.Event) {
-	now := p.clock()
-	p.mu.Lock()
-	if p.closed.Load() { // a callback that outlived the sources' shutdown
-		p.mu.Unlock()
-		p.pool.put(ev)
+	if ev == nil {
 		return
 	}
-	p.ro.Add(sourceID, ev, now)
-	l := p.ro.Len()
-	p.pending.Store(int64(l))
-	if l > p.pendingHigh {
+	if !p.stages[sourceID].add(ev, ev.Timestamp.UnixNano(), p.clock(), &p.closed) {
+		p.pool.put(ev) // a callback that outlived the sources' shutdown
+		return
+	}
+	p.pending.Add(1)
+}
+
+// collect moves the staged events into the reorderer. Only the drainer, or
+// Close once the drainer has stopped, may call it, with mu held.
+func (p *Pipeline) collect() {
+	for i := range p.stages {
+		events := p.stages[i].swap(p.spare[i][:0])
+		for _, s := range events {
+			p.ro.add(SourceID(i), s.ev, s.ts, s.now)
+		}
+		clear(events) // don't pin the events
+		if cap(events) > maxSpare {
+			events = nil // a burst shouldn't keep its staging memory
+		}
+		p.spare[i] = events
+	}
+	if l := p.ro.Len(); l > p.pendingHigh {
 		p.pendingHigh = l
 	}
-	p.mu.Unlock()
 }
 
 // drainer delivers whatever is releasable on every tick, and at once when a
@@ -337,8 +362,11 @@ func (p *Pipeline) run(all bool) {
 func (p *Pipeline) pop(all bool) int {
 	n := 0
 	wm := int64(math.MaxInt64)
-	now := p.clock()
 	p.mu.Lock()
+	p.collect()
+	// read after the collection, so every event that arrived before now is
+	// in the reorderer
+	now := p.clock()
 	if !all {
 		wm = p.ro.Watermark(now)
 	}
@@ -351,7 +379,7 @@ func (p *Pipeline) pop(all bool) int {
 		n++
 	}
 	if n > 0 {
-		p.pending.Store(int64(p.ro.Len()))
+		p.pending.Add(-int64(n))
 		p.cond.Broadcast() // room for blocked Acquire calls
 	}
 	p.mu.Unlock()
@@ -405,7 +433,7 @@ func (p *Pipeline) waitForRoom(stats *sourceStats) bool {
 	stats.blocked.Add(1)
 	t0 := time.Now()
 	p.mu.Lock()
-	for p.ro.Len() >= p.cfg.MaxPending && !p.closed.Load() {
+	for p.pending.Load() >= p.maxPending && !p.closed.Load() {
 		// every wait nudges the drainer, since the room a pop made may have
 		// gone to another source before this one woke up
 		select {
