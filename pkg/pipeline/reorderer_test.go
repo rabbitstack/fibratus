@@ -27,7 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func evAt(ts int64) *event.Event { return &event.Event{Timestamp: time.Unix(0, ts)} }
+func evAt(ts int64) *event.Event { return &event.Event{Timestamp: ts} }
 
 func release(r *Reorderer, now int64) []int64 {
 	var out []int64
@@ -37,7 +37,7 @@ func release(r *Reorderer, now int64) []int64 {
 		if !more {
 			return out
 		}
-		out = append(out, ev.Timestamp.UnixNano())
+		out = append(out, ev.Timestamp)
 	}
 }
 
@@ -66,7 +66,7 @@ func TestReorderMergesTwoSources(t *testing.T) {
 
 	// 6 stays until source 0 moves past it; the final flush releases it.
 	ev, ok := r.Next(1 << 62)
-	if !ok || ev.Timestamp.UnixNano() != 6 {
+	if !ok || ev.Timestamp != 6 {
 		t.Fatalf("flush = %v %v", ev, ok)
 	}
 	if s := r.Stats(); s.Late != 0 || s.Forced != 0 || s.Emitted != 6 {

@@ -49,22 +49,22 @@ func TestCompileSequence(t *testing.T) {
 	}{
 		{
 			"global link",
-			`sequence maxspan 5m by evt.host |evt.pid = 1| |evt.pid = 2|`,
+			`sequence maxspan 5m by evt.desc |evt.pid = 1| |evt.pid = 2|`,
 			5 * time.Minute, []bool{true, true}, []bool{false, false}, false,
 		},
 		{
 			"step links",
-			`sequence |evt.pid = 1| by evt.host |evt.pid = 2| by evt.host`,
+			`sequence |evt.pid = 1| by evt.desc |evt.pid = 2| by evt.desc`,
 			0, []bool{true, true}, []bool{false, false}, false,
 		},
 		{
 			"bound fields with the link",
-			`sequence by evt.host |evt.pid = 1| as e1 |evt.tid = $e1.evt.tid|`,
+			`sequence by evt.desc |evt.pid = 1| as e1 |evt.tid = $e1.evt.tid|`,
 			0, []bool{true, true}, []bool{false, true}, false,
 		},
 		{
 			"bound fields without the link",
-			`sequence maxspan 1h |evt.pid = 1| as e1 |evt.host = $e1.evt.host|`,
+			`sequence maxspan 1h |evt.pid = 1| as e1 |evt.desc = $e1.evt.desc|`,
 			time.Hour, []bool{false, false}, []bool{false, true}, true,
 		},
 		{
@@ -93,8 +93,8 @@ func TestCompileSequence(t *testing.T) {
 func TestCompileSequenceBoundRefs(t *testing.T) {
 	seq := compileSequence(t, newTreeModel(), `sequence
 	|evt.pid = 1| as e1
-	|evt.pid = 2 and evt.host = $e1.evt.host| as e2
-	|evt.host = $e1.evt.host and evt.tid = $e2.evt.tid and evt.cpu != $e2.evt.tid|`)
+	|evt.pid = 2 and evt.desc = $e1.evt.desc| as e2
+	|evt.desc = $e1.evt.desc and evt.tid = $e2.evt.tid and evt.cpu != $e2.evt.tid|`)
 
 	// the field referenced twice is read once
 	refs := seq.Step(2).bound
@@ -104,7 +104,7 @@ func TestCompileSequenceBoundRefs(t *testing.T) {
 		require.NotNil(t, ref.eval)
 		stages[ref.key] = ref.stage
 	}
-	assert.Equal(t, map[string]int{"$e1.evt.host": 0, "$e2.evt.tid": 1}, stages)
+	assert.Equal(t, map[string]int{"$e1.evt.desc": 0, "$e2.evt.tid": 1}, stages)
 }
 
 func TestCompileSequenceErrors(t *testing.T) {
@@ -117,13 +117,13 @@ func TestCompileSequenceErrors(t *testing.T) {
 		{
 			"unknown alias",
 			newTreeModel(),
-			`sequence |evt.pid = 1| as e1 |evt.host = $e3.evt.host|`,
+			`sequence |evt.pid = 1| as e1 |evt.desc = $e3.evt.desc|`,
 			"unknown or a later sequence alias $e3",
 		},
 		{
 			"later alias",
 			newTreeModel(),
-			`sequence |evt.host = $e2.evt.host| as e1 |evt.pid = 1| as e2`,
+			`sequence |evt.desc = $e2.evt.desc| as e1 |evt.pid = 1| as e2`,
 			"unknown or a later sequence alias $e2",
 		},
 		{
@@ -135,13 +135,13 @@ func TestCompileSequenceErrors(t *testing.T) {
 		{
 			"bare field step",
 			newTreeModel(),
-			`sequence |evt.pid = 1| |evt.host|`,
-			"evt.host is not a boolean field",
+			`sequence |evt.pid = 1| |evt.desc|`,
+			"evt.desc is not a boolean field",
 		},
 		{
 			"model error",
 			&treeModel{err: errors.New("boom")},
-			`sequence by evt.host |evt.pid = 1| |evt.pid = 2|`,
+			`sequence by evt.desc |evt.pid = 1| |evt.pid = 2|`,
 			"boom",
 		},
 	}
@@ -161,16 +161,16 @@ func TestStepLinkID(t *testing.T) {
 	seq := compileSequence(t, newTreeModel(), `sequence |evt.pid = 1| |evt.pid = 2|`)
 	assert.Equal(t, LinkKey{}, seq.Step(0).LinkID(treeEvent(), ctx), "the step without the link has no join key")
 
-	seq = compileSequence(t, newTreeModel(), `sequence by evt.host |evt.pid = 1| |evt.pid = 2|`)
+	seq = compileSequence(t, newTreeModel(), `sequence by evt.desc |evt.pid = 1| |evt.pid = 2|`)
 	assert.Equal(t, linkKeyOf("archrabbit"), seq.Step(0).LinkID(treeEvent(), ctx))
 
 	seq = compileSequence(t, newTreeModel(), `sequence by evt.tid |evt.pid = 1| |evt.pid = 2|`)
 	assert.Equal(t, linkKeyOf(uint32(2484)), seq.Step(0).LinkID(treeEvent(), ctx))
 
-	seq = compileSequence(t, newTreeModel(), `sequence by evt.seq |evt.pid = 1| |evt.pid = 2|`)
+	seq = compileSequence(t, newTreeModel(), `sequence by evt.num |evt.pid = 1| |evt.pid = 2|`)
 	assert.Equal(t, linkKeyOf(uint64(2)), seq.Step(0).LinkID(treeEvent(), ctx))
 
-	seq = compileSequence(t, newTreeModel(), `sequence by evt.host, evt.tid |evt.pid = 1| |evt.pid = 2|`)
+	seq = compileSequence(t, newTreeModel(), `sequence by evt.desc, evt.tid |evt.pid = 1| |evt.pid = 2|`)
 	e1, e2 := treeEvent(), treeEvent()
 	e2.PID = 4 // the link doesn't read the pid
 	id := seq.Step(0).LinkID(e1, ctx)
@@ -181,7 +181,7 @@ func TestStepLinkID(t *testing.T) {
 
 	// the link is extracted even if the step expression doesn't match
 	m := newTreeModel()
-	seq = compileSequence(t, m, `sequence by evt.host |evt.pid = 1| |evt.pid = 2|`)
+	seq = compileSequence(t, m, `sequence by evt.desc |evt.pid = 1| |evt.pid = 2|`)
 	assert.False(t, seq.Step(0).Eval(treeEvent(), ctx))
 	assert.Equal(t, linkKeyOf("archrabbit"), seq.Step(0).LinkID(treeEvent(), ctx))
 }
@@ -189,11 +189,11 @@ func TestStepLinkID(t *testing.T) {
 func TestStepLinkIDDoesNotAllocate(t *testing.T) {
 	ctx := AcquireCtx()
 	defer ctx.Release()
-	for _, link := range []string{"evt.seq", "evt.tid", "evt.host"} {
+	for _, link := range []string{"evt.num", "evt.tid", "evt.desc"} {
 		t.Run(link, func(t *testing.T) {
 			step := compileSequence(t, newTreeModel(), `sequence by `+link+` |evt.pid = 1| |evt.pid = 2|`).Step(1)
 			evt := treeEvent()
-			evt.Seq = 1 << 40
+			evt.Num = 1 << 40
 			assert.Zero(t, testing.AllocsPerRun(100, func() { step.LinkID(evt, ctx) }))
 		})
 	}
@@ -202,21 +202,21 @@ func TestStepLinkIDDoesNotAllocate(t *testing.T) {
 func TestStepEvalBound(t *testing.T) {
 	seq := compileSequence(t, newTreeModel(), `sequence
 	|evt.pid = 1| as e1
-	|evt.pid = 2 and evt.host = $e1.evt.host and evt.tid != $e1.evt.tid|`)
+	|evt.pid = 2 and evt.desc = $e1.evt.desc and evt.tid != $e1.evt.tid|`)
 	step := seq.Step(1)
 
-	first := &event.Event{PID: 1, Tid: 10, Host: "archrabbit"}
+	first := &event.Event{PID: 1, Tid: 10, Tags: event.Tags{"desc": "archrabbit"}}
 	var tests = []struct {
 		name    string
 		evt     *event.Event
 		chain   []*event.Event
 		matches bool
 	}{
-		{"bound fields match", &event.Event{PID: 2, Tid: 11, Host: "archrabbit"}, []*event.Event{first}, true},
-		{"bound field differs", &event.Event{PID: 2, Tid: 11, Host: "bunny"}, []*event.Event{first}, false},
-		{"negated bound field", &event.Event{PID: 2, Tid: 10, Host: "archrabbit"}, []*event.Event{first}, false},
-		{"step expression fails", &event.Event{PID: 3, Tid: 11, Host: "archrabbit"}, []*event.Event{first}, false},
-		{"chain without the bound event", &event.Event{PID: 2, Tid: 11, Host: "archrabbit"}, nil, false},
+		{"bound fields match", &event.Event{PID: 2, Tid: 11, Tags: event.Tags{"desc": "archrabbit"}}, []*event.Event{first}, true},
+		{"bound field differs", &event.Event{PID: 2, Tid: 11, Tags: event.Tags{"desc": "bunny"}}, []*event.Event{first}, false},
+		{"negated bound field", &event.Event{PID: 2, Tid: 10, Tags: event.Tags{"desc": "archrabbit"}}, []*event.Event{first}, false},
+		{"step expression fails", &event.Event{PID: 3, Tid: 11, Tags: event.Tags{"desc": "archrabbit"}}, []*event.Event{first}, false},
+		{"chain without the bound event", &event.Event{PID: 2, Tid: 11, Tags: event.Tags{"desc": "archrabbit"}}, nil, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -232,14 +232,14 @@ func TestStepEvalBound(t *testing.T) {
 
 func BenchmarkStepLinkID(b *testing.B) {
 	for _, tt := range []struct{ name, expr string }{
-		{"uint64", `sequence by evt.seq |evt.pid = 1| |evt.pid = 2|`},
+		{"uint64", `sequence by evt.num |evt.pid = 1| |evt.pid = 2|`},
 		{"uint32", `sequence by evt.tid |evt.pid = 1| |evt.pid = 2|`},
-		{"string", `sequence by evt.host |evt.pid = 1| |evt.pid = 2|`},
-		{"compound", `sequence by evt.host, evt.tid |evt.pid = 1| |evt.pid = 2|`},
+		{"string", `sequence by evt.desc |evt.pid = 1| |evt.pid = 2|`},
+		{"compound", `sequence by evt.desc, evt.tid |evt.pid = 1| |evt.pid = 2|`},
 	} {
 		b.Run(tt.name, func(b *testing.B) {
 			step, evt := compileSequence(b, newTreeModel(), tt.expr).Step(1), treeEvent()
-			evt.Seq = 1 << 40
+			evt.Num = 1 << 40
 			ctx := AcquireCtx()
 			defer ctx.Release()
 			b.ReportAllocs()
@@ -253,7 +253,7 @@ func BenchmarkStepLinkID(b *testing.B) {
 func BenchmarkStepEvalBound(b *testing.B) {
 	seq := compileSequence(b, newTreeModel(), `sequence
 	|evt.pid = 1| as e1
-	|evt.pid = 859 and evt.host = $e1.evt.host|`)
+	|evt.pid = 859 and evt.desc = $e1.evt.desc|`)
 	step := seq.Step(1)
 	evt, chain := treeEvent(), []*event.Event{treeEvent()}
 	ctx := AcquireCtx()
@@ -272,22 +272,22 @@ func TestStepAcceptsAndEvalChain(t *testing.T) {
 	m := newTreeModel()
 	seq := compileSequence(t, m, `sequence
 	|evt.pid = 1| as e1
-	|evt.pid = 2 and evt.host = $e1.evt.host and evt.tid != $e1.evt.tid|`)
+	|evt.pid = 2 and evt.desc = $e1.evt.desc and evt.tid != $e1.evt.tid|`)
 	step := seq.Step(1)
 	require.NotNil(t, step.pre)
 	require.NotNil(t, step.rest)
 
-	first := &event.Event{PID: 1, Tid: 10, Host: "archrabbit"}
+	first := &event.Event{PID: 1, Tid: 10, Tags: event.Tags{"desc": "archrabbit"}}
 	ctx := AcquireCtx()
 	defer ctx.Release()
 
-	assert.False(t, step.Accepts(&event.Event{PID: 3, Tid: 11, Host: "archrabbit"}, ctx))
-	assert.Zero(t, m.calls[fields.EvtHost], "the bound conjuncts aren't evaluated for the rejected event")
+	assert.False(t, step.Accepts(&event.Event{PID: 3, Tid: 11, Tags: event.Tags{"desc": "archrabbit"}}, ctx))
+	assert.Zero(t, m.calls[fields.EvtDesc], "the bound conjuncts aren't evaluated for the rejected event")
 
-	evt := &event.Event{PID: 2, Tid: 11, Host: "archrabbit"}
+	evt := &event.Event{PID: 2, Tid: 11, Tags: event.Tags{"desc": "archrabbit"}}
 	require.True(t, step.Accepts(evt, ctx))
 	assert.True(t, step.EvalChain(evt, step.BoundValues([]*event.Event{first}), ctx))
-	assert.False(t, step.EvalChain(&event.Event{PID: 2, Tid: 11, Host: "bunny"}, step.BoundValues([]*event.Event{first}), ctx))
+	assert.False(t, step.EvalChain(&event.Event{PID: 2, Tid: 11, Tags: event.Tags{"desc": "bunny"}}, step.BoundValues([]*event.Event{first}), ctx))
 }
 
 func TestStepWithoutSplit(t *testing.T) {
@@ -295,16 +295,16 @@ func TestStepWithoutSplit(t *testing.T) {
 	// every conjunct references the chain, so there is nothing to evaluate early
 	seq := compileSequence(t, m, `sequence
 	|evt.pid = 1| as e1
-	|evt.host = $e1.evt.host and evt.tid != $e1.evt.tid|`)
+	|evt.desc = $e1.evt.desc and evt.tid != $e1.evt.tid|`)
 	step := seq.Step(1)
 	assert.Nil(t, step.pre)
 	assert.Nil(t, step.rest)
 
-	first := &event.Event{PID: 1, Tid: 10, Host: "archrabbit"}
+	first := &event.Event{PID: 1, Tid: 10, Tags: event.Tags{"desc": "archrabbit"}}
 	ctx := AcquireCtx()
 	defer ctx.Release()
 
-	evt := &event.Event{PID: 2, Tid: 11, Host: "archrabbit"}
+	evt := &event.Event{PID: 2, Tid: 11, Tags: event.Tags{"desc": "archrabbit"}}
 	assert.True(t, step.Accepts(evt, ctx))
 	assert.True(t, step.EvalChain(evt, step.BoundValues([]*event.Event{first}), ctx))
 }
@@ -312,10 +312,10 @@ func TestStepWithoutSplit(t *testing.T) {
 func TestStepBoundValues(t *testing.T) {
 	seq := compileSequence(t, newTreeModel(), `sequence
 	|evt.pid = 1| as e1
-	|evt.pid = 2 and evt.host = $e1.evt.host and evt.tid != $e1.evt.tid|`)
+	|evt.pid = 2 and evt.desc = $e1.evt.desc and evt.tid != $e1.evt.tid|`)
 	step := seq.Step(1)
 
-	first := &event.Event{PID: 1, Tid: 10, Host: "archrabbit"}
+	first := &event.Event{PID: 1, Tid: 10, Tags: event.Tags{"desc": "archrabbit"}}
 	assert.Equal(t, []any{"archrabbit", uint32(10)}, step.BoundValues([]*event.Event{first}))
 
 	// the event the field refers to isn't in the chain, so the field is left out
@@ -323,6 +323,6 @@ func TestStepBoundValues(t *testing.T) {
 	require.Len(t, vals, 2)
 	ctx := AcquireCtx()
 	defer ctx.Release()
-	assert.False(t, step.EvalChain(&event.Event{PID: 2, Tid: 11, Host: "archrabbit"}, vals, ctx))
+	assert.False(t, step.EvalChain(&event.Event{PID: 2, Tid: 11, Tags: event.Tags{"desc": "archrabbit"}}, vals, ctx))
 	assert.Empty(t, ctx.Values)
 }

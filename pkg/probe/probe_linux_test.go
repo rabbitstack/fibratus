@@ -353,9 +353,9 @@ func TestProcessLifecycle(t *testing.T) {
 
 	_, ok := p.psnap.Find(child)
 	assert.False(t, ok)
-	assert.False(t, fork.Timestamp.IsZero())
-	assert.WithinDuration(t, time.Now(), fork.Timestamp, time.Minute)
-	assert.Less(t, fork.Seq, execve.Seq)
+	assert.NotZero(t, fork.Timestamp)
+	assert.WithinDuration(t, time.Now(), fork.Time(), time.Minute)
+	assert.Less(t, fork.Num, execve.Num)
 }
 
 func TestExecveEnrichment(t *testing.T) {

@@ -41,7 +41,7 @@ func TestTransform(t *testing.T) {
 			event.NewParam(params.NetSIP, params.IPv4, params.IPAddr(net.ParseIP("127.0.0.1"))),
 			event.NewParam(params.NetDIP, params.IPv4, params.IPAddr(net.ParseIP("216.58.201.174"))),
 		),
-		Metadata: make(map[event.MetadataKey]any),
+		Tags: make(map[string]string),
 	}
 	require.NoError(t, os.Setenv("NODENAME", "archbunny"))
 	transf, err := transformers.Load(transformers.Config{Type: transformers.Tags, Transformer: Config{Tags: []Tag{{Key: "env", Value: "staging"}, {Key: "zone", Value: "dmz"}, {Key: "node", Value: "%NODENAME%"}}}})
@@ -49,9 +49,9 @@ func TestTransform(t *testing.T) {
 
 	require.NoError(t, transf.Transform(evt))
 
-	require.Len(t, evt.Metadata, 3)
+	require.Len(t, evt.Tags, 3)
 
-	assert.Equal(t, "staging", evt.Metadata["env"])
-	assert.Equal(t, "dmz", evt.Metadata["zone"])
-	assert.Equal(t, "archbunny", evt.Metadata["node"])
+	assert.Equal(t, "staging", evt.Tags["env"])
+	assert.Equal(t, "dmz", evt.Tags["zone"])
+	assert.Equal(t, "archbunny", evt.Tags["node"])
 }

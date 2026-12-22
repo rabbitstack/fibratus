@@ -869,7 +869,7 @@ func (p *Probe) handleEvent(evt *event.Event) error {
 
 	if p.linker != nil {
 		// Run periodic callstack flush
-		p.linker.doPeriodic(evt.Timestamp.UnixNano())
+		p.linker.doPeriodic(evt.Timestamp)
 	}
 
 	// State events can be bypassed in capture mode
@@ -984,7 +984,7 @@ func (p *Probe) addProcess(evt *event.Event) error {
 	if !proc.StartTime.IsZero() {
 		evt.SetParam(params.StartTime, params.Timestamp(proc.StartTime))
 	} else {
-		evt.SetParam(params.StartTime, params.Timestamp(evt.Timestamp))
+		evt.SetParam(params.StartTime, params.Timestamp(evt.Time()))
 	}
 
 	if proc.Username != "" {

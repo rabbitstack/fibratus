@@ -33,7 +33,7 @@ func TestFormatter(t *testing.T) {
 	require.NoError(t, err)
 
 	event := &Event{
-		Timestamp: time.Now(),
+		Timestamp: time.Now().UnixNano(),
 		PID:       42,
 		Tid:       43,
 		Type:      Execve,

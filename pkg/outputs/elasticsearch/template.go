@@ -34,7 +34,7 @@ const indexTemplate = `
 	},
 	"mappings": {
 		"properties": {
-			"seq": { "type": "long" },
+			"num": { "type": "long" },
 			"pid": { "type": "long" },
 			"tid": { "type": "long" },
 			"cpu": { "type": "short" },

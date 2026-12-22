@@ -22,12 +22,10 @@ import (
 	"expvar"
 	"net"
 	"os"
+	"sync"
 	"syscall"
 	"unsafe"
 )
-
-// hostname is the current host name or FQDN
-var hostname string
 
 // hostnameErrors exposes host/fqdn resolution errors
 var hostnameErrors = expvar.NewMap("hostname.errors")
@@ -39,13 +37,15 @@ var (
 	getComputerName = kernel32.NewProc("GetComputerNameExW")
 )
 
-// Get returns the host name or the FQDN of the machine.
-func Get() string {
-	if hostname != "" {
-		return hostname
-	}
-	var err error
-	hostname, err = os.Hostname()
+var get = sync.OnceValue(resolve)
+
+// Get returns the host name or the FQDN of the machine. It is resolved once, on the
+// first call.
+func Get() string { return get() }
+
+// resolve looks up the host name or the FQDN of the machine.
+func resolve() string {
+	hostname, err := os.Hostname()
 	if err != nil {
 		hostnameErrors.Add(err.Error(), 1)
 	}

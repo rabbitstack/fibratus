@@ -303,9 +303,8 @@ func targetsCurrentProcess(e *event.Event) bool {
 	return e.Params.GetPid() == uint32(os.Getpid())
 }
 
-func containsEvasion(e *event.Event, name string) bool {
-	evasions, ok := e.GetMeta(event.EvasionsKey).([]string)
-	return ok && slices.Contains(evasions, name)
+func hasFlag(e *event.Event, flag event.Flags) bool {
+	return e.Flags&flag != 0
 }
 
 // uniqueName yields a file name that can't collide with the activity of other processes.
@@ -1149,18 +1148,18 @@ func TestProbeEvasionScanner(t *testing.T) {
 		}
 	}
 
-	detects := func(path, evasionName string) func(e *event.Event) bool {
+	detects := func(path string, flag event.Flags) func(e *event.Event) bool {
 		image := strings.ToLower(filepath.Base(path))
 		return func(e *event.Event) bool {
-			if evasionName == "direct_syscall" {
-				return e.Type == event.VirtualAlloc && hasFrame(e, `\`+image) && containsEvasion(e, evasionName)
+			if flag == event.DirectSyscall {
+				return e.Type == event.VirtualAlloc && hasFrame(e, `\`+image) && hasFlag(e, flag)
 			}
-			return e.Type == event.SetThreadContext && hasFrame(e, `\`+image) && containsEvasion(e, evasionName)
+			return e.Type == event.SetThreadContext && hasFrame(e, `\`+image) && hasFlag(e, flag)
 		}
 	}
 
 	runScenarios(t, collector, []scenario{
-		{name: "direct syscall", gen: run(direct), match: detects(direct, "direct_syscall")},
-		{name: "indirect syscall", gen: run(indirect), match: detects(indirect, "indirect_syscall")},
+		{name: "direct syscall", gen: run(direct), match: detects(direct, event.DirectSyscall)},
+		{name: "indirect syscall", gen: run(indirect), match: detects(indirect, event.IndirectSyscall)},
 	})
 }

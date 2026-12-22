@@ -28,15 +28,15 @@ import (
 const (
 	// OnlyState indicates the event produces internal state
 	// and is never published to the event stream.
-	OnlyState Flags = 1 << 1
+	OnlyState InfoFlags = 1 << 1
 
 	// StateSnapshot indicates that the event is published once
 	// at startup time and populates the internal state.
-	StateSnapshot Flags = 1 << 2
+	StateSnapshot InfoFlags = 1 << 2
 
 	// WaitStack indicates that the event awaits the stack walk
 	// event that carries call stack return addresses.
-	WaitStack Flags = 1 << 3
+	WaitStack InfoFlags = 1 << 3
 )
 
 var table = [MaxEvent]Info{

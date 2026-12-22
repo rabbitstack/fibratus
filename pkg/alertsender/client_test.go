@@ -62,7 +62,7 @@ func TestClientSendAlert(t *testing.T) {
 	c := NewClient(WithSenders(func() []Sender { return []Sender{plain, md} }))
 	c.Start()
 
-	evt := &event.Event{Seq: 1, PID: 10}
+	evt := &event.Event{Num: 1, PID: 10}
 	c.SendAlert(Alert{Title: "t", Text: "**bold**", Events: []*event.Event{evt}})
 	// the caller recycles the event once the alert is sent
 	evt.PID = 99
