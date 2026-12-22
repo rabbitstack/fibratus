@@ -21,6 +21,7 @@ package event
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"runtime"
 	"testing"
@@ -812,6 +813,28 @@ func TestDecodeFile(t *testing.T) {
 			},
 		},
 		{
+			name: "FsControlFile", opcode: FsControlFileID,
+			assertions: func(t *testing.T, e *Event) {
+				assert.Equal(t, 11, e.Params.Len())
+				assert.Equal(t, uint32(0x900a4), e.Params.GetUint32ByName(params.IoControlCode))
+				assert.Equal(t, "SET_REPARSE_POINT", e.GetParamAsString(params.IoControlName))
+				assert.Equal(t, uint64(0), e.Params.GetUint64ByName(params.FileExtraInfo))
+				assert.Equal(t, uint64(0xffffa38064387990), e.Params.GetUint64ByName(params.FileKey))
+				assert.Equal(t, uint64(0xffffb388ae8210f0), e.Params.GetUint64ByName(params.FileObject))
+				assert.Equal(t, uint64(0xffffb388a894f388), e.Params.GetUint64ByName(params.FileIrpPtr))
+				assert.Equal(t, uint32(28476), e.Params.GetTid())
+			},
+			event: &Event{Params: NewParams(FsControlFile), Type: FsControlFile},
+			buf: []byte{
+				136, 243, 148, 168, 136, 179, 255, 255,
+				240, 16, 130, 174, 136, 179, 255, 255,
+				144, 121, 56, 100, 128, 163, 255, 255,
+				0, 0, 0, 0, 0, 0, 0, 0,
+				60, 111, 0, 0,
+				164, 0, 9, 0,
+			},
+		},
+		{
 			name: "DeleteFile", opcode: DeleteFileID,
 			assertions: func(t *testing.T, e *Event) {
 				assert.Equal(t, 6, e.Params.Len())
@@ -960,6 +983,40 @@ func TestDecodeFile(t *testing.T) {
 			r := initEventRecord(tt.opcode, 0, tt.buf)
 			require.NoError(t, DecodeParams(r, tt.event))
 			tt.assertions(t, tt.event)
+		})
+	}
+}
+
+func TestDecodeFsControlCode(t *testing.T) {
+	var tests = []struct {
+		code       uint32
+		name       string
+		deviceType string
+		access     string
+		function   uint32
+		method     string
+	}{
+		{0x900a4, "SET_REPARSE_POINT", "FILE_SYSTEM", "ANY", 41, "BUFFERED"},
+		{0x980c8, "SET_ZERO_DATA", "FILE_SYSTEM", "WRITE", 50, "BUFFERED"},
+		{0x9c040, "SET_COMPRESSION", "FILE_SYSTEM", "READ|WRITE", 16, "BUFFERED"},
+		{0x940cf, "QUERY_ALLOCATED_RANGES", "FILE_SYSTEM", "READ", 51, "NEITHER"},
+		{0x1400ec, "LMR_SET_LINK_TRACKING_INFORMATION", "NETWORK_FILE_SYSTEM", "ANY", 59, "BUFFERED"},
+		{0x93ffc, "", "FILE_SYSTEM", "ANY", 4095, "BUFFERED"},
+		{0xffffffff, "", "", "READ|WRITE", 0xfff, "NEITHER"},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%#x", tt.code), func(t *testing.T) {
+			buf := buildBuf(uint64(1), uint64(2), uint64(3), uint64(0), uint32(4), tt.code)
+			e := &Event{Type: FsControlFile, Params: NewParams(FsControlFile)}
+			require.NoError(t, DecodeParams(initEventRecord(FsControlFileID, 0, buf), e))
+
+			assert.Equal(t, tt.code, e.Params.GetUint32ByName(params.IoControlCode))
+			assert.Equal(t, tt.name, e.GetParamAsString(params.IoControlName))
+			assert.Equal(t, tt.deviceType, e.GetParamAsString(params.DeviceType))
+			assert.Equal(t, tt.access, e.GetParamAsString(params.IoControlAccess))
+			assert.Equal(t, tt.function, e.Params.GetUint32ByName(params.IoControlFunction))
+			assert.Equal(t, tt.method, e.GetParamAsString(params.IoControlMethod))
 		})
 	}
 }

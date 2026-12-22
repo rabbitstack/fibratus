@@ -1090,6 +1090,48 @@ func init() {
 		Field: fields.FileInfoIsDispositionDeleteFile,
 	})
 
+	RegisterEvaluator(&eval.Uint32Evaluator{
+		Get: func(ctx *eval.Context) uint32 {
+			return ctx.Evt.Params.GetUint32ByName(params.IoControlCode)
+		},
+		Field: fields.FileFsctlCode,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.IoControlName)
+		},
+		Field: fields.FileFsctlName,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.DeviceType)
+		},
+		Field: fields.FileFsctlDeviceType,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.IoControlAccess)
+		},
+		Field: fields.FileFsctlAccess,
+	})
+
+	RegisterEvaluator(&eval.Uint32Evaluator{
+		Get: func(ctx *eval.Context) uint32 {
+			return ctx.Evt.Params.GetUint32ByName(params.IoControlFunction)
+		},
+		Field: fields.FileFsctlFunction,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.IoControlMethod)
+		},
+		Field: fields.FileFsctlMethod,
+	})
+
 	RegisterEvaluator(&eval.BoolEvaluator{
 		Get: func(ctx *eval.Context) bool {
 			e := ctx.Evt

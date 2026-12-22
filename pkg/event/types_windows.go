@@ -137,6 +137,7 @@ const (
 	CreateSymbolicLinkObject
 	CreateIoDevice
 	DeviceIoControl
+	FsControlFile
 	MaxEvent // sentinel
 )
 
@@ -172,6 +173,7 @@ const (
 	DeleteFileID            uint8 = 70
 	RenameFileID            uint8 = 71
 	EnumDirectoryID         uint8 = 72
+	FsControlFileID         uint8 = 75
 	FileOpEndID             uint8 = 76
 
 	RegCreateKeyID        uint8  = 10
@@ -275,6 +277,8 @@ func TypeFromEventRecord(r *etw.EventRecord) Type {
 			return RenameFile
 		case EnumDirectoryID:
 			return EnumDirectory
+		case FsControlFileID:
+			return FsControlFile
 		case FileOpEndID:
 			return FileOpEnd
 		}
@@ -430,7 +434,7 @@ func (t Type) EventID() etw.ClassicEventID {
 // color return the colorized event type to render by the color formatter.
 func (t Type) color() string {
 	switch t {
-	case CreateFile, ReadFile, CloseFile, SetFileInformation:
+	case CreateFile, ReadFile, CloseFile, SetFileInformation, FsControlFile:
 		return colorizer.SpanBold(colorizer.Cyan, t.String())
 	case RenameFile:
 		return colorizer.SpanBold(colorizer.Amber, t.String())
@@ -495,7 +499,7 @@ func (t Type) arrow() string {
 	case TerminateProcess, TerminateThread, DeleteFile, RegDeleteKey,
 		RegDeleteValue, UnloadModule, VirtualFree, UnmapViewOfSection:
 		clr = colorizer.Red
-	case CreateProcess, CreateFile, WriteFile, RenameFile, SetFileInformation,
+	case CreateProcess, CreateFile, WriteFile, RenameFile, SetFileInformation, FsControlFile,
 		RegCreateKey, RegSetValue, CreateThread, SetThreadContext, VirtualAlloc,
 		MapViewOfSection, Connect, Accept, Send, CreateIoDevice, DeviceIoControl:
 		clr = colorizer.Amber

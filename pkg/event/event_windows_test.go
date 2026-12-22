@@ -71,3 +71,19 @@ func TestEventSummary(t *testing.T) {
 	evt.PS = nil
 	require.Equal(t, "process with <code>859</code> id opened a file <code>C:\\Windows\\system32\\user32.dll</code>", evt.Summary())
 }
+
+func TestFsControlFileSummary(t *testing.T) {
+	evt := &Event{
+		Type:   FsControlFile,
+		PS:     &pstypes.PS{Name: "cmd.exe"},
+		Params: NewParams(FsControlFile),
+	}
+	evt.SetParam(params.FilePath, params.Str(`C:\Temp\link`))
+	evt.SetParam(params.IoControlCode, params.U32(0x900a4))
+	evt.SetParam(params.IoControlName, params.U32(0x900a4))
+	require.Equal(t, `<code>cmd.exe</code> sent <code>SET_REPARSE_POINT</code> control code to <code>C:\Temp\link</code> file`, evt.Summary())
+
+	evt.SetParam(params.IoControlCode, params.U32(0x93ffc))
+	evt.SetParam(params.IoControlName, params.U32(0x93ffc))
+	require.Equal(t, `<code>cmd.exe</code> sent <code>606204</code> control code to <code>C:\Temp\link</code> file`, evt.Summary())
+}

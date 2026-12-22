@@ -953,6 +953,21 @@ func TestFileInfoFromFCB(t *testing.T) {
 		assert.Equal(t, uint64(1), p.stats.FileObjectsUnresolved.Load())
 	})
 
+	t.Run("file system control", func(t *testing.T) {
+		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+		pub := &fakePublisher{t: t}
+		p.filePathResolver[object] = FileInfo{Path: path, Type: fs.Regular}
+
+		// irp, object, key, extra info, tid, control code
+		fsctl := fileRecord(t, event.FsControlFileID, le(uint64(1), object, key, uint64(0), uint32(1), uint32(windows.FSCTL_SET_SPARSE)))
+		require.NoError(t, p.ProcessEvent(fsctl, pub))
+
+		require.Len(t, pub.events, 1)
+		assert.Equal(t, path, pub.events[0].GetParamAsString(params.FilePath))
+		assert.Equal(t, uint32(fs.Regular), pub.events[0].Params.GetUint32ByName(params.FileType))
+		assert.Equal(t, "SET_SPARSE", pub.events[0].GetParamAsString(params.IoControlName))
+	})
+
 	t.Run("directory enumeration joins the file name", func(t *testing.T) {
 		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
 		pub := &fakePublisher{t: t}
