@@ -80,12 +80,17 @@ type Config struct {
 	// waits for delivery.
 	FlushInterval time.Duration
 
-	// Lag is the longest an event can wait before it is delivered. In other words
-	// the largest FlushTimer among the sources plus scheduling jitter. A quiet
-	// source is assumed to hold events newer than now-Lag, so it holds the
-	// watermark back by at most Lag. Worst-case emission latency is about
-	// Lag+Slack, and MaxPending must cover peak rate x (Lag+Slack).
+	// Lag is the longest a caught up source takes to deliver an event. A quiet
+	// source whose newest event arrived within Lag of its timestamp is assumed
+	// to hold nothing older than now-Lag, so it holds the watermark back by at
+	// most Lag.
 	Lag time.Duration
+
+	// MaxLag is how long a source that is behind, or hasn't delivered anything
+	// yet, holds the watermark back. Zero means Lag. Worst-case emission
+	// latency is about MaxLag+Slack, and MaxPending must cover peak rate x
+	// (MaxLag+Slack).
+	MaxLag time.Duration
 
 	// OnLate, if set, is called (under the pipeline lock keep it fast) for
 	// events that arrive behind the released stream. behind and delay are in
@@ -136,6 +141,8 @@ func (c *Config) validate() error {
 		return errors.New("pipeline: FlushInterval must be > 0")
 	case c.Lag <= 0:
 		return errors.New("pipeline: Lag must be > 0")
+	case c.MaxLag != 0 && c.MaxLag < c.Lag:
+		return errors.New("pipeline: MaxLag must be 0 or >= Lag")
 	}
 	return nil
 }
@@ -203,6 +210,7 @@ func New(cfg Config) (*Pipeline, error) {
 		Sources:    cfg.Sources,
 		Slack:      int64(cfg.Slack),
 		Lag:        int64(cfg.Lag),
+		MaxLag:     int64(cfg.MaxLag),
 		MaxPending: cfg.MaxPending,
 		ForceBatch: cfg.BatchSize,
 	})

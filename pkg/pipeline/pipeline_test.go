@@ -63,13 +63,18 @@ func (c *collector) Handle(ev *event.Event) {
 	c.in.Add(-1)
 }
 
+// testNow is the frozen clock of the test pipeline. It is later than every
+// test timestamp, so no frontier is capped, and an hour of Lag keeps every
+// floor at zero.
+const testNow = int64(time.Hour)
+
 func newTestPipeline(t *testing.T, sources int, c Sink, mod func(*Config)) *Pipeline {
 	t.Helper()
 	cfg := DefaultConfig(sources)
 	cfg.Sink = c
 	cfg.Slack = 0
 	cfg.Lag = time.Hour // a quiet source holds the watermark unless a test says otherwise
-	cfg.Clock = func() int64 { return 0 }
+	cfg.Clock = func() int64 { return testNow }
 	if mod != nil {
 		mod(&cfg)
 	}
@@ -478,6 +483,8 @@ func TestConfigValidation(t *testing.T) {
 		"no lag":     func(c *Config) { c.Lag = 0 },
 		"no flush":   func(c *Config) { c.FlushInterval = 0 },
 		"no batch":   func(c *Config) { c.BatchSize = 0 },
+		"max lag":    func(c *Config) { c.MaxLag = c.Lag - 1 },
+		"negative":   func(c *Config) { c.MaxLag = -1 },
 	} {
 		c := ok
 		mod(&c)
