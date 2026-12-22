@@ -146,6 +146,62 @@ func TestFormat(t *testing.T) {
 	}
 }
 
+func TestFormatPrefix(t *testing.T) {
+	const sid = "S-1-5-21-2271034452-2606270099-984871569-500"
+	tests := []struct {
+		path   string
+		prefix string
+		ok     bool
+	}{
+		{path: `\REGISTRY\MACHINE\SYSTEM\CurrentControlSet`, prefix: `HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\`, ok: true},
+		{path: `\Registry\Machine\Software\Microsoft`, prefix: `HKEY_LOCAL_MACHINE\Software\Microsoft\`, ok: true},
+		{path: `\REGISTRY\MACHINE\SOFTWARE\CLASSES\CLSID`, prefix: `HKEY_CLASSES_ROOT\CLSID\`, ok: true},
+		{path: `\REGISTRY\USER\S-1-5-18\Software`, prefix: `HKEY_USERS\S-1-5-18\Software\`, ok: true},
+		{path: `\REGISTRY\USER\S-1-5-18`, prefix: `HKEY_USERS\S-1-5-18\`, ok: true},
+		{path: `\REGISTRY\USER\` + sid + `\Software`, prefix: `HKEY_CURRENT_USER\Software\`, ok: true},
+		{path: `\REGISTRY\USER\` + sid + `_Classes\CLSID`, prefix: `HKEY_CURRENT_USER\Software\Classes\CLSID\`, ok: true},
+		{path: `\REGISTRY\A\{1F2D}`, prefix: `\REGISTRY\A\{1F2D}\`, ok: true},
+		{path: `\REGISTRY\MACHINE\SOFTWARE`},
+		{path: `\REGISTRY\MACHINE`},
+		{path: `\Registry`},
+		{path: ``},
+		{path: `\REGISTRY\MACHINE\SOFTWARE\CLASSES`},
+		{path: `\REGISTRY\USER`},
+		{path: `\REGISTRY\USER\` + sid},
+		{path: `\REGISTRY\USER\` + sid + `_Classes`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			prefix, ok := FormatPrefix(tt.path)
+			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.prefix, prefix)
+		})
+	}
+}
+
+func FuzzFormatPrefix(f *testing.F) {
+	paths := []string{
+		``, `\`, `\REGISTRY`, `\REGISTRY\MACHINE`, `\REGISTRY\MACHINE\SOFTWARE`, `\registry\machine\software\classes`,
+		`\REGISTRY\MACHINE\SYSTEM`, `\REGISTRY\MACHINEX`, `\REGISTRY\COMROOT`, `\REGISTRY\COMROOT\CLASSES\CLSID`,
+		`\REGISTRY\USER`, `\REGISTRY\USER\` + loggedSID, `\REGISTRY\USER\` + loggedSID + `_Classes`,
+		`\REGISTRY\USER\` + loggedSID + `\_Classes`, `\REGISTRY\USER\S-1-5-18`, `\REGISTRY\USER\.DEFAULT`, `\REGISTRY\A`,
+	}
+	names := []string{``, `x`, `SOFTWARE`, `SOFTWARE\Classes\CLSID`, `CLASSES`, `MACHINE`, `USER\` + loggedSID, `COMROOT\CLASSES`,
+		loggedSID, loggedSID + `_Classes`, `_Classes`, `_Classes\.txt`, `_ClassesX`, `\`}
+	for _, p := range paths {
+		for _, n := range names {
+			f.Add(p, n)
+		}
+	}
+	f.Fuzz(func(t *testing.T, path, name string) {
+		prefix, ok := FormatPrefix(path)
+		if !ok {
+			return
+		}
+		require.Equal(t, Format(path+`\`+name), prefix+name, "prefix %q", prefix)
+	})
+}
+
 func TestSplitKeyKeepsSID(t *testing.T) {
 	root, sub := splitKey(`\REGISTRY\USER\S-1-5-21-1-2-3-1001\Software\Fibratus`)
 	assert.Equal(t, Users, root)

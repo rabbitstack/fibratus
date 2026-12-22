@@ -19,10 +19,13 @@
 package utf16
 
 import (
-	"github.com/stretchr/testify/require"
+	"encoding/binary"
 	"math/rand"
 	"testing"
 	"unicode/utf16"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDecode(t *testing.T) {
@@ -37,6 +40,69 @@ func TestDecode(t *testing.T) {
 	s := []rune("Do you want café?")
 	encoded := utf16.Encode(s)
 	require.Equal(t, "Do you want café?", Decode(encoded))
+}
+
+func TestDecodePrefixed(t *testing.T) {
+	tests := []struct {
+		name   string
+		prefix string
+		in     []uint16
+		want   string
+	}{
+		{name: "empty", prefix: `HKEY_LOCAL_MACHINE\`, in: nil, want: `HKEY_LOCAL_MACHINE\`},
+		{name: "ascii", prefix: `HKEY_LOCAL_MACHINE\`, in: utf16.Encode([]rune("SOFTWARE")), want: `HKEY_LOCAL_MACHINE\SOFTWARE`},
+		{name: "no prefix", prefix: "", in: utf16.Encode([]rune("café")), want: "café"},
+		{name: "two bytes", prefix: "a", in: []uint16{0xe9}, want: "aé"},
+		{name: "three bytes", prefix: "a", in: []uint16{0x4e16}, want: "a世"},
+		{name: "surrogate pair", prefix: "a", in: utf16.Encode([]rune("😀")), want: "a😀"},
+		{name: "lone high surrogate", prefix: "a", in: []uint16{0xd800, 'b'}, want: "a\uFFFDb"},
+		{name: "lone low surrogate", prefix: "a", in: []uint16{0xdc00}, want: "a\uFFFD"},
+		{name: "high surrogate at the end", prefix: "a", in: []uint16{'b', 0xdbff}, want: "ab\uFFFD"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := DecodePrefixed(tt.prefix, tt.in)
+			assert.Equal(t, tt.want, got)
+			assert.Len(t, got, len(tt.prefix)+decodedLen(tt.in))
+		})
+	}
+}
+
+func TestDecodePrefixedAllocatesOnce(t *testing.T) {
+	in := utf16.Encode([]rune("Microsoft\\Windows\\CurrentVersion\\Run"))
+	allocs := testing.AllocsPerRun(100, func() { _ = DecodePrefixed(`HKEY_LOCAL_MACHINE\SOFTWARE\`, in) })
+	assert.EqualValues(t, 1, allocs)
+}
+
+func FuzzDecodePrefixed(f *testing.F) {
+	f.Add("prefix", []byte("p\x00a\x00t\x00h\x00"))
+	f.Add("", []byte{0x00, 0xd8, 0x00, 0xdc})
+	f.Add("x", []byte{0x00, 0xdc, 0x41, 0x00})
+	f.Add("x", []byte{0x3d, 0xd8})
+	f.Fuzz(func(t *testing.T, prefix string, b []byte) {
+		in := make([]uint16, len(b)/2)
+		for i := range in {
+			in[i] = binary.LittleEndian.Uint16(b[2*i:])
+		}
+		require.Equal(t, prefix+string(utf16.Decode(in)), DecodePrefixed(prefix, in))
+	})
+}
+
+func BenchmarkDecodePrefixed(b *testing.B) {
+	prefix := `HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\`
+	in := utf16.Encode([]rune("Explorer\\Shell Folders"))
+	b.Run("concat", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_ = prefix + Decode(in)
+		}
+	})
+	b.Run("prefixed", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_ = DecodePrefixed(prefix, in)
+		}
+	})
 }
 
 func BenchmarkStdlibDecode(b *testing.B) {

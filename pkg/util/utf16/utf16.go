@@ -24,6 +24,7 @@ package utf16
 import (
 	"encoding/binary"
 	"unicode/utf8"
+	"unsafe"
 )
 
 const (
@@ -43,10 +44,48 @@ func Decode(p []uint16) string {
 	if n == 0 {
 		return ""
 	}
+	return string(appendDecoded(make([]byte, 0, n*2), p))
+}
 
-	s := make([]byte, 0, n*2)
+// DecodePrefixed returns prefix followed by the UTF-8 form of p. It sizes the
+// string exactly and builds it in a single allocation, where concatenating
+// the prefix with the decoded string would take three.
+func DecodePrefixed(prefix string, p []uint16) string {
+	if len(p) == 0 {
+		return prefix
+	}
+	b := make([]byte, len(prefix), len(prefix)+decodedLen(p))
+	copy(b, prefix)
+	b = appendDecoded(b, p)
+	// b is not reachable from anywhere else, so it can't change under the string
+	return unsafe.String(unsafe.SliceData(b), len(b))
+}
 
+// decodedLen returns the length of the UTF-8 form of p. It mirrors
+// appendDecoded, unpaired surrogates included.
+func decodedLen(p []uint16) int {
+	n := 0
 	for i := 0; i < len(p); i++ {
+		r := rune(p[i])
+		switch {
+		case r <= 0x7F:
+			n++
+		case isHighSurrogate(r) && i+1 < len(p) && isLowSurrogate(rune(p[i+1])):
+			i++
+			n += 4
+		case r < 0x800:
+			n += 2
+		default:
+			n += 3 // the rest of the BMP, and utf8.RuneError for a lone surrogate
+		}
+	}
+	return n
+}
+
+// appendDecoded appends the UTF-8 form of p to s.
+func appendDecoded(s []byte, p []uint16) []byte {
+	n := len(p)
+	for i := 0; i < n; i++ {
 		// ascii fast-path (0x0000–0x007F)
 		if p[i] <= 0x7F {
 			s = append(s, byte(p[i]))
@@ -74,8 +113,7 @@ func Decode(p []uint16) string {
 			s = utf8.AppendRune(s, utf8.RuneError)
 		}
 	}
-
-	return string(s)
+	return s
 }
 
 // BytesToString converts the UTF16-encoded byte buffer to string.

@@ -184,6 +184,39 @@ func Format(path string) string {
 	return root.String() + `\` + subkey
 }
 
+// roots are the native prefixes Format maps to a root key.
+var roots = [...]string{machineRoot, machineClasses, comrootClasses, userRoot}
+
+// FormatPrefix formats a native key path that names are appended to, such as
+// the key that relative key names and value names are resolved against. The
+// result ends with a separator, and appending a name to it gives what Format
+// gives for the full path. It reports false if the name can change how the
+// path formats, so the full path has to go through Format.
+func FormatPrefix(path string) (string, bool) {
+	for _, root := range roots {
+		// \REGISTRY\MACHINE\SOFTWARE plus CLASSES makes another root
+		if len(root) > len(path) && root[len(path)] == '\\' && strings.EqualFold(root[:len(path)], path) {
+			return "", false
+		}
+	}
+	root, subkey := splitKey(path)
+	if root != Invalid && subkey == "" {
+		return "", false // Format drops the separator an empty name leaves on a root
+	}
+	if root == Users && !strings.Contains(subkey, `\`) {
+		// the user hive is remapped by the SID and the _Classes key after it
+		if r, _ := remapUserHive(subkey); r == CurrentUser {
+			return "", false
+		}
+	}
+	const name = "x"
+	full := Format(path + `\` + name)
+	if !strings.HasSuffix(full, `\`+name) {
+		return "", false
+	}
+	return full[:len(full)-len(name)], true
+}
+
 func isSID(s string) bool {
 	return len(s) > 2 && (s[0] == 'S' || s[0] == 's') && s[1] == '-'
 }
