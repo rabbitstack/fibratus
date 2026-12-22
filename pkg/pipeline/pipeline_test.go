@@ -386,9 +386,7 @@ func TestAfterCloseNothingIsAccepted(t *testing.T) {
 	if err := put(t, p, 0, time.Now().Unix(), 1023); !errors.Is(err, ErrClosed) {
 		t.Fatalf("published after close = %v", err)
 	}
-	ev := p.pool.get()
-	ev.Timestamp = time.Unix(0, 1)
-	p.Publish(0, ev)
+	p.Publish(0, &event.Event{Timestamp: time.Unix(0, 1)})
 	if c.n.Load() != 0 || p.Stats().Reorder.Pending != 0 {
 		t.Fatal("late publish was delivered or leaked")
 	}
@@ -436,12 +434,12 @@ func TestCloseRacingPublishers(t *testing.T) {
 }
 
 func TestRecycleReleasesCallstack(t *testing.T) {
-	pl := newPool()
-	big, small := pl.get(), pl.get()
+	var s stage
+	big, small := s.get(), s.get()
 	big.Callstack = make([]callstack.Frame, 0, 1000)
 	small.Callstack.Init(8)
-	pl.put(big)
-	pl.put(small)
+	s.put(big)
+	s.put(small)
 	if big.Callstack != nil || small.Callstack != nil {
 		t.Fatalf("recycled events kept frames: cap(big)=%d cap(small)=%d", cap(big.Callstack), cap(small.Callstack))
 	}

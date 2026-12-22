@@ -147,7 +147,7 @@ func (c *Config) validate() error {
 	return nil
 }
 
-// Pipeline owns the pool, the reorderer and the drainer.
+// Pipeline owns the events, the reorderer and the drainer.
 //
 // The drainer is the only goroutine that runs the sink. The sources never
 // do, so a slow sink holds a source back only through Acquire, and a source
@@ -164,7 +164,6 @@ type Pipeline struct {
 	cfg     Config
 	clock   func() int64
 	sink    Sink
-	pool    *pool
 	sources []sourceStats
 
 	stages []stage
@@ -176,9 +175,12 @@ type Pipeline struct {
 	pending     atomic.Int64 // events published and not yet released, read lock-free by Acquire
 	maxPending  int64
 
-	batch   []*event.Event // drainer-owned scratch
-	spare   [][]staged     // drainer-owned, swapped with the stages
-	emitSeq uint64
+	batch    []*event.Event // drainer-owned scratch
+	spare    [][]staged     // drainer-owned, swapped with the stages
+	recycled []*event.Event // drainer-owned, delivered since the last collection
+	turn     int            // the stage whose free list is topped up first
+	trimmed  int64          // when the free lists were last trimmed
+	emitSeq  uint64
 
 	wake      chan struct{} // nudges the drainer when a source runs out of room
 	started   atomic.Bool
@@ -199,14 +201,14 @@ func New(cfg Config) (*Pipeline, error) {
 		clock = func() int64 { return time.Now().UnixNano() }
 	}
 	p := &Pipeline{
-		cfg:   cfg,
-		clock: clock,
-		sink:  cfg.Sink,
-		pool:  newPool(),
-		batch: make([]*event.Event, cfg.BatchSize),
-		wake:  make(chan struct{}, 1),
-		quit:  make(chan struct{}),
-		done:  make(chan struct{}),
+		cfg:      cfg,
+		clock:    clock,
+		sink:     cfg.Sink,
+		batch:    make([]*event.Event, cfg.BatchSize),
+		recycled: make([]*event.Event, 0, cfg.BatchSize),
+		wake:     make(chan struct{}, 1),
+		quit:     make(chan struct{}),
+		done:     make(chan struct{}),
 	}
 	p.sources = make([]sourceStats, cfg.Sources)
 	p.stages = make([]stage, cfg.Sources)
@@ -297,17 +299,23 @@ func (p *Pipeline) insert(sourceID SourceID, ev *event.Event) {
 		return
 	}
 	if !p.stages[sourceID].add(ev, ev.Timestamp.UnixNano(), p.clock(), &p.closed) {
-		p.pool.put(ev) // a callback that outlived the sources' shutdown
+		p.stages[sourceID].put(ev) // a callback that outlived the sources' shutdown
 		return
 	}
 	p.pending.Add(1)
 }
 
-// collect moves the staged events into the reorderer. Only the drainer, or
-// Close once the drainer has stopped, may call it, with mu held.
+// collect moves the staged events into the reorderer and hands the delivered
+// events back to the sources. Only the drainer, or Close once the drainer has
+// stopped, may call it, with mu held.
 func (p *Pipeline) collect() {
-	for i := range p.stages {
-		events := p.stages[i].swap(p.spare[i][:0])
+	recycled := p.recycled
+	// rotate the first stage so no source is always the one left short
+	p.turn = (p.turn + 1) % len(p.stages)
+	for k := range p.stages {
+		i := (p.turn + k) % len(p.stages)
+		var events []staged
+		events, recycled = p.stages[i].swap(p.spare[i][:0], recycled)
 		for _, s := range events {
 			p.ro.add(SourceID(i), s.ev, s.ts, s.now)
 		}
@@ -317,6 +325,9 @@ func (p *Pipeline) collect() {
 		}
 		p.spare[i] = events
 	}
+	// the sources have what they need, the rest goes to the garbage collector
+	clear(p.recycled[:cap(p.recycled)])
+	p.recycled = p.recycled[:0]
 	if l := p.ro.Len(); l > p.pendingHigh {
 		p.pendingHigh = l
 	}
@@ -367,6 +378,12 @@ func (p *Pipeline) pop(all bool) int {
 	// read after the collection, so every event that arrived before now is
 	// in the reorderer
 	now := p.clock()
+	if now-p.trimmed >= int64(trimInterval) {
+		p.trimmed = now
+		for i := range p.stages {
+			p.stages[i].trim()
+		}
+	}
 	if !all {
 		wm = p.ro.Watermark(now)
 	}
@@ -390,7 +407,8 @@ func (p *Pipeline) dispatch(ev *event.Event) {
 	p.emitSeq++
 	ev.Seq = p.emitSeq
 	p.handle(ev)
-	p.pool.put(ev)
+	ev.Reset()
+	p.recycled = append(p.recycled, ev)
 }
 
 func (p *Pipeline) handle(ev *event.Event) {
@@ -468,7 +486,7 @@ func (p *Pipeline) Acquire(sourceID SourceID) *event.Event {
 		return nil
 	}
 	s.acquired.Add(1)
-	return p.pool.get()
+	return p.stages[sourceID].get()
 }
 
 // Publish hands an event to the reorderer. The event belongs to the
@@ -481,5 +499,5 @@ func (p *Pipeline) Publish(sourceID SourceID, ev *event.Event) {
 // Release gives back an acquired event without publishing it.
 func (p *Pipeline) Release(sourceID SourceID, ev *event.Event) {
 	p.sources[sourceID].abandoned.Add(1)
-	p.pool.put(ev)
+	p.stages[sourceID].put(ev)
 }
