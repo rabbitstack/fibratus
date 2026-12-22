@@ -66,14 +66,14 @@ type Config struct {
 	BatchSize int
 
 	// Slack is the skew the reorderer tolerates before declaring an event
-	// late. IdleTimeout is how long a silent source may hold the watermark.
+	// late.
 	Slack time.Duration
 
 	// FlushInterval is the flusher's tick: the worst-case extra latency of an
 	// event when traffic is too low for Publish to drain it.
 	FlushInterval time.Duration
 
-	// Lag is the longest an event can wait before it is delivered. In other word
+	// Lag is the longest an event can wait before it is delivered. In other words
 	// the largest FlushTimer among the sources plus scheduling jitter. A quiet
 	// source is assumed to hold events newer than now-Lag, so it holds the
 	// watermark back by at most Lag. Worst-case emission latency is about

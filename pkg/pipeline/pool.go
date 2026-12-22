@@ -1,21 +1,36 @@
+/*
+ * Copyright 2026 by Nedim Sabic Sabic
+ * https://www.fibratus.io
+ * All Rights Reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package pipeline
 
 import (
 	"sync"
-	"sync/atomic"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 )
 
-// pool hands out reusable events and bounds how many are alive at once.
+// pool hands out reusable events.
 //
 // Storage is a sync.Pool. Per-P caches keep get/put contention-free between
 // the callbacks and the drainer. A recycled event keeps no call stack frames,
 // since they are pooled on their own.
 type pool struct {
-	p        sync.Pool
-	inflight atomic.Int64
-	high     atomic.Int64
+	p sync.Pool
 }
 
 func newPool() *pool {
@@ -24,12 +39,8 @@ func newPool() *pool {
 	return p
 }
 
-// get returns a reset event, or nil when MaxEvents are already alive.
+// get returns a reset event.
 func (p *pool) get() *event.Event {
-	n := p.inflight.Add(1)
-	if n > p.high.Load() {
-		p.high.Store(n)
-	}
 	return p.p.Get().(*event.Event)
 }
 
@@ -38,5 +49,4 @@ func (p *pool) get() *event.Event {
 func (p *pool) put(ev *event.Event) {
 	ev.Reset()
 	p.p.Put(ev)
-	p.inflight.Add(-1)
 }
