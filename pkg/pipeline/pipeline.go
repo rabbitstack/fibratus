@@ -151,7 +151,7 @@ type Pipeline struct {
 	cond        *sync.Cond // on mu: signalled by every pop and by Close
 	ro          *Reorderer
 	pendingHigh int
-	pending     atomic.Int64 // len(ro), written under mu, read lock-free by Acquire
+	pending     atomic.Int64 // len(ro), stored under mu by every insert and pop, read lock-free by Acquire
 	maxPending  int64
 
 	added    atomic.Uint64  // events inserted; lets a drainer detect a missed wake-up
@@ -341,6 +341,7 @@ func (p *Pipeline) pop(all bool) int {
 		n++
 	}
 	if n > 0 {
+		p.pending.Store(int64(p.ro.Len()))
 		p.cond.Broadcast() // room for blocked Acquire calls
 	}
 	p.mu.Unlock()

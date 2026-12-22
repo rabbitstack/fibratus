@@ -555,6 +555,21 @@ func TestMaxPendingBelowLagWindowForcesReleases(t *testing.T) {
 	}
 }
 
+func TestAcquireWithRoomDoesNotBlock(t *testing.T) {
+	c := &collector{t: t}
+	p := newTestPipeline(t, 2, c, func(cfg *Config) { cfg.MaxPending, cfg.BatchSize = 4, 2 })
+	for ts := int64(1); ts <= 4; ts++ { // source 1 is silent: the fourth insert forces a release
+		require.NoError(t, put(t, p, 0, ts, 0))
+	}
+	require.Equal(t, 3, p.Stats().Reorder.Pending)
+
+	ev := p.Acquire(0)
+	require.NotNil(t, ev)
+	p.Release(0, ev)
+	assert.Zero(t, p.Stats().Sources[0].Blocked, "Acquire waited for room the reorderer had")
+	p.Close()
+}
+
 func TestOnLateHookIsWired(t *testing.T) {
 	c := &collector{t: t}
 	var behind, delay atomic.Int64
