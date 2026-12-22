@@ -381,6 +381,9 @@
           "minLength": 2,
           "pattern": "[0-9]+(ms|s)"
         },
+        "boost-worker-priority": {
+          "type": "boolean"
+        },
         "blacklist": {
           "type": "object",
           "properties": {

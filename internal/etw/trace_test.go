@@ -21,13 +21,16 @@
 package etw
 
 import (
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/config"
+	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/sys/etw"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/windows"
 )
 
 func TestStartTrace(t *testing.T) {
@@ -49,6 +52,26 @@ func TestStartTrace(t *testing.T) {
 	defer trace.Stop()
 	require.Error(t, trace.Start())
 	require.True(t, trace.IsRunning())
+}
+
+func TestBoostWorkerPriority(t *testing.T) {
+	// stay on one thread to see the priority before and after
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	thread := windows.CurrentThread()
+
+	before, err := sys.GetThreadPriority(thread)
+	require.NoError(t, err)
+
+	restore := boostWorkerPriority("test")
+	raised, err := sys.GetThreadPriority(thread)
+	require.NoError(t, err)
+	assert.Equal(t, sys.ThreadPriorityAboveNormal, raised)
+
+	restore()
+	after, err := sys.GetThreadPriority(thread)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
 }
 
 func TestFlushTimer(t *testing.T) {

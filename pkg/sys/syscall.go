@@ -38,6 +38,8 @@ package sys
 //sys GetProcessIdOfThread(handle windows.Handle) (pid uint32) = kernel32.GetProcessIdOfThread
 //sys CreateThread(attributes *windows.SecurityAttributes, stackSize uint, startAddress uintptr, param uintptr, creationFlags uint32, threadID *uint32) (handle windows.Handle) = kernel32.CreateThread
 //sys TerminateThread(handle windows.Handle, exitCode uint32) (err error) = kernel32.TerminateThread
+//sys GetThreadPriority(handle windows.Handle) (priority int32, err error) [failretval==threadPriorityErrorReturn] = kernel32.GetThreadPriority
+//sys SetThreadPriority(handle windows.Handle, priority int32) (err error) = kernel32.SetThreadPriority
 
 // File Functions
 //sys pathIsDirectory(path *uint16) (isDirectory bool) = shlwapi.PathIsDirectoryW

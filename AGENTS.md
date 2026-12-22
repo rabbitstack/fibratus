@@ -89,6 +89,7 @@ Windows (`make.bat`, from PowerShell; select features with `$env:TAGS="filament,
 ./make lint
 ```
 
+- Tests for a source file live in its matching `<file>_test.go` (`trace.go` in `trace_test.go`). Don't create a separate test file per function.
 - Add or update tests with every change. Use `testify` (`require`/`assert`) and table-driven subtests. Add benchmarks for hot-path code and fuzz targets for parsers (see Sensor principles).
 - Integration tests live in `*_integration_test.go` (build tag `integration` on both platforms). Probe tests use the fixtures in `pkg/probe/_fixtures`.
 - Lint config is `.golangci.yml`. Leave no new findings.

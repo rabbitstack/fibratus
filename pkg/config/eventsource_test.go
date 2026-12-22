@@ -22,6 +22,7 @@
 package config
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -67,6 +68,46 @@ func TestEventSourceConfig(t *testing.T) {
 	assert.False(t, c.EventSource.HasDropType(event.CloseFile))
 
 	assert.Equal(t, 250*time.Millisecond, c.EventSource.FlushTimer)
+}
+
+func TestBoostWorkerPriority(t *testing.T) {
+	var tests = []struct {
+		name  string
+		flags []string
+		want  bool
+	}{
+		{"raised by default", nil, true},
+		{"turned off", []string{"--eventsource.boost-worker-priority=false"}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := NewWithOpts(WithRun())
+			require.NoError(t, c.flags.Parse(tt.flags))
+			require.NoError(t, c.viper.BindPFlags(c.flags))
+			require.NoError(t, c.Init())
+			assert.Equal(t, tt.want, c.EventSource.BoostWorkerPriority)
+		})
+	}
+}
+
+func TestBoostWorkerPrioritySchema(t *testing.T) {
+	var tests = []struct {
+		value any
+		valid bool
+	}{
+		{true, true},
+		{false, true},
+		{"yes", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprint(tt.value), func(t *testing.T) {
+			m := map[string]any{"eventsource": map[string]any{"boost-worker-priority": tt.value}}
+			valid, errs := validate(configSchema, m)
+			assert.Equal(t, tt.valid, valid, errs)
+		})
+	}
 }
 
 func TestFlushIntervalSchema(t *testing.T) {

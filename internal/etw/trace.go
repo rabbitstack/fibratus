@@ -28,6 +28,7 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/config"
 	errs "github.com/rabbitstack/fibratus/pkg/errors"
+	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/sys/etw"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/windows"
@@ -198,10 +199,41 @@ func (t *trace) Process(callback EventCallback, errs chan error) {
 	}
 	t.errs = errs
 	t.callback = callback
+	if t.config.EventSource.BoostWorkerPriority {
+		defer boostWorkerPriority(t.name)()
+	}
 	// the reader of errs may be gone at shutdown, so never block the exit
 	select {
 	case t.errs <- etw.ProcessTrace(t.traceHandle):
 	default:
+	}
+}
+
+// boostWorkerPriority locks the goroutine to its thread and raises the thread
+// priority above normal. ProcessTrace runs the event callbacks on the thread
+// that calls it, so the thread competes better with the host's workloads and
+// drains the session buffers before they fill. The returned function restores
+// the priority and unlocks the thread.
+func boostWorkerPriority(name string) func() {
+	runtime.LockOSThread()
+	thread := windows.CurrentThread()
+	prev, err := sys.GetThreadPriority(thread)
+	if err == nil {
+		err = sys.SetThreadPriority(thread, sys.ThreadPriorityAboveNormal)
+	}
+	if err != nil {
+		runtime.UnlockOSThread()
+		log.Warnf("unable to raise the priority of the %s trace consumer thread: %v", name, err)
+		return func() {}
+	}
+	return func() {
+		if err := sys.SetThreadPriority(thread, prev); err != nil {
+			// staying locked ends the thread with the goroutine, so the
+			// scheduler never gets a thread with a raised priority back
+			log.Warnf("unable to restore the priority of the %s trace consumer thread: %v", name, err)
+			return
+		}
+		runtime.UnlockOSThread()
 	}
 }
 
