@@ -20,6 +20,7 @@ package pipeline
 
 import (
 	"errors"
+	"expvar"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -31,6 +32,12 @@ import (
 
 // ErrClosed is returned by Acquire/Publish after Close.
 var ErrClosed = errors.New("pipeline is closed")
+
+var (
+	expvarOnce sync.Once
+	// expvarPipeline is the pipeline whose statistics the expvar reports.
+	expvarPipeline atomic.Pointer[Pipeline]
+)
 
 // Sink is the single consumer of the pipeline: the Probe implements it and
 // distributes the events to the other handlers.
@@ -251,6 +258,16 @@ func (p *Pipeline) Stats() Stats {
 	return s
 }
 
+// ExpvarPublish exposes the pipeline statistics under the pipeline variable.
+// Expvar names are global and can only be published once, so the pipeline that
+// called it last is the one reported.
+func (p *Pipeline) ExpvarPublish() {
+	expvarPipeline.Store(p)
+	expvarOnce.Do(func() {
+		expvar.Publish("pipeline", expvar.Func(func() any { return expvarPipeline.Load().Stats() }))
+	})
+}
+
 func (p *Pipeline) insert(sourceID SourceID, ev *event.Event) {
 	now := p.clock()
 	p.mu.Lock()
@@ -369,12 +386,12 @@ func (p *Pipeline) handle(ev *event.Event) {
 
 // SourceStats are the per-source counters.
 type SourceStats struct {
-	ID         SourceID
-	Acquired   uint64        // events handed out
-	Published  uint64        // events handed to the reorderer
-	Abandoned  uint64        // acquired but released unpublished
-	Blocked    uint64        // Acquire calls that had to wait for room
-	BlockedFor time.Duration // total time spent waiting
+	ID         SourceID      `json:"id"`
+	Acquired   uint64        `json:"acquired"`   // events handed out
+	Published  uint64        `json:"published"`  // events handed to the reorderer
+	Abandoned  uint64        `json:"abandoned"`  // acquired but released unpublished
+	Blocked    uint64        `json:"blocked"`    // Acquire calls that had to wait for room
+	BlockedFor time.Duration `json:"blocked.ns"` // total time spent waiting
 }
 
 // sourceStats holds one event source counters. The padding keeps each source on

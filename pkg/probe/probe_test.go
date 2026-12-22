@@ -19,10 +19,13 @@
 package probe
 
 import (
+	"encoding/json"
+	"expvar"
 	"testing"
 
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/pipeline"
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	log "github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
@@ -88,4 +91,25 @@ func TestFullConsumerQueueIsNotOfferedAClone(t *testing.T) {
 	assert.Zero(t, allocs)
 	dropped, _ := p.consumerLoad()
 	assert.Equal(t, uint64(101), dropped)
+}
+
+func TestPipelineStatsArePublished(t *testing.T) {
+	cfg := pipeline.DefaultConfig(2)
+	cfg.Sink = pipeline.SinkFunc(func(*event.Event) {})
+	pl, err := pipeline.New(cfg)
+	require.NoError(t, err)
+	defer pl.Close()
+	pl.ExpvarPublish()
+
+	v := expvar.Get("pipeline")
+	require.NotNil(t, v)
+	var stats map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(v.String()), &stats))
+	for _, key := range []string{"sources", "reorder", "pending.high", "panics"} {
+		assert.Contains(t, stats, key)
+	}
+	var sources []map[string]any
+	require.NoError(t, json.Unmarshal(stats["sources"], &sources))
+	require.Len(t, sources, 2)
+	assert.Contains(t, sources[1], "blocked.ns")
 }

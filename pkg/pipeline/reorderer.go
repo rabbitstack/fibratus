@@ -87,10 +87,10 @@ func (h *eventHeap) pop() node {
 
 // ReorderStats are the reorderer's counters.
 type ReorderStats struct {
-	Emitted uint64 // events released downstream
-	Late    uint64 // events that arrived after a later one was already released
-	Forced  uint64 // events released early because the heap hit MaxPending
-	Pending int    // events currently held back
+	Emitted uint64 `json:"emitted"` // events released downstream
+	Late    uint64 `json:"late"`    // events that arrived after a later one was already released
+	Forced  uint64 `json:"forced"`  // events released early because the heap hit MaxPending
+	Pending int    `json:"pending"` // events currently held back
 }
 
 // LateHook is invoked from Add when an event arrives behind the released
