@@ -105,7 +105,7 @@ type Probe struct {
 	filePathResolver map[uint64]FileInfo              // maps file object pointer to file info
 	fcbPathResolver  *expirable.LRU[uint64, FileInfo] // maps FCB (File Control Block) pointer to file info
 
-	kcbPathResolver map[uint64]string // maps KCB (Key Control Block) pointer to registry path
+	kcbPathResolver map[uint64]kcbPath // maps KCB (Key Control Block) pointer to registry path
 
 	// deviceStore resolves device object names for I/O control events
 	deviceStore *device.Store
@@ -418,8 +418,7 @@ func (p *Probe) ProcessEvent(rec *etw.EventRecord, pub TracePublisher) error {
 			p.stats.KCBRundowns.Add(1)
 		}
 		kcb := rec.ReadUint64(16)
-		path := rec.ConsumeUTF16String(24)
-		p.kcbPathResolver[kcb] = path
+		p.kcbPathResolver[kcb] = newKCBPath(rec.ConsumeUTF16String(24))
 		return nil
 	case event.RegDeleteKCB:
 		kcb := rec.ReadUint64(16)
@@ -725,13 +724,30 @@ func (p *Probe) resolveKCBPath(rec *etw.EventRecord) string {
 		return path
 	}
 
-	path := utf16.Decode(pathUTF16)
 	if base, exists := p.kcbPathResolver[kcb]; exists {
-		return key.Format(base + `\` + path)
+		if base.formatted {
+			return utf16.DecodePrefixed(base.path, pathUTF16)
+		}
+		return key.Format(base.path + `\` + utf16.Decode(pathUTF16))
 	}
 
 	p.stats.KCBUnresolved.Add(1)
-	return path
+	return utf16.Decode(pathUTF16)
+}
+
+// kcbPath is the registry path of a KCB, which relative key names and value
+// names are appended to. The path is formatted once when the KCB is created,
+// unless the name can change the formatted root.
+type kcbPath struct {
+	path      string // the formatted path with a trailing separator, or the native path
+	formatted bool
+}
+
+func newKCBPath(native string) kcbPath {
+	if prefix, ok := key.FormatPrefix(native); ok {
+		return kcbPath{path: prefix, formatted: true}
+	}
+	return kcbPath{path: native}
 }
 
 // addIODevice registers the name of the created device object. Unnamed device
@@ -1213,7 +1229,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, super
 		errs:             make(chan error, 200),
 		filePathResolver: make(map[uint64]FileInfo),
 		fcbPathResolver:  expirable.NewLRU[uint64, FileInfo](3000, nil, time.Minute*10),
-		kcbPathResolver:  make(map[uint64]string),
+		kcbPathResolver:  make(map[uint64]kcbPath),
 
 		filePathStringCache: stringcache.New(),
 		kcbPathStringCache:  stringcache.New(),

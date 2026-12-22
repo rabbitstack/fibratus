@@ -110,7 +110,7 @@ func testConfig() *config.Config {
 }
 
 // newTestProbe builds a probe whose trace sessions are never started.
-func newTestProbe(t *testing.T, cfg *config.Config, psnap ps.Snapshotter) *Probe {
+func newTestProbe(t testing.TB, cfg *config.Config, psnap ps.Snapshotter) *Probe {
 	t.Helper()
 	p, err := New(context.Background(), psnap, cfg, nil)
 	require.NoError(t, err)
@@ -148,7 +148,7 @@ func le(values ...any) []byte {
 	return b.Bytes()
 }
 
-func newRecord(t *testing.T, provider windows.GUID, opcode uint8, id uint16, buf []byte) *etw.EventRecord {
+func newRecord(t testing.TB, provider windows.GUID, opcode uint8, id uint16, buf []byte) *etw.EventRecord {
 	t.Helper()
 	b := bytes.Clone(buf)
 	r := &etw.EventRecord{}
@@ -610,7 +610,7 @@ func TestProcessEventKCBState(t *testing.T) {
 	}
 
 	require.NoError(t, p.ProcessEvent(rec(event.RegCreateKCBID), pub))
-	assert.Equal(t, `\REGISTRY\MACHINE`, p.kcbPathResolver[kcb])
+	assert.Equal(t, kcbPath{path: `\REGISTRY\MACHINE`}, p.kcbPathResolver[kcb], "a root is formatted with the name")
 	assert.Zero(t, p.stats.KCBRundowns.Load())
 
 	require.NoError(t, p.ProcessEvent(rec(event.RegDeleteKCBID), pub))
@@ -634,6 +634,9 @@ func TestResolveKCBPath(t *testing.T) {
 	}{
 		{"full key name", nil, 0, `\REGISTRY\MACHINE\SYSTEM\Setup`, `HKEY_LOCAL_MACHINE\SYSTEM\Setup`},
 		{"relative to known KCB", map[uint64]string{kcb: `\REGISTRY\MACHINE\SOFTWARE`}, kcb, `Microsoft`, `HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft`},
+		{"relative to a formatted KCB", map[uint64]string{kcb: `\REGISTRY\MACHINE\SOFTWARE\Microsoft`}, kcb, `Windows`, `HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows`},
+		{"empty name on a formatted KCB", map[uint64]string{kcb: `\REGISTRY\MACHINE\SOFTWARE\Microsoft`}, kcb, ``, `HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\`},
+		{"name that makes another root", map[uint64]string{kcb: `\REGISTRY\MACHINE`}, kcb, `SOFTWARE\CLASSES\CLSID`, `HKEY_CLASSES_ROOT\CLSID`},
 		{"unknown KCB", nil, kcb, `Microsoft\Windows`, `Microsoft\Windows`},
 	}
 
@@ -641,12 +644,32 @@ func TestResolveKCBPath(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
 			for k, v := range tt.kcbs {
-				p.kcbPathResolver[k] = v
+				p.kcbPathResolver[k] = newKCBPath(v)
 			}
 			r := newRecord(t, event.RegistryEventGUID, event.RegOpenKeyID, 0, le(uint64(0), uint64(0), tt.kcb, tt.path))
 			assert.Equal(t, tt.want, p.resolveKCBPath(r))
 			// the second resolution is served from the string cache
 			assert.Equal(t, tt.want, p.resolveKCBPath(r))
+		})
+	}
+}
+
+func BenchmarkResolveKCBPath(b *testing.B) {
+	const kcb = uint64(0xffffb58b742ff990)
+	tests := []struct{ name, base, path string }{
+		{"value of an opened key", `\REGISTRY\MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer`, `ShellState`},
+		{"key under the machine root", `\REGISTRY\MACHINE`, `SOFTWARE\Microsoft\Windows\CurrentVersion`},
+	}
+	for _, tt := range tests {
+		b.Run(tt.name, func(b *testing.B) {
+			p := newTestProbe(b, testConfig(), new(ps.SnapshotterMock))
+			create := newRecord(b, event.RegistryEventGUID, event.RegCreateKCBID, 0, le(uint64(0), uint64(0), kcb, tt.base))
+			require.NoError(b, p.ProcessEvent(create, &fakePublisher{}))
+			r := newRecord(b, event.RegistryEventGUID, event.RegQueryValueID, 0, le(uint64(0), uint64(0), kcb, tt.path))
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = p.resolveKCBPath(r)
+			}
 		})
 	}
 }
