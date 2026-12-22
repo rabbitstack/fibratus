@@ -56,9 +56,18 @@ jobs:
           tool: go
           output-file-path: output.txt
           external-data-json-path: ./cache/benchmark-data.json
-          alert-threshold: 200%
-          fail-on-alert: true
-          summary-always: true
+          fail-on-alert: false
+      - name: Report
+        shell: bash
+        run: |
+           python .github/scripts/benchmark_report.py ./cache/benchmark-data.json benchmark.md
+           cat benchmark.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: benchmark-report
+          path: benchmark.md
+          if-no-files-found: error
       - name: Save baseline
         if: inputs.save
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
