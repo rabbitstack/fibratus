@@ -61,6 +61,8 @@ var (
 	procGetConsoleProcessList                = modkernel32.NewProc("GetConsoleProcessList")
 	procGetPackageId                         = modkernel32.NewProc("GetPackageId")
 	procGetProcessIdOfThread                 = modkernel32.NewProc("GetProcessIdOfThread")
+	procGetThreadPriority                    = modkernel32.NewProc("GetThreadPriority")
+	procSetThreadPriority                    = modkernel32.NewProc("SetThreadPriority")
 	procTerminateThread                      = modkernel32.NewProc("TerminateThread")
 	procWTSGetActiveConsoleSessionId         = modkernel32.NewProc("WTSGetActiveConsoleSessionId")
 	procNtAlpcQueryInformation               = modntdll.NewProc("NtAlpcQueryInformation")
@@ -190,6 +192,23 @@ func GetPackageID(handle windows.Handle, length *uint32, buf uintptr) (err error
 func GetProcessIdOfThread(handle windows.Handle) (pid uint32) {
 	r0, _, _ := syscall.SyscallN(procGetProcessIdOfThread.Addr(), uintptr(handle))
 	pid = uint32(r0)
+	return
+}
+
+func GetThreadPriority(handle windows.Handle) (priority int32, err error) {
+	r0, _, e1 := syscall.SyscallN(procGetThreadPriority.Addr(), uintptr(handle))
+	priority = int32(r0)
+	if priority == threadPriorityErrorReturn {
+		err = errnoErr(e1)
+	}
+	return
+}
+
+func SetThreadPriority(handle windows.Handle, priority int32) (err error) {
+	r1, _, e1 := syscall.SyscallN(procSetThreadPriority.Addr(), uintptr(handle), uintptr(priority))
+	if r1 == 0 {
+		err = errnoErr(e1)
+	}
 	return
 }
 

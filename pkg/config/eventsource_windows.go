@@ -44,6 +44,7 @@ const (
 	minBuffers           = "eventsource.min-buffers"
 	maxBuffers           = "eventsource.max-buffers"
 	flushInterval        = "eventsource.flush-interval"
+	boostWorkerPriority  = "eventsource.boost-worker-priority"
 
 	defaultBufferSize = uint32(512)
 )
@@ -105,6 +106,10 @@ type EventSourceConfig struct {
 	// FlushTimer specifies how often the trace buffers are forcibly flushed.
 	// ETW holds an event for about three intervals before it delivers it.
 	FlushTimer time.Duration `json:"flush-interval" yaml:"flush-interval"`
+
+	// BoostWorkerPriority raises the threads that consume the trace sessions
+	// above normal priority, so they keep up with event bursts on a busy host.
+	BoostWorkerPriority bool `json:"boost-worker-priority" yaml:"boost-worker-priority"`
 }
 
 func (c *EventSourceConfig) AddFlags(flags *pflag.FlagSet) {
@@ -123,6 +128,7 @@ func (c *EventSourceConfig) AddFlags(flags *pflag.FlagSet) {
 	flags.Int(minBuffers, int(defaultMinBuffers), "Determines the minimum trace buffer count")
 	flags.Int(maxBuffers, int(defaultMaxBuffers), "Determines the maximum trace buffer count")
 	flags.Duration(flushInterval, defaultFlushInterval, "Specifies how often trace buffers are flushed. The minimum is 100ms")
+	flags.Bool(boostWorkerPriority, true, "Raises the threads that consume the trace sessions above normal priority")
 	flags.StringSlice(excludedEvents, []string{"RegCloseKey"}, "A list of event names to drop")
 	flags.StringSlice(excludedProcesses, nil, "A list of image names to drop")
 }
@@ -143,6 +149,7 @@ func (c *EventSourceConfig) initFromViper(v *viper.Viper) {
 	c.MinBuffers = uint32(v.GetInt(minBuffers))
 	c.MaxBuffers = uint32(v.GetInt(maxBuffers))
 	c.FlushTimer = v.GetDuration(flushInterval)
+	c.BoostWorkerPriority = v.GetBool(boostWorkerPriority)
 	c.ExcludedEvents = v.GetStringSlice(excludedEvents)
 	c.ExcludedProcesses = v.GetStringSlice(excludedProcesses)
 	c.Init()
