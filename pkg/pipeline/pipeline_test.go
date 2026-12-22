@@ -20,6 +20,7 @@ package pipeline
 
 import (
 	"errors"
+	"fmt"
 	"math/rand"
 	"runtime"
 	"slices"
@@ -611,4 +612,37 @@ func TestHeartbeatStopsWhileSinkIsWedged(t *testing.T) {
 
 	p.Close()
 	assert.True(t, p.IsTerminated())
+}
+
+// BenchmarkPublish measures the cost of an event through the pipeline with a
+// sink that does no work, from Acquire to delivery.
+func BenchmarkPublish(b *testing.B) {
+	for _, sources := range []int{1, 2} {
+		b.Run(fmt.Sprintf("sources=%d", sources), func(b *testing.B) {
+			cfg := DefaultConfig(sources)
+			cfg.Sink = SinkFunc(func(*event.Event) {})
+			cfg.Slack = 0
+			p, err := New(cfg)
+			require.NoError(b, err)
+			go p.Start()
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			base := time.Now().UnixNano()
+			var wg sync.WaitGroup
+			for s := 0; s < sources; s++ {
+				wg.Add(1)
+				go func(s int) {
+					defer wg.Done()
+					for i := s; i < b.N; i += sources {
+						ev := p.Acquire(SourceID(s))
+						ev.Timestamp = time.Unix(0, base+int64(i))
+						p.Publish(SourceID(s), ev)
+					}
+				}(s)
+			}
+			wg.Wait()
+			p.Close()
+		})
+	}
 }
