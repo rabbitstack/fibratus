@@ -96,6 +96,7 @@ func TestOrdersAcrossSourcesConcurrently(t *testing.T) {
 	const n = 20000
 	c := &collector{t: t}
 	p := newTestPipeline(t, 2, c, nil)
+	go p.Start()
 
 	var wg sync.WaitGroup
 	for s := 0; s < 2; s++ {
@@ -126,6 +127,7 @@ func TestSeqIsGapFreeAndSinkIsSequential(t *testing.T) {
 	const sources, n = 4, 10000
 	c := &collector{t: t}
 	p := newTestPipeline(t, sources, c, nil)
+	go p.Start()
 	var wg sync.WaitGroup
 	for s := 0; s < sources; s++ {
 		wg.Add(1)
@@ -152,10 +154,13 @@ func TestSeqIsGapFreeAndSinkIsSequential(t *testing.T) {
 	}
 }
 
-func TestNoMissedWakeup(t *testing.T) {
+// TestDrainerDeliversWithoutClose publishes from many goroutines and expects
+// every releasable event to be delivered by the drainer alone.
+func TestDrainerDeliversWithoutClose(t *testing.T) {
 	const g, n = 8, 5000
 	c := &collector{t: t}
 	p := newTestPipeline(t, 1, c, nil)
+	go p.Start()
 	var wg sync.WaitGroup
 	for i := 0; i < g; i++ {
 		wg.Add(1)
@@ -168,9 +173,7 @@ func TestNoMissedWakeup(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	if got := c.n.Load(); got != g*n {
-		t.Fatalf("delivered %d of %d before Close: a wake-up was lost", got, g*n)
-	}
+	waitFor(t, "the drainer to deliver every event", func() bool { return c.n.Load() == g*n })
 	p.Close()
 }
 
@@ -188,7 +191,7 @@ func TestQuietSourceHoldsEventsAtMostLag(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for c.n.Load() == 0 {
 		if time.Now().After(deadline) {
-			t.Fatal("the flusher never released the event of a quiet system")
+			t.Fatal("the drainer never released the event of a quiet system")
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -211,7 +214,7 @@ func TestCloseFlushesInOrder(t *testing.T) {
 }
 
 // blockedSink holds the first event inside Handle until released, which keeps
-// the drain flag held and lets the reorderer fill up behind it.
+// the drainer busy and lets the reorderer fill up behind it.
 type blockedSink struct {
 	entered chan struct{}
 	release chan struct{}
@@ -245,8 +248,9 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 func TestAcquireBlocksWhenReorderFullAndResumes(t *testing.T) {
 	sink := newBlockedSink()
 	p := newTestPipeline(t, 1, sink, func(cfg *Config) { cfg.MaxPending, cfg.BatchSize = 4, 2 })
+	go p.Start()
 
-	go put(t, p, 0, 1, 0) // becomes the drainer and parks inside the sink
+	require.NoError(t, put(t, p, 0, 1, 0)) // the drainer delivers it and parks inside the sink
 	<-sink.entered
 
 	var done atomic.Int64
@@ -283,8 +287,9 @@ func TestAcquireBlocksWhenReorderFullAndResumes(t *testing.T) {
 func TestCloseWakesBlockedAcquire(t *testing.T) {
 	sink := newBlockedSink()
 	p := newTestPipeline(t, 1, sink, func(cfg *Config) { cfg.MaxPending, cfg.BatchSize = 2, 2 })
+	go p.Start()
 
-	go put(t, p, 0, 1, 0)
+	require.NoError(t, put(t, p, 0, 1, 0))
 	<-sink.entered
 	put(t, p, 0, 2, 0)
 	put(t, p, 0, 3, 0) // reorderer is now full
@@ -357,13 +362,12 @@ func TestSinkPanicIsContained(t *testing.T) {
 	p := newTestPipeline(t, 1, sink, func(cfg *Config) {
 		cfg.OnPanic = func(*event.Event, any) { onPanic.Add(1) }
 	})
+	go p.Start()
 	for i := 0; i < 5; i++ {
 		put(t, p, 0, int64(i+1), 0)
 	}
-	// the panic must not leave the drain flag held: later events still flow
-	if seen.Load() != 5 {
-		t.Fatalf("sink saw %d of 5 events after a panic", seen.Load())
-	}
+	// the panic must not stop the drainer: later events still flow
+	waitFor(t, "the events after the panic", func() bool { return seen.Load() == 5 })
 	p.Close()
 	if st := p.Stats(); st.Panics != 1 || onPanic.Load() != 1 || st.Reorder.Pending != 0 {
 		t.Fatalf("stats = %+v onPanic=%d", st, onPanic.Load())
@@ -398,6 +402,7 @@ func TestCloseRacingPublishers(t *testing.T) {
 			}
 		})
 		p := newTestPipeline(t, 1, sink, nil)
+		go p.Start()
 
 		var wg sync.WaitGroup
 		for g := 0; g < 4; g++ {
@@ -482,38 +487,50 @@ func TestConfigValidation(t *testing.T) {
 	}
 }
 
-func TestMissedWakeupWindow(t *testing.T) {
-	c := &collector{t: t}
-	p := newTestPipeline(t, 1, c, nil)
+// TestSourcesNeverRunTheSink wedges the sink and expects the sources to keep
+// publishing while there is room. A source that ran the sink itself would
+// get stuck in it, and stop reading its own buffers.
+func TestSourcesNeverRunTheSink(t *testing.T) {
+	sink := newBlockedSink()
+	p := newTestPipeline(t, 1, sink, nil)
+	go p.Start()
 
-	reached, proceed := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	p.beforeRelease = func() {
-		once.Do(func() {
-			close(reached)
-			<-proceed
-		})
-	}
-
-	first := make(chan struct{})
+	published := make(chan struct{})
 	go func() {
-		put(t, p, 0, 1, 0) // becomes the drainer and parks in the window
-		close(first)
+		defer close(published)
+		for ts := int64(1); ts <= 10; ts++ {
+			if err := put(t, p, 0, ts, 0); err != nil {
+				t.Error(err)
+				return
+			}
+		}
 	}()
-	<-reached
-	put(t, p, 0, 2, 0) // loses the CAS: must be picked up by the drainer
-	close(proceed)
-	<-first
-
-	if got := c.n.Load(); got != 2 {
-		t.Fatalf("delivered %d of 2 events: the drainer missed the wake-up", got)
+	select {
+	case <-published:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a source got stuck running the sink")
 	}
+	<-sink.entered // the drainer took the first event
+	close(sink.release)
 	p.Close()
+	assert.EqualValues(t, 10, sink.n.Load())
 }
 
-func TestBlockedAcquireDrainsWhenNobodyDoes(t *testing.T) {
+// startParked starts the drainer with a tick that never fires and waits until
+// it has finished its first round, so only a nudge can wake it up.
+func startParked(t *testing.T, p *Pipeline) {
+	t.Helper()
+	go p.Start()
+	waitFor(t, "the drainer to start", p.IsStarted)
+	time.Sleep(20 * time.Millisecond) // the first round is a single empty pop
+}
+
+func TestBlockedAcquireWakesTheDrainer(t *testing.T) {
 	c := &collector{t: t}
-	p := newTestPipeline(t, 2, c, func(cfg *Config) { cfg.MaxPending, cfg.BatchSize = 4, 2 })
+	p := newTestPipeline(t, 2, c, func(cfg *Config) {
+		cfg.MaxPending, cfg.BatchSize, cfg.FlushInterval = 4, 2, time.Hour
+	})
+	startParked(t, p)
 
 	p.mu.Lock()
 	for i := 0; i < 4; i++ { // source 1 is silent, so only a forced release can pop
@@ -521,35 +538,34 @@ func TestBlockedAcquireDrainsWhenNobodyDoes(t *testing.T) {
 		ev.Timestamp = time.Unix(0, int64(i+1))
 		p.ro.Add(0, ev, 0)
 	}
+	p.pending.Store(4)
 	p.mu.Unlock()
 
 	got := make(chan *event.Event, 1)
 	go func() { got <- p.Acquire(0) }()
 	select {
 	case ev := <-got:
-		if ev == nil {
-			t.Fatal("Acquire returned nil")
-		}
+		require.NotNil(t, ev)
 		p.Release(0, ev)
 	case <-time.After(2 * time.Second):
-		t.Fatal("Acquire waited for a wake-up nobody would send")
+		t.Fatal("Acquire waited for the next tick instead of waking the drainer")
 	}
+	assert.EqualValues(t, 1, p.Stats().Sources[0].Blocked)
 	p.Close()
 }
 
 func TestMaxPendingBelowLagWindowForcesReleases(t *testing.T) {
 	c := &collector{t: t}
 	p := newTestPipeline(t, 2, c, func(cfg *Config) { cfg.MaxPending, cfg.BatchSize = 8, 4 }) // source 1 silent, Lag 1h
+	go p.Start()
 	for ts := int64(1); ts <= 100; ts++ {
-		put(t, p, 0, ts, 0)
+		require.NoError(t, put(t, p, 0, ts, 0))
 	}
+	// every insert past MaxPending waits for the oldest event to be forced out
 	st := p.Stats()
-	if st.Reorder.Forced == 0 || st.Reorder.Pending >= 8 {
-		t.Fatalf("expected forced releases keeping Pending below MaxPending, got %+v", st.Reorder)
-	}
-	if c.n.Load() < 92 {
-		t.Fatalf("only %d events delivered before Close, want >= 92", c.n.Load())
-	}
+	assert.GreaterOrEqual(t, st.Reorder.Forced, uint64(92))
+	assert.LessOrEqual(t, st.PendingHigh, 8)
+	assert.GreaterOrEqual(t, c.n.Load(), int64(92))
 	p.Close()
 	if !slices.IsSorted(c.ts) || len(c.ts) != 100 {
 		t.Fatalf("delivered %d events, sorted=%v", len(c.ts), slices.IsSorted(c.ts))
@@ -558,16 +574,21 @@ func TestMaxPendingBelowLagWindowForcesReleases(t *testing.T) {
 
 func TestAcquireWithRoomDoesNotBlock(t *testing.T) {
 	c := &collector{t: t}
-	p := newTestPipeline(t, 2, c, func(cfg *Config) { cfg.MaxPending, cfg.BatchSize = 4, 2 })
-	for ts := int64(1); ts <= 4; ts++ { // source 1 is silent: the fourth insert forces a release
+	p := newTestPipeline(t, 2, c, func(cfg *Config) {
+		cfg.MaxPending, cfg.BatchSize, cfg.FlushInterval = 4, 2, time.Hour
+	})
+	startParked(t, p)
+	for ts := int64(1); ts <= 4; ts++ { // source 1 is silent, so the reorderer fills up
 		require.NoError(t, put(t, p, 0, ts, 0))
 	}
-	require.Equal(t, 3, p.Stats().Reorder.Pending)
 
-	ev := p.Acquire(0)
-	require.NotNil(t, ev)
-	p.Release(0, ev)
-	assert.Zero(t, p.Stats().Sources[0].Blocked, "Acquire waited for room the reorderer had")
+	// the fifth waits for a forced release, the sixth finds the room it left
+	for i := 0; i < 2; i++ {
+		ev := p.Acquire(0)
+		require.NotNil(t, ev)
+		p.Release(0, ev)
+	}
+	assert.EqualValues(t, 1, p.Stats().Sources[0].Blocked, "Acquire waited for room the reorderer had")
 	p.Close()
 }
 
@@ -578,9 +599,11 @@ func TestOnLateHookIsWired(t *testing.T) {
 		cfg.OnLate = func(_ SourceID, b, d int64) { behind.Store(b); delay.Store(d) }
 		cfg.Clock = func() int64 { return 1000 }
 	})
+	go p.Start()
 	put(t, p, 0, 10, 0)
-	put(t, p, 0, 20, 0) // both released at once: lastEmitted = 20
-	put(t, p, 0, 4, 0)  // behind the released stream
+	put(t, p, 0, 20, 0)
+	waitFor(t, "both events to be released", func() bool { return c.n.Load() == 2 }) // lastEmitted = 20
+	put(t, p, 0, 4, 0)                                                               // behind the released stream
 	p.Close()
 	if behind.Load() != 16 || delay.Load() != 996 {
 		t.Fatalf("hook got behind=%d delay=%d, want 16 and 996", behind.Load(), delay.Load())
@@ -596,7 +619,7 @@ func TestHeartbeatStopsWhileSinkIsWedged(t *testing.T) {
 	require.Equal(t, health.Pipeline, p.WatchdogID())
 	go p.Start()
 
-	// the flusher keeps an idle pipeline beating
+	// the drainer keeps an idle pipeline beating
 	waitFor(t, "the first heartbeat", p.IsStarted)
 	first := p.LastHeartbeat()
 	waitFor(t, "an idle heartbeat", func() bool { return p.LastHeartbeat() != first })
@@ -645,4 +668,72 @@ func BenchmarkPublish(b *testing.B) {
 			p.Close()
 		})
 	}
+}
+
+var workSink uint64
+
+// work stands for a fixed amount of CPU work, such as parsing a record or
+// running the handlers on an event.
+//
+//go:noinline
+func work(n int) {
+	x := workSink
+	for i := 0; i < n; i++ {
+		x = x*6364136223846793005 + 1442695040888963407
+	}
+	workSink = x
+}
+
+// BenchmarkEndToEnd runs two sources that do some work to build each event
+// and a sink that does twice as much to handle it. The sources and the sink
+// overlap only if the sources don't deliver events themselves.
+func BenchmarkEndToEnd(b *testing.B) {
+	const parse, handle = 500, 1000
+	cfg := DefaultConfig(2)
+	cfg.Sink = SinkFunc(func(*event.Event) { work(handle) })
+	cfg.Slack = 0
+	p, err := New(cfg)
+	require.NoError(b, err)
+	go p.Start()
+
+	b.ResetTimer()
+	base := time.Now().UnixNano()
+	var wg sync.WaitGroup
+	for s := 0; s < 2; s++ {
+		wg.Add(1)
+		go func(s int) {
+			defer wg.Done()
+			for i := s; i < b.N; i += 2 {
+				work(parse)
+				ev := p.Acquire(SourceID(s))
+				ev.Timestamp = time.Unix(0, base+int64(i))
+				p.Publish(SourceID(s), ev)
+			}
+		}(s)
+	}
+	wg.Wait()
+	p.Close()
+}
+
+// BenchmarkForcedRelease keeps the reorderer full: the second source never
+// speaks, so every insert has to force the oldest event out.
+func BenchmarkForcedRelease(b *testing.B) {
+	cfg := DefaultConfig(2)
+	cfg.Sink = SinkFunc(func(*event.Event) {})
+	cfg.MaxPending = 4096
+	cfg.Lag = time.Hour
+	p, err := New(cfg)
+	require.NoError(b, err)
+	go p.Start()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	base := time.Now().UnixNano()
+	for i := 0; i < b.N; i++ {
+		ev := p.Acquire(0)
+		ev.Timestamp = time.Unix(0, base+int64(i))
+		p.Publish(0, ev)
+	}
+	b.StopTimer()
+	p.Close()
 }

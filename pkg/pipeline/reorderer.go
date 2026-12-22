@@ -120,6 +120,10 @@ type Reorderer struct {
 	slack      int64
 	lag        int64
 	maxPending int
+	// lowWater is where a forced release stops. Once full, the reorderer
+	// forces out events down to it.
+	lowWater int
+	forcing  bool
 
 	// maxTS is the maximum timestamp observed for each source.
 	maxTS []int64
@@ -136,29 +140,41 @@ type Reorderer struct {
 	forced  uint64
 }
 
-// NewReorderer creates a best-effort timestamp reorderer for the given number of sources. slack and
-// lag are expressed in nanoseconds.
-func NewReorderer(sources int, slack, lag int64, maxPending int) *Reorderer {
+// ReorderConfig configures a Reorderer. Slack and Lag are in nanoseconds.
+type ReorderConfig struct {
+	Sources    int
+	Slack      int64
+	Lag        int64
+	MaxPending int
+	// ForceBatch is how many events a full reorderer forces out at once. A
+	// batch, not one event at a time, spares the sources that wait for room
+	// a wake-up per event. Zero means one.
+	ForceBatch int
+}
+
+// NewReorderer creates a best-effort timestamp reorderer.
+func NewReorderer(c ReorderConfig) *Reorderer {
 	switch {
-	case sources <= 0:
+	case c.Sources <= 0:
 		panic("pipeline: sources must be positive")
-	case slack < 0:
+	case c.Slack < 0:
 		panic("pipeline: slack must be non-negative")
-	case lag <= 0:
+	case c.Lag <= 0:
 		panic("pipeline: lag must be greater than zero")
-	case maxPending <= 0:
+	case c.MaxPending <= 0:
 		panic("pipeline: maxPending must be positive")
 	}
 
 	r := &Reorderer{
-		slack:       slack,
-		lag:         lag,
-		maxPending:  maxPending,
-		maxTS:       make([]int64, sources),
-		initialized: make([]bool, sources),
+		slack:       c.Slack,
+		lag:         c.Lag,
+		maxPending:  c.MaxPending,
+		lowWater:    c.MaxPending - min(max(c.ForceBatch, 1), c.MaxPending),
+		maxTS:       make([]int64, c.Sources),
+		initialized: make([]bool, c.Sources),
 		lastEmitted: math.MinInt64,
 	}
-	r.h = make(eventHeap, 0, min(maxPending, 1<<12))
+	r.h = make(eventHeap, 0, min(c.MaxPending, 1<<12))
 	return r
 }
 
@@ -231,16 +247,23 @@ func (r *Reorderer) Watermark(now int64) (wm int64) {
 }
 
 // Next releases the oldest pending event if it is at or below the watermark.
-// If the heap is full it releases the oldest event regardless (bounded memory
-// beats strict order) and counts it as forced.
+// Once the heap is full it releases the oldest events regardless, down to the
+// low-water mark (bounded memory beats strict order), and counts them as
+// forced.
 func (r *Reorderer) Next(wm int64) (*event.Event, bool) {
 	if len(r.h) == 0 {
 		return nil, false
 	}
 
 	forced := r.h[0].key > wm
-	if forced && len(r.h) < r.maxPending {
-		return nil, false
+	if forced {
+		if len(r.h) >= r.maxPending {
+			r.forcing = true
+		}
+		if !r.forcing || len(r.h) <= r.lowWater {
+			r.forcing = false
+			return nil, false
+		}
 	}
 
 	e := r.h.pop()
