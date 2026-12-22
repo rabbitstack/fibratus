@@ -21,6 +21,7 @@ package probe
 import (
 	"context"
 	"fmt"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,6 +38,11 @@ const (
 	// PipelineTimeout is how long the drainer may go without a round before
 	// the sink is considered wedged.
 	PipelineTimeout = time.Minute
+
+	// panicLogInterval is the shortest time between two logged sink panics.
+	// A handler that panics on every event would otherwise flood the log. The
+	// pipeline counts every panic it recovers.
+	panicLogInterval = 10 * time.Second
 )
 
 // EventConsumer defines a probe event consumer that receives and processes
@@ -77,6 +83,21 @@ type PlatformProbe struct {
 	config *config.Config
 
 	supervisor *health.Supervisor
+
+	// lastPanicLog is when onSinkPanic last logged. Only the goroutine that
+	// delivers the pipeline events touches it.
+	lastPanicLog time.Time
+}
+
+// onSinkPanic logs a panic the pipeline recovered from the sink, at most once
+// per panicLogInterval. The event is dropped and the pipeline keeps running.
+func (p *PlatformProbe) onSinkPanic(evt *event.Event, v any) {
+	now := time.Now()
+	if now.Sub(p.lastPanicLog) < panicLogInterval {
+		return
+	}
+	p.lastPanicLog = now
+	log.Errorf("panic while handling event %s: %v\n%s", evt.Type, v, debug.Stack())
 }
 
 // AddEventConsumer adds a new event consumer to the probe's consumers.

@@ -882,9 +882,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, sup *
 	c.Slack = pipelineSlack
 	c.Sink = p
 	c.Health = []health.Option{health.WithPressure(health.PressureConfig{Counters: p.consumerLoad})}
-	c.OnPanic = func(evt *event.Event, v any) {
-		log.Errorf("panic while handling event %s: %v\n%s", evt.Type, v, debug.Stack())
-	}
+	c.OnPanic = p.onSinkPanic
 	var err error
 	p.pipeline, err = pipeline.New(c)
 	if err != nil {

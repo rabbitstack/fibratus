@@ -1213,6 +1213,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, super
 	pipeConfig := pipeline.DefaultConfig(2)
 	pipeConfig.Sink = p
 	pipeConfig.Health = []health.Option{health.WithPressure(health.PressureConfig{Counters: p.consumerLoad})}
+	pipeConfig.OnPanic = p.onSinkPanic
 
 	var err error
 	p.pipeline, err = pipeline.New(pipeConfig)

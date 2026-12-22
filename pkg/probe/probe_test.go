@@ -24,6 +24,8 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -55,4 +57,22 @@ func TestConsumerLoadCountsDropsAndSends(t *testing.T) {
 	// the first queue takes two of the three events and the second one takes one
 	assert.Equal(t, uint64(3), dropped)
 	assert.Equal(t, uint64(6), offered)
+}
+
+func TestSinkPanicLogIsRateLimited(t *testing.T) {
+	logger := log.StandardLogger()
+	hooks := logger.ReplaceHooks(make(log.LevelHooks))
+	defer logger.ReplaceHooks(hooks)
+	hook := logtest.NewLocal(logger)
+
+	var p PlatformProbe
+	evt := &event.Event{Type: routed}
+	p.onSinkPanic(evt, "boom")
+	p.onSinkPanic(evt, "boom")
+	require.Len(t, hook.AllEntries(), 1, "a second panic within the interval is logged")
+	assert.Contains(t, hook.LastEntry().Message, "boom")
+
+	p.lastPanicLog = p.lastPanicLog.Add(-panicLogInterval)
+	p.onSinkPanic(evt, "boom")
+	assert.Len(t, hook.AllEntries(), 2, "a panic after the interval is not logged")
 }
