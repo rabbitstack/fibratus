@@ -28,7 +28,7 @@ The sensor shares the host with the workloads it protects, so CPU, memory and la
 Write hot paths with the hardware in mind:
 
 - Keep allocations to a minimum. Preallocate slices and maps with known capacity, reuse buffers, avoid `fmt`, interfaces and closures on hot paths, and avoid string concatenation, interface boxing, and conversions that copy.
-- Pool hot, short-lived objects with `sync.Pool` (see the event pool in `pkg/pipeline/pool.go` and `pkg/sys/etw/record_pool.go`). Reset state on release, and drop outlier-sized buffers instead of repooling them.
+- Pool hot, short-lived objects with `sync.Pool` (see `pkg/sys/etw/record_pool.go`). When one goroutine releases what another acquires, `sync.Pool` misses its per-P cache. Hand the objects back through a bounded free list instead (see the event free lists in `pkg/pipeline/stage.go`). Reset state on release, and drop outlier-sized buffers instead of repooling them.
 - Mind struct layout. Order fields to avoid padding (largest alignment first), keep hot fields together, and pad or split fields written by different goroutines so they don't share a cache line.
 - Prefer contiguous data and index-based access over pointer chasing. Keep critical sections short and don't allocate or log while holding a lock.
 
