@@ -624,6 +624,19 @@ func (p *Probe) claimIORequestStack(rec *etw.EventRecord) bool {
 	return false
 }
 
+func newDeleteFileParams(req ioRequest, cleanup *etw.EventRecord) event.Params {
+	return event.ParamsOf(
+		event.NewParam(params.FileIrpPtr, params.Address, params.U64(req.rec.ReadUint64(0))),
+		event.NewParam(params.FileObject, params.Address, params.U64(req.rec.ReadUint64(8))),
+		event.NewParam(params.FileKey, params.Address, params.U64(cleanup.ReadUint64(16))),
+		event.NewParam(params.FileExtraInfo, params.Address, params.U64(windows.FILE_DELETE_ON_CLOSE)),
+		event.NewParam(params.ThreadID, params.TID, params.U32(req.rec.ReadUint32(16))),
+		event.NewParam(params.FilePath, params.DOSPath, params.Str(req.rec.ConsumeUTF16String(32))),
+		event.NewParam(params.NTStatus, params.Status, params.U32(req.status)),
+		event.NewParam(params.Callstack, params.Slice, params.Addresses(req.stack)),
+	)
+}
+
 // cleanupFile handles the closing of the last handle to a file object. If the
 // file was opened with the FILE_DELETE_ON_CLOSE option, the DeleteFile event is
 // synthesized from the parked CreateFile request and published. CleanupFile
@@ -631,16 +644,7 @@ func (p *Probe) claimIORequestStack(rec *etw.EventRecord) bool {
 func (p *Probe) cleanupFile(rec *etw.EventRecord, pub TracePublisher) error {
 	object := rec.ReadUint64(8)
 	if req, ok := p.enqueuedDeleteOnClose[object]; ok {
-		pars := event.ParamsOf(
-			event.NewParam(params.FileIrpPtr, params.Address, params.U64(req.rec.ReadUint64(0))),
-			event.NewParam(params.FileObject, params.Address, params.U64(req.rec.ReadUint64(8))),
-			event.NewParam(params.FileKey, params.Address, params.U64(rec.ReadUint64(16))),
-			event.NewParam(params.FileExtraInfo, params.Address, params.U64(windows.FILE_DELETE_ON_CLOSE)),
-			event.NewParam(params.ThreadID, params.TID, params.U32(req.rec.ReadUint32(16))),
-			event.NewParam(params.FilePath, params.DOSPath, params.Str(req.rec.ConsumeUTF16String(32))),
-			event.NewParam(params.NTStatus, params.Status, params.U32(req.status)),
-			event.NewParam(params.Callstack, params.Slice, params.Addresses(req.stack)),
-		)
+		pars := newDeleteFileParams(req, rec)
 		defer req.release()
 		delete(p.enqueuedDeleteOnClose, object)
 		return pub.Publish(rec, WithInitFunc(func(e *event.Event) { e.Init(req.rec, event.DeleteFile, pars) }))
