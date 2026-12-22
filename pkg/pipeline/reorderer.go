@@ -222,9 +222,13 @@ func (r *Reorderer) Add(sourceID SourceID, ev *event.Event, now int64) {
 	if ev == nil {
 		return
 	}
+	r.add(sourceID, ev, ev.Timestamp.UnixNano(), now)
+}
 
-	key := ev.Timestamp.UnixNano()
-
+// add inserts an event under the given key. The pipeline reads the key while
+// the event is still in the publishing source's cache, so collecting a
+// staged event doesn't have to touch it.
+func (r *Reorderer) add(sourceID SourceID, ev *event.Event, key, now int64) {
 	r.n++
 	r.h.push(node{key: key, n: r.n, ev: ev})
 

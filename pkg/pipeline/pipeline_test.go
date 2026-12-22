@@ -539,14 +539,9 @@ func TestBlockedAcquireWakesTheDrainer(t *testing.T) {
 	})
 	startParked(t, p)
 
-	p.mu.Lock()
-	for i := 0; i < 4; i++ { // source 1 is silent, so only a forced release can pop
-		ev := p.pool.get()
-		ev.Timestamp = time.Unix(0, int64(i+1))
-		p.ro.Add(0, ev, 0)
+	for ts := int64(1); ts <= 4; ts++ { // source 1 is silent, so only a forced release can pop
+		require.NoError(t, put(t, p, 0, ts, 0))
 	}
-	p.pending.Store(4)
-	p.mu.Unlock()
 
 	got := make(chan *event.Event, 1)
 	go func() { got <- p.Acquire(0) }()
@@ -710,6 +705,41 @@ func BenchmarkEndToEnd(b *testing.B) {
 		wg.Add(1)
 		go func(s int) {
 			defer wg.Done()
+			for i := s; i < b.N; i += 2 {
+				work(parse)
+				ev := p.Acquire(SourceID(s))
+				ev.Timestamp = time.Unix(0, base+int64(i))
+				p.Publish(SourceID(s), ev)
+			}
+		}(s)
+	}
+	wg.Wait()
+	p.Close()
+}
+
+// BenchmarkLockedSources runs two sources on goroutines locked to their
+// threads, like the ETW callbacks are. Building an event costs more than
+// handling it, so the sources set the pace. A source that blocks on a lock
+// the drainer holds puts its thread to sleep, and waking it is slow.
+func BenchmarkLockedSources(b *testing.B) {
+	const parse, handle = 1000, 300
+	cfg := DefaultConfig(2)
+	cfg.Sink = SinkFunc(func(*event.Event) { work(handle) })
+	cfg.Slack = 0
+	p, err := New(cfg)
+	require.NoError(b, err)
+	go p.Start()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	base := time.Now().UnixNano()
+	var wg sync.WaitGroup
+	for s := 0; s < 2; s++ {
+		wg.Add(1)
+		go func(s int) {
+			defer wg.Done()
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
 			for i := s; i < b.N; i += 2 {
 				work(parse)
 				ev := p.Acquire(SourceID(s))
