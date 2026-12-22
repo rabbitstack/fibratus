@@ -889,6 +889,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, sup *
 		p.cancelFunc()
 		return nil, err
 	}
+	p.pipeline.ExpvarPublish()
 
 	return p, nil
 }

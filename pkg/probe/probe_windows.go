@@ -1241,6 +1241,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, super
 	}()
 
 	p.stats.ExpvarPublish()
+	p.pipeline.ExpvarPublish()
 
 	return p, nil
 }
