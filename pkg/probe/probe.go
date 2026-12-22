@@ -155,6 +155,13 @@ func (p *PlatformProbe) sendEventToConsumers(event *event.Event) error {
 	}
 
 	for _, pc := range p.eventConsumers[event.Type] {
+		// The send value of a select is built even when the default case
+		// wins, so a full queue would cost a clone only to drop it. The sink
+		// is the only sender, so a queue with room takes the clone.
+		if len(pc.eventCh) == cap(pc.eventCh) {
+			pc.eventDropped.Add(1)
+			continue
+		}
 		select {
 		case pc.eventCh <- event.Clone():
 			pc.eventSent.Add(1)
