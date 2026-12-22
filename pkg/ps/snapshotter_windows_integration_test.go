@@ -55,6 +55,7 @@ func TestReapDeadProcesses(t *testing.T) {
 	if notepadHandle == 0 {
 		t.Fatal("unable to spawn notepad process")
 	}
+	defer windows.CloseHandle(notepadHandle)
 
 	evts := []*event.Event{
 		{
@@ -92,9 +93,13 @@ func TestReapDeadProcesses(t *testing.T) {
 
 	require.True(t, psnap.Size() > 1)
 	require.NoError(t, windows.TerminateProcess(notepadHandle, 257))
-	time.Sleep(time.Millisecond * 100)
 
-	require.True(t, psnap.Size() == 1)
+	// the termination is asynchronous, so the reaper may need a few rounds
+	require.Eventually(t, func() bool {
+		_, ok := psnap.(*snapshotter).Contains(notepadPID)
+		return !ok
+	}, time.Second*10, reapPeriod)
+	require.Equal(t, uint32(1), psnap.Size())
 }
 
 func TestFindQueryOS(t *testing.T) {

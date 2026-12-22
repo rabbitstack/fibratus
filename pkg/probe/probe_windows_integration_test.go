@@ -1,4 +1,4 @@
-//go:build integration
+//go:build windows && integration
 
 /*
  * Copyright 2026 by Nedim Sabic Sabic
@@ -50,8 +50,10 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/handle"
 	htypes "github.com/rabbitstack/fibratus/pkg/handle/types"
+	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/rabbitstack/fibratus/pkg/symbolize"
 	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/sys/etw"
@@ -93,6 +95,17 @@ type eventCollector struct {
 	mu     sync.Mutex
 	events []*event.Event
 	signal chan struct{}
+}
+
+// applyRules applies the rule set built from the rule conditions to the probe.
+func applyRules(t testing.TB, p *Probe, conditions ...string) {
+	t.Helper()
+	rs := rules.NewRuleSet(nil)
+	for i, cond := range conditions {
+		id := fmt.Sprintf("r%d", i)
+		require.NoError(t, rs.AddRule(&policy.RuleDef{ID: policy.RuleID(id), Name: id, Condition: cond}, nil))
+	}
+	require.NoError(t, p.ApplyRuleSet(rs))
 }
 
 func newEventCollector() *eventCollector {

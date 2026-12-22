@@ -1,5 +1,4 @@
-//go:build windows
-// +build windows
+//go:build windows && !integration
 
 /*
  * Copyright 2019-2020 by Nedim Sabic Sabic
