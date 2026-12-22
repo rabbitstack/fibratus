@@ -26,7 +26,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rabbitstack/fibratus/internal/evasion"
 	"github.com/rabbitstack/fibratus/pkg/callstack"
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/eval"
@@ -226,14 +225,14 @@ var (
 func init() {
 	RegisterEvaluator(&eval.BoolEvaluator{
 		Get: func(ctx *eval.Context) bool {
-			return ctx.Evt.Evasions&uint32(evasion.DirectSyscall) != 0
+			return ctx.Evt.Flags&event.DirectSyscall != 0
 		},
 		Field: fields.EvtIsDirectSyscall,
 	})
 
 	RegisterEvaluator(&eval.BoolEvaluator{
 		Get: func(ctx *eval.Context) bool {
-			return ctx.Evt.Evasions&uint32(evasion.IndirectSyscall) != 0
+			return ctx.Evt.Flags&event.IndirectSyscall != 0
 		},
 		Field: fields.EvtIsIndirectSyscall,
 	})

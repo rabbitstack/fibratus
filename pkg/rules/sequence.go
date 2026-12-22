@@ -469,7 +469,7 @@ func (s *SequenceEvaluator) match(step *eval.Step, stage *sequenceStage, e *even
 // tryChain tells if the event advances the chain. The chain is dropped if the
 // event arrived after the deadline.
 func (s *SequenceEvaluator) tryChain(step *eval.Step, c *SequenceChain, e *event.Event, evalCtx *eval.Context) bool {
-	if s.maxSpan > 0 && e.Timestamp.Sub(c.events[0].Timestamp) > s.maxSpan {
+	if s.maxSpan > 0 && e.Timestamp-c.events[0].Timestamp > int64(s.maxSpan) {
 		s.drop(c)
 		return false
 	}
@@ -551,8 +551,9 @@ func (s *SequenceEvaluator) evictOldest() {
 	}
 }
 
-// Sweep drops the chains whose maxspan deadline elapsed by the time.
-func (s *SequenceEvaluator) Sweep(now time.Time) {
+// Sweep drops the chains whose maxspan deadline elapsed by the time, given in
+// UNIX nanoseconds.
+func (s *SequenceEvaluator) Sweep(now int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sweep(now)
@@ -562,13 +563,13 @@ func (s *SequenceEvaluator) Sweep(now time.Time) {
 // a stage are ordered by their identifiers, which follow the timestamps of the
 // first events as long as the events arrive in order. A chain that is left
 // behind by an event released out of order is dropped once it is tried.
-func (s *SequenceEvaluator) sweep(now time.Time) {
+func (s *SequenceEvaluator) sweep(now int64) {
 	if s.maxSpan <= 0 {
 		return
 	}
 	for i := 1; i < len(s.lookups); i++ {
 		st := &s.lookups[i]
-		for c := st.all.head; c != nil && now.Sub(c.events[0].Timestamp) > s.maxSpan; c = st.all.head {
+		for c := st.all.head; c != nil && now-c.events[0].Timestamp > int64(s.maxSpan); c = st.all.head {
 			s.drop(c)
 		}
 	}

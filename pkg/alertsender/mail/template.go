@@ -121,7 +121,7 @@ var htmlTemplate = `
                             </td>
                             <td>
                               <p style="color: #6f7c96; font-weight: bold; margin-top: 0px;">{{ .Name }}</p>
-                              <p style="margin-top: -10px; font-size: 12px; color: #C5C5C5; line-height: 0.5em;"><span style="color: #A8A9A9;">{{ .Timestamp | date "03:04:05 PM" }}</span></p>
+                              <p style="margin-top: -10px; font-size: 12px; color: #C5C5C5; line-height: 0.5em;"><span style="color: #A8A9A9;">{{ .Time | date "03:04:05 PM" }}</span></p>
                             </td>
                           </tr>
                           <tr>

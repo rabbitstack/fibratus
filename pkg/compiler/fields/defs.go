@@ -325,6 +325,8 @@ const (
 	// PeCertBefore is the field which indicates the timestamp of the certificate enrollment date
 	PeCertBefore Field = "pe.cert.before"
 
+	// EvtNum is the event number
+	EvtNum Field = "evt.num"
 	// EvtSeq is the event sequence number
 	EvtSeq Field = "evt.seq"
 	// EvtPID is the process identifier that generated the event
@@ -335,8 +337,6 @@ const (
 	EvtCPU Field = "evt.cpu"
 	// EvtDesc represents the event description
 	EvtDesc Field = "evt.desc"
-	// EvtHost represents the host where the event was produced
-	EvtHost Field = "evt.host"
 	// EvtTime is the event time
 	EvtTime Field = "evt.time"
 	// EvtTimeHour is the hour part of the event time
@@ -851,12 +851,12 @@ func (f Field) IsPeSectionsPseudo() bool { return f == PeSections || f == PsPeSe
 var fields = map[Field]FieldInfo{
 	EvtPID:         {EvtPID, "process identifier generating the event", params.Uint32, []string{"evt.pid = 6"}, nil, nil},
 	EvtTID:         {EvtTID, "thread identifier generating the event", params.Uint32, []string{"evt.tid = 1024"}, nil, nil},
-	EvtSeq:         {EvtSeq, "event sequence number", params.Uint64, []string{"evt.seq > 666"}, nil, nil},
+	EvtNum:         {EvtNum, "monotonic event number", params.Uint64, []string{"evt.num > 666"}, nil, nil},
+	EvtSeq:         {EvtSeq, "event sequence number", params.Uint64, []string{"evt.seq > 666"}, &Deprecation{Since: "3.2.0", Fields: []Field{EvtNum}}, nil},
 	EvtCPU:         {EvtCPU, "logical processor core where the event was generated", params.Uint16, []string{"evt.cpu = 2"}, nil, nil},
 	EvtName:        {EvtName, "symbolical event name", params.String, []string{"evt.name = 'CreateThread'"}, nil, nil},
 	EvtCategory:    {EvtCategory, "event category", params.String, []string{"evt.category = 'registry'"}, nil, nil},
 	EvtDesc:        {EvtDesc, "event description", params.String, []string{"evt.desc contains 'Creates a new process'"}, nil, nil},
-	EvtHost:        {EvtHost, "host name on which the event was produced", params.String, []string{"evt.host contains 'kitty'"}, nil, nil},
 	EvtTime:        {EvtTime, "event timestamp as a time string", params.String, []string{"evt.time = '17:05:32'"}, nil, nil},
 	EvtTimeHour:    {EvtTimeHour, "hour within the day on which the event occurred", params.Uint8, []string{"evt.time.h = 23"}, nil, nil},
 	EvtTimeMin:     {EvtTimeMin, "minute offset within the hour on which the event occurred", params.Uint8, []string{"evt.time.m = 54"}, nil, nil},

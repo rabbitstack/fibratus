@@ -108,7 +108,7 @@ func TestDeliveredEventsAreReused(t *testing.T) {
 	p := newTestPipeline(t, 1, c, func(cfg *Config) { cfg.FlushInterval = time.Millisecond })
 	go p.Start()
 	ev := p.Acquire(0)
-	ev.Timestamp = time.Unix(0, 1)
+	ev.Timestamp = 1
 	p.Publish(0, ev)
 	waitFor(t, "the event to be reused", func() bool {
 		got := p.Acquire(0)

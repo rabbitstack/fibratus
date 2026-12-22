@@ -97,24 +97,24 @@ func TestIsExpensive(t *testing.T) {
 }
 
 func TestLintOrder(t *testing.T) {
-	// evt.host stands in for an expensive field, since the expensive
+	// evt.desc stands in for an expensive field, since the expensive
 	// fields are Windows only
-	expensive := func(f fields.Field) bool { return f == fields.EvtHost }
+	expensive := func(f fields.Field) bool { return f == fields.EvtDesc }
 
 	tests := []struct {
 		expr string
 		want []OrderWarning
 	}{
-		{`evt.name = 'a' and evt.host = 'b'`, nil},
-		{`evt.host = 'b' and evt.name = 'a'`, []OrderWarning{{fields.EvtHost, fields.EvtName}}},
-		{`evt.host = 'b' or evt.name = 'a'`, []OrderWarning{{fields.EvtHost, fields.EvtName}}},
-		{`evt.host = 'b' and evt.host = 'c'`, nil},
-		{`evt.host = 'b' and evt.pid = 1 and evt.name = 'a'`, []OrderWarning{{fields.EvtHost, fields.EvtPID}}},
-		{`evt.pid = 1 and (evt.host = 'b' and evt.name = 'a')`, []OrderWarning{{fields.EvtHost, fields.EvtName}}},
-		{`(evt.host = 'b' or evt.pid = 1) and evt.name = 'a'`, []OrderWarning{{fields.EvtHost, fields.EvtName}, {fields.EvtHost, fields.EvtPID}}},
-		{`evt.host = 'b' and true`, nil},
+		{`evt.name = 'a' and evt.desc = 'b'`, nil},
+		{`evt.desc = 'b' and evt.name = 'a'`, []OrderWarning{{fields.EvtDesc, fields.EvtName}}},
+		{`evt.desc = 'b' or evt.name = 'a'`, []OrderWarning{{fields.EvtDesc, fields.EvtName}}},
+		{`evt.desc = 'b' and evt.desc = 'c'`, nil},
+		{`evt.desc = 'b' and evt.pid = 1 and evt.name = 'a'`, []OrderWarning{{fields.EvtDesc, fields.EvtPID}}},
+		{`evt.pid = 1 and (evt.desc = 'b' and evt.name = 'a')`, []OrderWarning{{fields.EvtDesc, fields.EvtName}}},
+		{`(evt.desc = 'b' or evt.pid = 1) and evt.name = 'a'`, []OrderWarning{{fields.EvtDesc, fields.EvtName}, {fields.EvtDesc, fields.EvtPID}}},
+		{`evt.desc = 'b' and true`, nil},
 		{`evt.name = 'a'`, nil},
-		{`not (evt.host = 'b' and evt.name = 'a')`, []OrderWarning{{fields.EvtHost, fields.EvtName}}},
+		{`not (evt.desc = 'b' and evt.name = 'a')`, []OrderWarning{{fields.EvtDesc, fields.EvtName}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.expr, func(t *testing.T) {
@@ -128,9 +128,9 @@ func TestLintOrder(t *testing.T) {
 }
 
 func TestLintOrderSequenceSteps(t *testing.T) {
-	expensive := func(f fields.Field) bool { return f == fields.EvtHost }
+	expensive := func(f fields.Field) bool { return f == fields.EvtDesc }
 	expr, err := parser.Parse(`sequence
-	|evt.host = 'a' and evt.name = 'b'| by evt.pid
+	|evt.desc = 'a' and evt.name = 'b'| by evt.pid
 	|evt.name = 'c'| by evt.pid
 	`)
 	require.NoError(t, err)
@@ -138,5 +138,5 @@ func TestLintOrderSequenceSteps(t *testing.T) {
 	require.True(t, ok)
 	var got []OrderWarning
 	lintOrder(expr, expensive, func(w OrderWarning) { got = append(got, w) })
-	assert.Equal(t, []OrderWarning{{fields.EvtHost, fields.EvtName}}, got)
+	assert.Equal(t, []OrderWarning{{fields.EvtDesc, fields.EvtName}}, got)
 }

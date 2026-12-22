@@ -37,7 +37,7 @@ const (
 	pretty format = "pretty"
 	json   format = "json"
 	// template represents the default template used in pretty rendering mode
-	template = "{{ .Seq }} {{ .Timestamp }} - {{ .CPU }} {{ .Process }} ({{ .Pid }}) - {{ .Type }} ({{ .Params }})"
+	template = "{{ .Num }} {{ .Timestamp }} - {{ .CPU }} {{ .Process }} ({{ .Pid }}) - {{ .Type }} ({{ .Params }})"
 )
 
 type console struct {

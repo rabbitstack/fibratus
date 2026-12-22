@@ -40,19 +40,19 @@ func TestMarshalJSON(t *testing.T) {
 
 func TestMarshalJSONParamsAndState(t *testing.T) {
 	evt := parseExecve(t)
-	evt.AddMeta(RuleNameKey, "rule")
+	evt.Tags = Tags{"env": "staging"}
 	evt.PS = &pstypes.PS{PID: 4242, Name: "bash", Exe: "/bin/bash", Cmdline: "bash -l"}
 
 	var decoded struct {
 		Params map[string]any    `json:"params"`
-		Meta   map[string]string `json:"meta"`
+		Tags   map[string]string `json:"tags"`
 		PS     map[string]any    `json:"ps"`
 		TS     string            `json:"timestamp"`
 	}
 	require.NoError(t, json.Unmarshal(evt.MarshalJSON(), &decoded))
 	assert.Equal(t, "/bin/bash", decoded.Params["exe"])
 	assert.Equal(t, float64(4242), decoded.Params["pid"])
-	assert.Equal(t, "rule", decoded.Meta[RuleNameKey.String()])
+	assert.Equal(t, map[string]string{"env": "staging"}, decoded.Tags)
 	assert.Equal(t, "bash -l", decoded.PS["cmdline"])
 	assert.NotEmpty(t, decoded.TS)
 

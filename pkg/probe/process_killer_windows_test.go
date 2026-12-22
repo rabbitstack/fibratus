@@ -49,7 +49,7 @@ func TestGetProcessesWindows(t *testing.T) {
 	require.Len(t, kcs, 3)
 
 	// the created process rather than the parent
-	assert.Equal(t, killContext{pid: 200, name: "child.exe", createdAt: uint64(create.Timestamp.UnixNano())}, kcs[0])
+	assert.Equal(t, killContext{pid: 200, name: "child.exe", createdAt: uint64(create.Timestamp)}, kcs[0])
 	assert.Equal(t, killContext{pid: 300, name: "x.exe", createdAt: uint64(file.PS.StartTime.UnixNano())}, kcs[1])
 	// the unknown start time is not verified
 	assert.Equal(t, killContext{pid: 400}, kcs[2])

@@ -986,7 +986,7 @@ func TestProcessEventThroughPipeline(t *testing.T) {
 // would silently lose the attributes. The given parameters replace the slots with
 // the same name or are appended.
 func newEvent(typ event.Type, pid uint32, pars ...event.Param) *event.Event {
-	e := &event.Event{Type: typ, PID: pid, Timestamp: baseTime}
+	e := &event.Event{Type: typ, PID: pid, Timestamp: baseTime.UnixNano()}
 	e.Params = e.Params.Init(typ)
 	for _, par := range pars {
 		if i := e.Params.Index(par.Name()); i >= 0 {
@@ -1137,7 +1137,7 @@ func TestHandleEventStackEnrichment(t *testing.T) {
 	// ts, pid, tid, return addresses
 	stackwalk := func(e *event.Event) *event.Event {
 		s := &event.Event{}
-		require.NoError(t, s.Parse(stackwalkRecord(t, le(e.RawTimestamp(), e.PID, e.Tid, uint64(0x1000), uint64(0x2000))), &event.ParamDecoder{}))
+		require.NoError(t, s.Parse(stackwalkRecord(t, le(e.SystemTime(), e.PID, e.Tid, uint64(0x1000), uint64(0x2000))), &event.ParamDecoder{}))
 		return s
 	}
 
@@ -1184,7 +1184,7 @@ func TestHandleEventStackEnrichment(t *testing.T) {
 		require.NoError(t, p.handleEvent(newEvent(event.CreateFile, 100)))
 
 		later := newEvent(event.ReadFile, 100)
-		later.Timestamp = baseTime.Add(maxStackWait)
+		later.Timestamp = baseTime.Add(maxStackWait).UnixNano()
 		require.NoError(t, p.handleEvent(later))
 
 		require.Len(t, h.events, 2)

@@ -62,7 +62,7 @@ func TestNewBufferedAggregator(t *testing.T) {
 			Type: event.Send,
 			Tid:  2484,
 			PID:  859,
-			Seq:  uint64(i),
+			Num:  uint64(i),
 			Params: event.ParamsOf(
 				event.NewParam(params.NetDport, params.Uint16, params.U16(uint16(443))),
 				event.NewParam(params.NetSport, params.Uint16, params.U16(uint16(43123))),

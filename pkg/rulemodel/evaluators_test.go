@@ -102,7 +102,7 @@ func TestRegisterPanicsOnDuplicates(t *testing.T) {
 		RegisterEvaluator(&eval.StringEvaluator{Field: fields.EvtName, Get: func(*eval.Context) string { return "" }})
 	})
 	assert.Panics(t, func() {
-		RegisterEvaluator(&eval.StringEvaluator{Field: "evt.test.alias", Get: func(*eval.Context) string { return "" }}, fields.EvtHost)
+		RegisterEvaluator(&eval.StringEvaluator{Field: "evt.test.alias", Get: func(*eval.Context) string { return "" }}, fields.EvtDesc)
 	})
 	assert.Panics(t, func() {
 		RegisterArgEvaluator(fields.EvtArg, noopArg)
@@ -231,16 +231,17 @@ func TestEventFieldEvaluators(t *testing.T) {
 		Tid:  2484,
 		PID:  859,
 		CPU:  1,
-		Seq:  2,
-		Host: "archrabbit",
+		Num:  2,
 		Params: event.ParamsOf(
 			event.NewParam("pid", params.Uint32, params.U32(3434)),
 			event.NewParam("type", params.String, params.Str("file")),
 		),
 	}
-	evt.Timestamp, _ = time.Parse(time.RFC3339, "2011-05-03T15:04:05.323Z")
+	evt.Timestamp = time.Date(2011, 5, 3, 15, 4, 5, 323e6, time.Local).UnixNano()
+	evt.PS = &pstypes.PS{Name: "archrabbit"}
 
 	runFieldTests(t, evt, []fieldTest{
+		{`evt.num = 2`, true},
 		{`evt.seq = 2`, true},
 		{`evt.pid = 859`, true},
 		{`evt.tid = 2484`, true},
@@ -248,17 +249,16 @@ func TestEventFieldEvaluators(t *testing.T) {
 		{`evt.name = '` + processEventType.String() + `'`, true},
 		{`evt.name = 'Other'`, false},
 		{`evt.category = 'process'`, true},
-		{`evt.host = 'archrabbit'`, true},
 		{`evt.nparams = 2`, true},
 		{`evt.arg[type] = 'file'`, true},
 		{`evt.arg[pid] = 3434`, true},
 		{`evt.arg[missing] = ''`, false},
 		{`evt.date.d = 3 and evt.date.m = 5 and evt.time.s = 5 and evt.time.m = 4 and evt.time.h = 15`, true},
 		{`evt.time = '15:04:05'`, true},
-		{`concat(evt.name, evt.host, evt.nparams) = '` + processEventType.String() + `archrabbit2'`, true},
-		{`ltrim(evt.host, 'arch') = 'rabbit'`, true},
-		{`replace(evt.host, 'rabbit', '_bunny') = 'arch_bunny'`, true},
-		{`replace(evt.host, 'rabbit', '_bunny', '_bunny', 'bunny') = 'archbunny'`, true},
+		{`concat(evt.name, evt.category, evt.nparams) = '` + processEventType.String() + `process2'`, true},
+		{`ltrim(ps.name, 'arch') = 'rabbit'`, true},
+		{`replace(ps.name, 'rabbit', '_bunny') = 'arch_bunny'`, true},
+		{`replace(ps.name, 'rabbit', '_bunny', '_bunny', 'bunny') = 'archbunny'`, true},
 	})
 }
 

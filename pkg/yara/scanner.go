@@ -22,7 +22,6 @@
 package yara
 
 import (
-	"encoding/json"
 	"expvar"
 	"fmt"
 	"os"
@@ -375,10 +374,7 @@ func (s scanner) emit(matches yara.MatchRules, e *event.Event) error {
 		return fmt.Errorf("no alertsenders registered. Alert won't be sent")
 	}
 
-	ymatches := make([]ytypes.MatchRule, 0)
-
 	for _, match := range matches {
-		// encode rule matches as JSON and append to event metadata
 		m := ytypes.MatchRule{
 			Rule:      match.Rule,
 			Namespace: match.Namespace,
@@ -392,13 +388,6 @@ func (s scanner) emit(matches yara.MatchRules, e *event.Event) error {
 		for _, s := range match.Strings {
 			m.Strings = append(m.Strings, ytypes.MatchString{Name: s.Name, Base: s.Base, Data: s.Data, Offset: s.Offset})
 		}
-		ymatches = append(ymatches, m)
-
-		b, err := json.Marshal(ymatches)
-		if err != nil {
-			return err
-		}
-		e.AddMeta(event.YaraMatchesKey, string(b))
 
 		// render alert title and text
 		title := s.config.AlertTitle(e)
