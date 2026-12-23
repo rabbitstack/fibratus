@@ -21,12 +21,15 @@
 package probe
 
 import (
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/sys"
+	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -143,6 +146,30 @@ func TestIsExecutablePathApproved(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The approver runs on the record callback, while the event thread completes the
+// path of the same process once its executable module is loaded.
+func TestIsExecutablePathApprovedConcurrentAccess(t *testing.T) {
+	proc := &pstypes.PS{PID: 1234, Name: "cmd.exe", Exe: "cmd.exe"}
+	psnap := new(ps.SnapshotterMock)
+	psnap.On("Contains", mock.Anything).Return(proc, true)
+	p := newTestProbe(t, testConfig(), psnap)
+	applyRules(t, p, "evt.name = 'OpenProcess' and evt.arg[exe] imatches '*\\\\cmd.exe'")
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 200 {
+			p.isExecutablePathApproved(1234, false)
+		}
+	})
+	wg.Go(func() {
+		for i := range 200 {
+			proc.AddModule(pstypes.Module{Name: `C:\` + strings.Repeat("d", i) + `\cmd.exe`, BaseAddress: va.Address(i + 1)})
+		}
+	})
+	wg.Wait()
+	assert.True(t, p.isExecutablePathApproved(1234, false))
 }
 
 // isEnabled determines if the event type passes the probe. The table is nil

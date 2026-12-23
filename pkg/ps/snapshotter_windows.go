@@ -327,7 +327,7 @@ func (s *snapshotter) RemoveProcess(pid uint32) {
 	// resets the parent of all child processes
 	for _, child := range s.procs {
 		if child.Ppid == pid && child.PID != pid {
-			child.Parent = nil
+			child.SetParent(nil)
 		}
 	}
 }

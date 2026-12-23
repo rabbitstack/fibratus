@@ -19,14 +19,19 @@
 package event
 
 import (
-	"github.com/rabbitstack/fibratus/pkg/event/params"
-	htypes "github.com/rabbitstack/fibratus/pkg/handle/types"
-	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
-	"github.com/stretchr/testify/assert"
-
+	"encoding/json"
+	"strings"
+	"sync"
 	"testing"
 
+	"github.com/rabbitstack/fibratus/pkg/event/params"
+	htypes "github.com/rabbitstack/fibratus/pkg/handle/types"
+	pex "github.com/rabbitstack/fibratus/pkg/pe"
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
+	"github.com/rabbitstack/fibratus/pkg/util/va"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/windows"
 )
 
 func TestTemplateUnknownField(t *testing.T) {
@@ -85,6 +90,48 @@ func TestFormatPS(t *testing.T) {
 		},
 	})
 	assert.Equal(t, "1999 cmd.exe (C:/Windows/System32) 2324 (nedo/archrabbit)", string(s))
+}
+
+// The outputs render the event on their own goroutines, while the state of its
+// process is still being updated.
+func TestRenderProcessConcurrentAccess(t *testing.T) {
+	parent := &pstypes.PS{PID: 1, Name: "explorer.exe", Exe: `C:\Windows\explorer.exe`}
+	child := &pstypes.PS{PID: 2, Name: "cmd.exe", Exe: "cmd.exe", Parent: parent}
+	evt := &Event{Type: CreateFile, PS: child}
+
+	f, err := NewFormatter("{{ .Exe }} {{ .Pexe }} {{ .Pname }} {{ .Pcmd }} {{ .PE }}")
+	require.NoError(t, err)
+	cf := NewColorFormatter(f)
+	cf.enabled = true
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 200 {
+			assert.NotEmpty(t, f.Format(evt))
+			assert.NotEmpty(t, cf.Format(evt))
+			assert.True(t, json.Valid(evt.MarshalJSON()))
+		}
+	})
+	wg.Go(func() {
+		for i := range 200 {
+			addr := va.Address(i + 1)
+			child.AddModule(pstypes.Module{Name: `C:\` + strings.Repeat("d", i) + `\cmd.exe`, BaseAddress: addr})
+			child.RemoveModule(addr)
+			child.AddHandle(htypes.Handle{Num: windows.Handle(i), Name: "handle", Type: "File"})
+			child.RemoveHandle(windows.Handle(i))
+			child.SetParent(nil)
+			child.SetParent(parent)
+			child.Lock()
+			child.PE = &pex.PE{
+				Sections:         []pex.Sec{{Name: ".text"}},
+				Symbols:          []string{"SelectObject"},
+				Imports:          []string{"GDI32.dll"},
+				VersionResources: map[string]string{"FileDescription": "Notepad"},
+			}
+			child.Unlock()
+		}
+	})
+	wg.Wait()
 }
 
 func TestNormalizeTemplate(t *testing.T) {

@@ -587,7 +587,7 @@ func (e *Event) MarshalJSON() []byte {
 		js.writeObjectField("ppid").writeUint32(ps.Ppid).writeMore()
 		js.writeObjectField("name").writeString(ps.Name).writeMore()
 		js.writeObjectField("cmdline").writeEscapeString(ps.Cmdline).writeMore()
-		js.writeObjectField("exe").writeEscapeString(ps.Exe).writeMore()
+		js.writeObjectField("exe").writeEscapeString(ps.ExePath()).writeMore()
 		js.writeObjectField("cwd").writeEscapeString(ps.Cwd).writeMore()
 		js.writeObjectField("sid").writeEscapeString(ps.SID).writeMore()
 
@@ -604,7 +604,7 @@ func (e *Event) MarshalJSON() []byte {
 
 		js.writeObjectField("sessionid").writeUint32(ps.SessionID)
 
-		parent := ps.Parent
+		parent := ps.ParentProc()
 		if parent != nil {
 			js.writeMore()
 			js.writeObjectField("parent")
@@ -612,7 +612,7 @@ func (e *Event) MarshalJSON() []byte {
 
 			js.writeObjectField("name").writeString(parent.Name).writeMore()
 			js.writeObjectField("cmdline").writeEscapeString(parent.Cmdline).writeMore()
-			js.writeObjectField("exe").writeEscapeString(parent.Exe).writeMore()
+			js.writeObjectField("exe").writeEscapeString(parent.ExePath()).writeMore()
 			js.writeObjectField("cwd").writeEscapeString(parent.Cwd).writeMore()
 			js.writeObjectField("sid").writeEscapeString(parent.SID)
 
@@ -638,6 +638,8 @@ func (e *Event) MarshalJSON() []byte {
 		if writePsResources() {
 			js.writeMore()
 		}
+
+		pe := ps.LoadedPE()
 
 		if SerializeThreads {
 			// start threads
@@ -676,6 +678,7 @@ func (e *Event) MarshalJSON() []byte {
 			js.writeObjectField("modules")
 			js.writeArrayStart()
 
+			ps.RLock()
 			for i, m := range ps.Modules {
 				writeMore := js.shouldWriteMore(i, len(ps.Modules))
 				js.writeObjectStart()
@@ -686,6 +689,7 @@ func (e *Event) MarshalJSON() []byte {
 					js.writeMore()
 				}
 			}
+			ps.RUnlock()
 
 			// end modules
 			js.writeArrayEnd()
@@ -699,6 +703,7 @@ func (e *Event) MarshalJSON() []byte {
 			js.writeObjectField("handles")
 			js.writeArrayStart()
 
+			ps.RLock()
 			for i, handle := range ps.Handles {
 				writeMore := js.shouldWriteMore(i, len(ps.Handles))
 				js.writeObjectStart()
@@ -712,14 +717,14 @@ func (e *Event) MarshalJSON() []byte {
 					js.writeMore()
 				}
 			}
+			ps.RUnlock()
 			// end handles
 			js.writeArrayEnd()
-			if SerializePE && ps.PE != nil {
+			if SerializePE && pe != nil {
 				js.writeMore()
 			}
 		}
 
-		pe := ps.PE
 		if SerializePE && pe != nil {
 			// start PE
 			js.writeObjectField("pe")

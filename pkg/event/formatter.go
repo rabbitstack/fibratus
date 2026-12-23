@@ -30,6 +30,7 @@ import (
 	"time"
 	"unicode"
 
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/util/colorizer"
 	"github.com/rabbitstack/fibratus/pkg/util/fasttemplate"
 	"github.com/rabbitstack/fibratus/pkg/util/hostname"
@@ -221,6 +222,14 @@ func (f *ColorFormatter) Format(e *Event) []byte {
 	})
 
 	return bytes.TrimRight(b.Bytes(), "\n")
+}
+
+// parentOf returns the parent of the process that generated the event, if any.
+func parentOf(e *Event) *pstypes.PS {
+	if e.PS == nil {
+		return nil
+	}
+	return e.PS.ParentProc()
 }
 
 // colourTimestamp renders the timestamp tag with:

@@ -121,6 +121,33 @@ func TestRemoveProcessResetsParent(t *testing.T) {
 	assert.Equal(t, uint32(1), psnap.Size())
 }
 
+// The state of the child is shared with other goroutines when the parent exits.
+func TestRemoveProcessConcurrentAccess(t *testing.T) {
+	psnap := newSnapshotter()
+	defer psnap.Close()
+
+	child := newPS(200, 100, "cmd.exe")
+	child.IsCreatedFromSystemLogger = true
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 200 {
+			child.Ancestors()
+		}
+	})
+	wg.Go(func() {
+		for range 200 {
+			parent := newPS(100, 4, "explorer.exe")
+			psnap.Put(parent)
+			psnap.Put(child)
+			child.SetParent(parent)
+			psnap.RemoveProcess(100)
+		}
+	})
+	wg.Wait()
+	assert.Nil(t, child.ParentProc())
+}
+
 func TestAddProcessNil(t *testing.T) {
 	psnap := newSnapshotter()
 	defer psnap.Close()

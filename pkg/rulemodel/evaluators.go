@@ -146,8 +146,8 @@ func parentOf(ctx *eval.Context) *pstypes.PS {
 	if ps == nil {
 		return nil
 	}
-	if ps.Parent != nil {
-		return ps.Parent
+	if parent := ps.ParentProc(); parent != nil {
+		return parent
 	}
 	if ps.Ppid == 0 || ctx.Resolvers == nil {
 		return nil
