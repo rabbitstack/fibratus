@@ -103,6 +103,14 @@ type opts struct {
 // has determines if any of the parts has to be parsed.
 func (o opts) has(parts Parts) bool { return o.parts&parts != 0 }
 
+func newOpts(options []Option) opts {
+	var opts opts
+	for _, opt := range options {
+		opt(&opts)
+	}
+	return opts
+}
+
 func (o opts) isImageExcluded(path string) bool {
 	for _, img := range o.excludedImages {
 		if strings.EqualFold(img, filepath.Base(path)) {
@@ -166,7 +174,7 @@ func ParseFile(path string, opts ...Option) (*PE, error) {
 
 // ParseProcessWithConfig parses the executable of the process given the config
 // which is usually read from the YAML file. Config flags are converted to parser
-// options.
+// options. The PE is shared, see ParseFileCached.
 func ParseProcessWithConfig(pid uint32, path string, config Config) (*PE, error) {
 	if !config.Enabled {
 		return nil, nil
@@ -310,10 +318,7 @@ func mapFile(path string, opts *peparser.Options) (*peparser.File, func(), error
 }
 
 func parse(path string, data []byte, options ...Option) (p *PE, err error) {
-	var opts opts
-	for _, opt := range options {
-		opt(&opts)
-	}
+	opts := newOpts(options)
 	if opts.isImageExcluded(path) {
 		return nil, nil
 	}
