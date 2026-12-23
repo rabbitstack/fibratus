@@ -22,6 +22,7 @@ package pe
 
 import (
 	"encoding/binary"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -115,11 +116,98 @@ func TestParseProcess(t *testing.T) {
 
 	openExclusively(t, exe)
 
+	// the file parsed before it was locked is still served
+	shared, err := ParseProcess(0, exe, WithSections())
+	require.NoError(t, err)
+	assert.Same(t, pe, shared)
+	files.Remove(exe)
+
 	// another process must not pass for the owner of the file
 	_, err = ParseProcess(uint32(os.Getpid()), exe)
 	require.ErrorIs(t, err, windows.ERROR_SHARING_VIOLATION)
 	_, err = ParseProcess(0, exe)
 	require.ErrorIs(t, err, windows.ERROR_SHARING_VIOLATION)
+}
+
+func TestParseProcessCachesImage(t *testing.T) {
+	ping := filepath.Join(os.Getenv("windir"), "System32", "PING.EXE")
+	expire := func(t *testing.T, key imageKey) {
+		img, ok := images.Get(key)
+		require.True(t, ok)
+		img.expires = time.Now().Add(-time.Second)
+		images.Add(key, img)
+	}
+
+	t.Run("parsed image", func(t *testing.T) {
+		exe, pid := startCopy(t, ping, windows.CREATE_SUSPENDED)
+		openExclusively(t, exe)
+		violations := sharingViolations.Value()
+
+		p, err := ParseProcess(pid, exe, WithVersionResources())
+		require.NoError(t, err)
+		again, err := ParseProcess(pid, exe, WithVersionResources())
+		require.NoError(t, err)
+		assert.Same(t, p, again)
+		assert.Equal(t, violations+1, sharingViolations.Value())
+
+		// what the memory doesn't have must not cause the read on every call
+		more, err := ParseProcess(pid, exe, WithSections(), WithSectionMD5(), WithSecurity())
+		require.NoError(t, err)
+		assert.False(t, more.Lacks(VersionResources|Sections))
+		assert.True(t, more.Lacks(SectionMD5))
+		again, err = ParseProcess(pid, exe, WithSectionMD5(), WithSecurity())
+		require.NoError(t, err)
+		assert.Same(t, more, again)
+		assert.Equal(t, violations+2, sharingViolations.Value())
+
+		expire(t, imageKey{pid, exe})
+		again, err = ParseProcess(pid, exe)
+		require.NoError(t, err)
+		assert.NotSame(t, more, again)
+		assert.False(t, again.Lacks(VersionResources|Sections))
+	})
+
+	t.Run("failed image", func(t *testing.T) {
+		exe, pid := startCopy(t, ping, windows.CREATE_SUSPENDED)
+		openExclusively(t, exe)
+		violations := sharingViolations.Value()
+
+		for range 3 {
+			_, err := ParseProcess(0, exe)
+			require.ErrorIs(t, err, windows.ERROR_SHARING_VIOLATION)
+		}
+		assert.Equal(t, violations+1, sharingViolations.Value())
+
+		// the failure of one process must not hide another
+		_, err := ParseProcess(pid, exe)
+		require.NoError(t, err)
+	})
+
+	t.Run("bounded", func(t *testing.T) {
+		for i := range maxCachedImages + 10 {
+			_, err := parseImageCached(0, fmt.Sprintf("%d.exe", i), nil)
+			require.Error(t, err)
+		}
+		assert.Equal(t, maxCachedImages, images.Len())
+	})
+}
+
+func BenchmarkParseProcess(b *testing.B) {
+	exe := filepath.Join(os.Getenv("windir"), "System32", "svchost.exe")
+	b.Run("file", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_, _ = ParseProcess(0, exe, WithVersionResources(), WithImphash(), WithCLR())
+		}
+	})
+	self, err := os.Executable()
+	require.NoError(b, err)
+	b.Run("memory", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_, _ = parseImage(uint32(os.Getpid()), self, WithVersionResources(), WithImphash(), WithCLR())
+		}
+	})
 }
 
 // imageHeader builds the image header with the given sections.

@@ -840,23 +840,26 @@ func TestLazyPEFieldEvaluators(t *testing.T) {
 // The PE is attached to the process, so what the rule sees must not depend on
 // who has parsed it before.
 func TestProcessPESatisfiesAllExpressions(t *testing.T) {
-	const exe = `..\pe\_fixtures\mscorlib.dll`
-
-	enrich := func(config pe.Config) *pe.PE {
-		config.Enabled = true
-		p, err := pe.ParseProcessWithConfig(0, exe, config)
-		require.NoError(t, err)
-		return p
+	enrich := func(config pe.Config) func(t *testing.T, exe string) *pe.PE {
+		return func(t *testing.T, exe string) *pe.PE {
+			config.Enabled = true
+			p, err := pe.ParseProcessWithConfig(0, exe, config)
+			require.NoError(t, err)
+			return p
+		}
+	}
+	attach := func(p *pe.PE) func(t *testing.T, exe string) *pe.PE {
+		return func(*testing.T, string) *pe.PE { return p }
 	}
 
 	var tests = []struct {
 		name    string
-		pe      *pe.PE
+		pe      func(t *testing.T, exe string) *pe.PE
 		exprs   []fieldTest
 		parsed  int
 		symbols bool
 	}{
-		{"no PE", nil, []fieldTest{
+		{"no PE", attach(nil), []fieldTest{
 			{`ps.pe.file.name ~= 'mscorlib.dll'`, true},
 			{`ps.pe.is_dotnet`, true},
 			{`foreach(ps.pe._sections, $s, $s.entropy > 1)`, true},
@@ -870,11 +873,14 @@ func TestProcessPESatisfiesAllExpressions(t *testing.T) {
 			{`ps.pe.symbols in ('_CorDllMain')`, true},
 			{`ps.pe.file.name ~= 'mscorlib.dll'`, true},
 		}, 0, true},
-		{"PE of the capture", &pe.PE{VersionResources: map[string]string{pe.OriginalFilename: "captured.exe"}}, []fieldTest{
+		{"PE of the capture", attach(&pe.PE{VersionResources: map[string]string{pe.OriginalFilename: "captured.exe"}}), []fieldTest{
 			{`ps.pe.file.name = 'captured.exe'`, true},
 			{`ps.pe.is_dotnet`, false},
 		}, 0, false},
 	}
+
+	fixture, err := os.ReadFile(`..\pe\_fixtures\mscorlib.dll`)
+	require.NoError(t, err)
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -894,7 +900,11 @@ func TestProcessPESatisfiesAllExpressions(t *testing.T) {
 				progs[i] = prog
 			}
 
-			evt := &event.Event{Type: event.CreateProcess, PS: &pstypes.PS{PID: 2312, Exe: exe, PE: tt.pe}}
+			// the parts requested for one case must not end up in the PE of another
+			exe := filepath.Join(t.TempDir(), "mscorlib.dll")
+			require.NoError(t, os.WriteFile(exe, fixture, 0o600))
+
+			evt := &event.Event{Type: event.CreateProcess, PS: &pstypes.PS{PID: 2312, Exe: exe, PE: tt.pe(t, exe)}}
 			for i, prog := range progs {
 				ctx := eval.AcquireCtx()
 				assert.Equal(t, tt.exprs[i].matches, prog.GetPredicate().Eval(evt, ctx), prog.ID)
@@ -904,6 +914,25 @@ func TestProcessPESatisfiesAllExpressions(t *testing.T) {
 			assert.Equal(t, tt.symbols, len(evt.PS.PE.Symbols) > 0)
 		})
 	}
+}
+
+// The processes started from the same file share the parsed PE, but the signature
+// is verified for each of them.
+func TestProcessesShareParsedPE(t *testing.T) {
+	exe := filepath.Join(os.Getenv("windir"), "notepad.exe")
+	newEvent := func(pid uint32) *event.Event {
+		return &event.Event{Type: event.CreateProcess, PID: pid, PS: &pstypes.PS{PID: pid, Exe: exe}}
+	}
+	first, second := newEvent(2312), newEvent(2316)
+
+	assert.True(t, evalExpr(t, `ps.pe.file.name ~= 'notepad.exe'`, first))
+	assert.True(t, evalExpr(t, `ps.pe.file.name ~= 'notepad.exe'`, second))
+	require.NotNil(t, first.PS.PE)
+	assert.Same(t, first.PS.PE, second.PS.PE)
+
+	assert.True(t, evalExpr(t, `ps.signature.exists`, first))
+	assert.True(t, first.PS.PE.IsSignatureVerified())
+	assert.False(t, second.PS.PE.IsSignatureVerified())
 }
 
 func TestProcessSignatureOnModuleEvent(t *testing.T) {

@@ -197,9 +197,15 @@ func peOf(ctx *eval.Context, f fields.Field) *pe.PE {
 		if sign == nil {
 			return nil
 		}
-		p.VerifySignature(func() (bool, bool, *sys.Cert) {
+		// the PE may be shared with the other processes started from the file
+		signed := *p
+		signed.VerifySignature(func() (bool, bool, *sys.Cert) {
 			return sign.Exists(), sign.IsTrusted(), sign.Cert()
 		})
+		p = &signed
+		e.PS.Lock()
+		e.PS.PE = p
+		e.PS.Unlock()
 	}
 	return p
 }

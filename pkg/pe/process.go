@@ -27,29 +27,49 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"time"
 	"unsafe"
 
+	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/rabbitstack/fibratus/pkg/sys"
 	"golang.org/x/sys/windows"
 )
 
-// sharingViolations counts the executables that couldn't be parsed from the file,
-// because some process opened it exclusively.
+// sharingViolations counts the attempts to parse the executable from the process
+// memory, because some process opened the file exclusively.
 var sharingViolations = expvar.NewInt("pe.sharing.violations")
+
+// maxCachedImages bounds the number of images parsed from the process memory.
+const maxCachedImages = 64
+
+// images are the images parsed from the memory of the processes.
+var images, _ = lru.New[imageKey, cachedImage](maxCachedImages)
+
+type imageKey struct {
+	pid  uint32
+	path string
+}
+
+// cachedImage is the outcome of parsing the image.
+type cachedImage struct {
+	pe      *PE
+	err     error
+	expires time.Time
+}
 
 var errMalformedImage = errors.New("malformed image header")
 
 // ParseProcess parses the executable the process was started from. Any process can
 // open the file of a running program exclusively, and nobody else can read it then.
 // The image is read from the memory of the process in that case. The process can
-// alter its memory, so the file is always preferred.
+// alter its memory, so the file is always preferred. The PE is shared, see
+// ParseFileCached.
 func ParseProcess(pid uint32, path string, options ...Option) (*PE, error) {
-	p, err := ParseFile(path, options...)
+	p, err := ParseFileCached(path, options...)
 	if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 		return p, err
 	}
-	sharingViolations.Add(1)
-	p, imgErr := parseImage(pid, path, options)
+	p, imgErr := parseImageCached(pid, path, options)
 	if imgErr != nil {
 		return nil, errors.Join(err, imgErr)
 	}
@@ -62,8 +82,36 @@ func withoutFileData(o *opts) {
 	o.parts &^= Security | SectionMD5
 }
 
+// parseImageCached keeps the outcome of parseImage for a while, so the process that
+// locks its file can't make the sensor read the memory on every event.
+func parseImageCached(pid uint32, path string, options []Option) (*PE, error) {
+	parts := newOpts(append(slices.Clone(options), withoutFileData)).parts
+	key := imageKey{pid: pid, path: path}
+	now := time.Now()
+
+	img, _ := images.Get(key)
+	fresh := now.Before(img.expires)
+	if fresh && img.err != nil {
+		return nil, img.err
+	}
+	if img.pe != nil {
+		if fresh && !img.pe.Lacks(parts) {
+			return img.pe, nil
+		}
+		// keep the parts the other callers need
+		parts |= img.pe.Parts()
+	}
+
+	sharingViolations.Add(1)
+	img = cachedImage{expires: now.Add(retryPeriod)}
+	img.pe, img.err = parseImage(pid, path, WithParts(parts))
+	images.Add(key, img)
+
+	return img.pe, img.err
+}
+
 // parseImage parses the executable image mapped in the process.
-func parseImage(pid uint32, path string, options []Option) (*PE, error) {
+func parseImage(pid uint32, path string, options ...Option) (*PE, error) {
 	proc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_VM_READ, false, pid)
 	if err != nil {
 		return nil, err
