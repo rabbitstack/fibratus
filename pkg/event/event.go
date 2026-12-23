@@ -21,6 +21,7 @@ package event
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -229,6 +230,45 @@ func (e *Event) String() string {
 		e.Time(),
 		e.Params,
 		e.Tags,
+		e.Callstack,
+	)
+}
+
+// LogString returns the representation of the event for the log file. The logs
+// can leave the host, so the command lines and the environment of the process
+// are left out, since they often hold secrets.
+func (e *Event) LogString() string {
+	pars := slices.Clone(e.Params)
+	pars.Remove(params.Cmdline)
+	var ps string
+	if e.PS != nil {
+		ps = e.PS.LogString()
+	}
+	return fmt.Sprintf(`
+		Num: %d
+		Pid: %d
+		Tid: %d
+		CPU: %d
+		Name: %s
+		Category: %s
+		Host: %s
+		Timestamp: %s
+		Params: %s
+		Tags: %s
+	    %s
+		Callstack: %s
+	`,
+		e.Num,
+		e.PID,
+		e.Tid,
+		e.CPU,
+		e.Name(),
+		e.Category(),
+		hostname.Get(),
+		e.Time(),
+		pars,
+		e.Tags,
+		ps,
 		e.Callstack,
 	)
 }

@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -100,6 +101,12 @@ func (ps *PS) String() string {
 // StringShort returns a compact string representation of the process state.
 func (ps *PS) StringShort() string {
 	return ps.String()
+}
+
+// LogString returns the representation of the process state for the log file. It
+// leaves out the command line and the environment, which often hold secrets.
+func (ps *PS) LogString() string {
+	return fmt.Sprintf("Pid: %d\nPpid: %d\nName: %s\nExe: %s\nAncestors: %s", ps.PID, ps.Ppid, ps.Name, ps.Exe, strings.Join(ps.Ancestors(), " > "))
 }
 
 // Ancestors returns process ancestors as image name and process identifier pairs.
