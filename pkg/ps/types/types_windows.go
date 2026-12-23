@@ -718,6 +718,11 @@ func (ps *PS) AddModule(mod Module) bool {
 func (ps *PS) RemoveModule(addr va.Address) bool {
 	ps.Lock()
 	defer ps.Unlock()
+	// The live modules are queried once, so the module has to
+	// leave them too. Otherwise, the next lookup brings it back.
+	ps.modules = slices.DeleteFunc(ps.modules, func(m sys.ProcessModule) bool {
+		return va.Address(m.BaseOfDll) == addr
+	})
 	for i, mod := range ps.Modules {
 		if mod.BaseAddress == addr {
 			ps.Modules = slices.Delete(ps.Modules, i, i+1)
@@ -815,8 +820,14 @@ func (ps *PS) FindModuleByVa(addr va.Address) *Module {
 
 	ps.onceMods.Do(func() {
 		// query live process modules
-		ps.modules = queryLiveModules(ps.PID)
+		modules := queryLiveModules(ps.PID)
+		ps.Lock()
+		ps.modules = modules
+		ps.Unlock()
 	})
+
+	ps.Lock()
+	defer ps.Unlock()
 
 	// try to find the module within the VA space
 	// and if found, add it to process modules for
@@ -835,14 +846,12 @@ func (ps *PS) FindModuleByVa(addr va.Address) *Module {
 			DefaultBaseAddress: b,
 		}
 
-		ps.Lock()
 		// another goroutine may have added the module in the meantime
 		if existing := ps.findModuleByAddr(b); existing != nil {
 			mod = *existing
 		} else {
 			ps.Modules = append(ps.Modules, mod)
 		}
-		ps.Unlock()
 
 		return &mod
 	}
