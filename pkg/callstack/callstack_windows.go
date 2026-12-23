@@ -65,6 +65,18 @@ type Frame struct {
 	Symbol        string     // symbol name
 	Module        string     // module name
 	ModuleAddress va.Address // module base address
+
+	// QualifiedSymbol is the result of QualifySymbol. The symbolizer provides it,
+	// since the same frames show up in most of the callstacks.
+	QualifiedSymbol string
+}
+
+// QualifySymbol prefixes the symbol with the name of the module that contains it.
+func QualifySymbol(module, symbol string) string {
+	if module == "" {
+		module = unbacked
+	}
+	return filepath.Base(module) + "!" + symbol
 }
 
 // Provenance resolves the frame provenance.
@@ -384,24 +396,12 @@ func (s Callstack) Modules() []string {
 // Symbols returns all symbols comprising the call stack.
 // Each symbol name is prefixed with the source module.
 func (s Callstack) Symbols() []string {
-	// the symbols are slices of one string instead of a string per frame
 	syms := make([]string, len(s))
-	var n int
-	for i, f := range s {
-		syms[i] = filepath.Base(f.Module)
-		n += len(syms[i]) + 1 + len(f.Symbol)
-	}
-	var b strings.Builder
-	b.Grow(n)
-	for i, f := range s {
-		b.WriteString(syms[i])
-		b.WriteByte('!')
-		b.WriteString(f.Symbol)
-	}
-	buf := b.String()
-	for i, f := range s {
-		n = len(syms[i]) + 1 + len(f.Symbol)
-		syms[i], buf = buf[:n], buf[n:]
+	for i := range s {
+		syms[i] = s[i].QualifiedSymbol
+		if syms[i] == "" {
+			syms[i] = QualifySymbol(s[i].Module, s[i].Symbol)
+		}
 	}
 	return syms
 }
