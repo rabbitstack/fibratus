@@ -519,7 +519,9 @@ func TestDoRequestDoesNotWaitForDeferred(t *testing.T) {
 	})
 }
 
-func TestDoRequestDeferredDropsWhenQueueFull(t *testing.T) {
+// The files created faster than their requests can be held back aren't left out.
+func TestDoRequestDeferredOverflow(t *testing.T) {
+	exe := writeTestFile(t, "app.exe", realPE(t))
 	synctest.Test(t, func(t *testing.T) {
 		s := newTestStore()
 		defer s.Close()
@@ -528,17 +530,35 @@ func TestDoRequestDeferredDropsWhenQueueFull(t *testing.T) {
 		// the request being held back is out of the queue
 		s.DoRequestDeferred("0.tmp")
 		synctest.Wait()
-		for i := range metadataStoreQueueSize + 1 {
+		for i := range metadataStoreQueueSize {
 			s.DoRequestDeferred(strconv.Itoa(i+1) + ".tmp")
 		}
-		if got := fsMetadataAsyncRequestDrops.Value() - drops; got != 1 {
-			t.Errorf("got %d drops, want 1", got)
+		s.DoRequestDeferred(exe)
+		synctest.Wait()
+
+		if _, ok := cachedEntry(s, exe); !ok {
+			t.Error("the workers didn't get the request")
 		}
-		dropped := strconv.Itoa(metadataStoreQueueSize+1) + ".tmp"
-		if _, ok := s.pending.Load(dropped); ok {
-			t.Error("the dropped request blocks the next one")
+		if got := fsMetadataAsyncRequestDrops.Value() - drops; got != 0 {
+			t.Errorf("got %d drops, want 0", got)
 		}
 	})
+}
+
+func TestDoRequestDeferredDropsWhenQueuesFull(t *testing.T) {
+	// nothing takes the requests out of the queues
+	s := &FileMetadataStore{requests: make(chan Request, 1), deferred: make(chan Request, 1)}
+	drops := fsMetadataAsyncRequestDrops.Value()
+
+	for _, path := range []string{"1.tmp", "2.tmp", "3.tmp"} {
+		s.DoRequestDeferred(path)
+	}
+	if got := fsMetadataAsyncRequestDrops.Value() - drops; got != 1 {
+		t.Errorf("got %d drops, want 1", got)
+	}
+	if _, ok := s.pending.Load("3.tmp"); ok {
+		t.Error("the dropped request blocks the next one")
+	}
 }
 
 func TestDoRequestConcurrentSameFileSingleflight(t *testing.T) {
