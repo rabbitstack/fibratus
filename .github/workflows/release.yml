@@ -65,7 +65,7 @@ jobs:
           export VERSION=${{ steps.get_version.outputs.VERSION }}
           ./make.bat pkg
           mkdir ./build/msi/signed
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload-msi
         with:
           name: fibratus-${{ steps.get_version.outputs.VERSION }}-amd64.msi
@@ -80,7 +80,7 @@ jobs:
           github-artifact-id: "${{ steps.upload-msi.outputs.artifact-id }}"
           wait-for-completion: true
           output-artifact-directory: "./build/msi/signed"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fibratus-${{ steps.get_version.outputs.VERSION }}-amd64.msi
           path: "./build/msi/signed/fibratus-${{ steps.get_version.outputs.VERSION }}-amd64.msi"
@@ -122,7 +122,7 @@ jobs:
           export VERSION=${{ steps.get_version.outputs.VERSION }}
           ./make.bat pkg-slim
           mkdir ./build/msi/signed
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload-msi
         with:
           name: fibratus-${{ steps.get_version.outputs.VERSION }}-slim-amd64.msi
@@ -138,7 +138,7 @@ jobs:
           github-artifact-id: "${{ steps.upload-msi.outputs.artifact-id }}"
           wait-for-completion: true
           output-artifact-directory: "./build/msi/signed"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fibratus-${{ steps.get_version.outputs.VERSION }}-slim-amd64.msi
           path: "./build/msi/signed/fibratus-${{ steps.get_version.outputs.VERSION }}-slim-amd64.msi"
