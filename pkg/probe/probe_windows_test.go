@@ -545,6 +545,22 @@ func TestProcessEventDrops(t *testing.T) {
 		require.NoError(t, p.ProcessEvent(newRecord(t, windows.GUID{Data1: 1}, 0, 0, nil), pub))
 		assert.Empty(t, pub.events)
 	})
+
+	t.Run("registry key close", func(t *testing.T) {
+		pub := &fakePublisher{t: t}
+		rec := newRecord(t, event.RegistryEventGUID, event.RegCloseKeyID, 0, regOpenKeyBuf)
+
+		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+		require.NoError(t, p.ProcessEvent(rec, pub))
+		applyRules(t, p, "evt.name = 'RegOpenKey'")
+		require.NoError(t, p.ProcessEvent(rec, pub))
+		assert.Empty(t, pub.events)
+
+		cfg := testConfig()
+		cfg.CapFile = "events.cap"
+		require.NoError(t, newTestProbe(t, cfg, new(ps.SnapshotterMock)).ProcessEvent(rec, pub))
+		assert.Empty(t, pub.events, "the replay of the capture ignores the event too")
+	})
 }
 
 func TestProcessEventMmapRundown(t *testing.T) {

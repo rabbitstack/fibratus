@@ -458,6 +458,10 @@ func (p *Probe) ProcessEvent(rec *etw.EventRecord, pub TracePublisher) error {
 		kcb := rec.ReadUint64(16)
 		delete(p.kcbPathResolver, kcb)
 		return nil
+	case event.RegCloseKey:
+		// Closing a key changes no state and nothing consumes the event, so it isn't
+		// worth a trip through the pipeline.
+		return nil
 	case event.Unknown:
 		return nil
 	}
