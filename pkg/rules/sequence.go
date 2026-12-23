@@ -473,6 +473,11 @@ func (s *SequenceEvaluator) tryChain(step *eval.Step, c *SequenceChain, e *event
 		s.drop(c)
 		return false
 	}
+	// The event whose callstack never arrives is delivered a few seconds late. It must
+	// not follow the events that happened after it, or the rule matches a backward chain.
+	if e.Timestamp < c.events[len(c.events)-1].Timestamp {
+		return false
+	}
 	if !step.HasBound() {
 		return true
 	}

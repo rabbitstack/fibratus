@@ -41,7 +41,9 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/rules"
+	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/util/testutil"
+	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
@@ -631,6 +633,23 @@ func loadModule(ps *types.PS, path string) *event.Event {
 	))
 }
 
+func loadExecutable(ps *types.PS, path string, base uint64) *event.Event {
+	return testutil.MakeEvent(event.LoadModule, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.ModulePath, params.DOSPath, params.Str(path)),
+		event.NewParam(params.ModuleBase, params.Address, params.U64(base)),
+	))
+}
+
+// unmapImage unmaps the executable view of the image section.
+func unmapImage(ps *types.PS, base uint64) *event.Event {
+	return testutil.MakeEvent(event.UnmapViewOfSection, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.FileViewBase, params.Address, params.U64(base)),
+		event.NewParam(params.FileViewSize, params.Uint64, params.U64(0x100000)),
+		event.NewParam(params.FileViewSectionType, params.Enum, params.U32(va.SectionImage)),
+		event.NewParam(params.MemProtect, params.Uint32, params.U32(uint32(sys.SectionRWX))),
+	))
+}
+
 func connect(ps *types.PS, dip string, dport uint16) *event.Event {
 	return testutil.MakeEvent(event.Connect, testutil.WithPS(ps), testutil.WithParams(
 		event.NewParam(params.NetDIP, params.IPv4, params.IPAddr(net.ParseIP(dip))),
@@ -1025,6 +1044,26 @@ func TestBundledRulesScenarios(t *testing.T) {
 		}
 	}
 	t.Logf("%d bundled rules have no scenario yet", len(missing))
+}
+
+// The process that loads its executable and exits is not hollowed, even if the module
+// load is delivered after the view of the executable was unmapped by the exit.
+func TestBundledHollowingRuleIgnoresLateModuleLoad(t *testing.T) {
+	const rule = "Process execution from hollowed memory section"
+	ps := proc(10, "git.exe", `C:\Program Files\Git\cmd\git.exe`, testutil.PSParent(proc(1, "explorer.exe", `C:\Windows\explorer.exe`)))
+	load := with(loadExecutable(ps, ps.Exe, 0x7ff6b0a40000), testutil.WithOffset(0))
+	unmap := with(unmapImage(ps, 0x7ff6b0a40000), testutil.WithOffset(200*time.Millisecond))
+	reload := with(loadExecutable(ps, ps.Exe, 0x7ff6b0a40000), testutil.WithOffset(300*time.Millisecond))
+
+	e, fa := bundledEngine(t)
+	for _, evt := range evts(unmap, load) {
+		require.NoError(t, e.HandleEvent(evt))
+	}
+	assert.Zero(t, fa.count(rule))
+
+	// the executable that is loaded after its view was unmapped is still detected
+	require.NoError(t, e.HandleEvent(reload))
+	assert.Equal(t, 1, fa.count(rule))
 }
 
 // FuzzBundledSequenceMaxspan stretches the distance between the first and the last
