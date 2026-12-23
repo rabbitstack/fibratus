@@ -32,6 +32,9 @@ import (
 
 // Marshal produces a byte stream of the process state for writing to the capture file.
 func (ps *PS) Marshal() []byte {
+	ps.RLock()
+	defer ps.RUnlock()
+
 	b := make([]byte, 0)
 
 	// write pid and ppid

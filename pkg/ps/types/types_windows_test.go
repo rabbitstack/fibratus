@@ -56,6 +56,31 @@ func TestStringShortIncludesIntegrityLevel(t *testing.T) {
 	assert.True(t, strings.Contains(parent.StringShort(), "Integrity level:"))
 }
 
+// The alerts and the outputs format the process on their own goroutines, while the
+// process state is still being completed and the parent can exit.
+func TestStringConcurrentAccess(t *testing.T) {
+	parent := &PS{PID: 1, Name: "explorer.exe"}
+	child := &PS{PID: 2, Name: "cmd.exe", Exe: "cmd.exe", Parent: parent}
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 200 {
+			assert.NotEmpty(t, child.String())
+			assert.NotEmpty(t, child.StringShort())
+			assert.NotEmpty(t, child.ExePath())
+		}
+	})
+	wg.Go(func() {
+		for i := range 200 {
+			child.AddModule(Module{Name: `C:\` + strings.Repeat("d", i) + `\cmd.exe`, BaseAddress: va.Address(i + 1)})
+			child.Merge(&PS{TokenIntegrityLevel: "HIGH"})
+			child.SetParent(nil)
+			child.SetParent(parent)
+		}
+	})
+	wg.Wait()
+}
+
 func TestMergeTokenAttributes(t *testing.T) {
 	// the internal event that doesn't carry the token attributes
 	// mustn't wipe out the ones resolved by querying the token

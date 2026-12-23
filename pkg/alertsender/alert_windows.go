@@ -52,6 +52,8 @@ func newAlertProcess(e *event.Event) *alertProcess {
 	if e.PS == nil {
 		return nil
 	}
+	e.PS.RLock()
+	parent := e.PS.Parent
 	proc := &alertProcess{
 		PID:            e.PS.PID,
 		TID:            e.Tid,
@@ -70,10 +72,11 @@ func newAlertProcess(e *event.Event) *alertProcess {
 		IsProtected:    e.PS.IsProtected,
 		Ancestors:      make([]string, 0),
 	}
+	e.PS.RUnlock()
 	proc.Ancestors = append(proc.Ancestors, e.PS.Ancestors()...)
-	if e.PS.Parent != nil {
-		proc.Pname = e.PS.Parent.Name
-		proc.Pcmdline = e.PS.Parent.Cmdline
+	if parent != nil {
+		proc.Pname = parent.Name
+		proc.Pcmdline = parent.Cmdline
 	}
 	return proc
 }

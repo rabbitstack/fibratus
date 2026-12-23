@@ -18,6 +18,30 @@
 
 package types
 
+// ExePath returns the path of the process executable. The goroutine that
+// maintains the process state can still complete the path, so all the others
+// must read it through this method.
+func (ps *PS) ExePath() string {
+	ps.RLock()
+	defer ps.RUnlock()
+	return ps.Exe
+}
+
+// ParentProc returns the parent process, or nil if it isn't known or has exited.
+// The parent can exit at any time, so read it once and keep the result.
+func (ps *PS) ParentProc() *PS {
+	ps.RLock()
+	defer ps.RUnlock()
+	return ps.Parent
+}
+
+// SetParent replaces the parent process.
+func (ps *PS) SetParent(parent *PS) {
+	ps.Lock()
+	defer ps.Unlock()
+	ps.Parent = parent
+}
+
 // Visitor is the type definition for the function that is
 // invoked on each ancestor visit walk.
 type Visitor func(*PS)
@@ -32,11 +56,11 @@ func Walk(v Visitor, ps *PS) {
 		return
 	}
 	visited := map[*PS]struct{}{ps: {}}
-	for cur := ps; cur.Parent != nil; cur = cur.Parent {
-		if _, ok := visited[cur.Parent]; ok {
+	for cur := ps.ParentProc(); cur != nil; cur = cur.ParentProc() {
+		if _, ok := visited[cur]; ok {
 			return
 		}
-		visited[cur.Parent] = struct{}{}
-		v(cur.Parent)
+		visited[cur] = struct{}{}
+		v(cur)
 	}
 }

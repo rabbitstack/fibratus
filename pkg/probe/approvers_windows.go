@@ -101,10 +101,11 @@ func (r *ProcessApproverProvider) Resolve(f eval.Field) (string, bool) {
 	// Contains avoids the OS query on a miss. It is too slow for the record
 	// callback and repeats for every event that targets the same untracked process.
 	proc, ok := r.psnap.Contains(r.pid)
-	if !ok || proc == nil || proc.Exe == "" {
+	if !ok || proc == nil {
 		return "", false
 	}
-	return proc.Exe, true
+	exe := proc.ExePath()
+	return exe, exe != ""
 }
 
 var (
