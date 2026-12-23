@@ -32,6 +32,9 @@ import (
 
 const botName = "fibratus"
 
+// requestTimeout bounds the request, including the time to read the response.
+const requestTimeout = 30 * time.Second
+
 type slack struct {
 	client *http.Client
 	config Config
@@ -56,6 +59,7 @@ func makeSender(config alertsender.Config) (alertsender.Sender, error) {
 		return nil, alertsender.ErrInvalidConfig(alertsender.Slack)
 	}
 	client := &http.Client{
+		Timeout: requestTimeout,
 		Transport: &http.Transport{
 			DialContext: (&net.Dialer{
 				Timeout:   10 * time.Second,
