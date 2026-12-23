@@ -50,7 +50,8 @@ func TestStartTrace(t *testing.T) {
 	require.NoError(t, trace.Start())
 	require.True(t, trace.IsStarted())
 	defer trace.Stop()
-	require.Error(t, trace.Start())
+	// a running trace is restarted
+	require.NoError(t, trace.Start())
 	require.True(t, trace.IsRunning())
 }
 
