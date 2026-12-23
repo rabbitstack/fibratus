@@ -471,6 +471,15 @@ func TestUUID(t *testing.T) {
 	assert.True(t, ps2.UUID() > 0 && ps2.UUID() != tsUUID)
 }
 
+func TestOpen(t *testing.T) {
+	h, err := (&PS{PID: uint32(os.Getpid())}).Open()
+	require.NoError(t, err)
+	require.NoError(t, windows.CloseHandle(h))
+
+	_, err = (&PS{PID: 0x7ffffff0}).Open()
+	assert.ErrorIs(t, err, windows.ERROR_INVALID_PARAMETER)
+}
+
 func TestIsSeclogonSvc(t *testing.T) {
 	var tests = []struct {
 		ps *PS
