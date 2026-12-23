@@ -97,6 +97,9 @@ const (
 	// EventTraceUseMsFlushTimer makes the session read FlushTimer in milliseconds. The flag
 	// is undocumented. Windows recognizes it since Windows 7.
 	EventTraceUseMsFlushTimer = 0x00000010
+	// EventTraceIndependentSessionMode keeps the events of the session when they can't be
+	// written to another session of the same provider.
+	EventTraceIndependentSessionMode = 0x08000000
 	// ProcessTraceModeEventRecord is the mode that enables the "event record" format for kernel events
 	ProcessTraceModeEventRecord = 0x10000000
 )

@@ -471,8 +471,17 @@ func (t *UserTrace) Start() error {
 	return nil
 }
 
-func (t *UserTrace) start() error {
+// props builds the session properties. The providers also write to the sessions
+// of other programs. When one of those runs out of buffers, ETW drops the event
+// from every session of the provider that isn't independent.
+func (t *UserTrace) props() etw.EventTraceProperties {
 	props := initEventTraceProps(t.config.EventSource)
+	props.LogFileMode |= etw.EventTraceIndependentSessionMode
+	return props
+}
+
+func (t *UserTrace) start() error {
+	props := t.props()
 
 	log.Debug("starting user trace session")
 
@@ -490,7 +499,7 @@ func (t *UserTrace) start() error {
 			}
 			time.Sleep(time.Millisecond * 100)
 
-			props = initEventTraceProps(t.config.EventSource)
+			props = t.props()
 			t.controlHandle, err = etw.StartTrace(
 				t.name,
 				props,
