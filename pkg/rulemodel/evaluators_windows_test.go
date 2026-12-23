@@ -1100,7 +1100,8 @@ func newDeepStackEvent() *event.Event {
 	mods := []string{`C:\Windows\System32\ntdll.dll`, `C:\Windows\System32\KernelBase.dll`, `C:\Program Files\Mozilla Firefox\xul.dll`}
 	evt := &event.Event{Type: event.CreateProcess, PID: 1024, PS: &pstypes.PS{PID: 1024, Name: "firefox.exe"}}
 	for i := range 45 {
-		evt.Callstack.PushFrame(callstack.Frame{Addr: va.Address(0x7ffb5c1d0000 + i*0x10), Module: mods[i%len(mods)], Symbol: fmt.Sprintf("Function%d", i)})
+		mod, sym := mods[i%len(mods)], fmt.Sprintf("Function%d", i)
+		evt.Callstack.PushFrame(callstack.Frame{Addr: va.Address(0x7ffb5c1d0000 + i*0x10), Module: mod, Symbol: sym, QualifiedSymbol: callstack.QualifySymbol(mod, sym)})
 	}
 	return evt
 }

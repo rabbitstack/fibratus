@@ -26,13 +26,6 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 )
 
-func makeStore(devs []sys.Driver) *driverStore {
-	return &driverStore{
-		devs:    devs,
-		drivers: make(map[va.Address]*sys.Driver),
-	}
-}
-
 // Real-ish kernel driver addresses
 const (
 	ntosBase va.Address = 0xFFFFF80000000000
@@ -50,7 +43,7 @@ func realDrivers() []sys.Driver {
 }
 
 func TestResolveHitsFirstDriver(t *testing.T) {
-	ds := makeStore(realDrivers())
+	ds := newDriverStore(realDrivers())
 
 	addr := ntosBase + 0x1000 // well inside ntoskrnl
 	drv := ds.resolve(addr)
@@ -64,7 +57,7 @@ func TestResolveHitsFirstDriver(t *testing.T) {
 }
 
 func TestResolveHitsSecondDriver(t *testing.T) {
-	ds := makeStore(realDrivers())
+	ds := newDriverStore(realDrivers())
 
 	addr := halBase + 0x500
 	drv := ds.resolve(addr)
@@ -78,7 +71,7 @@ func TestResolveHitsSecondDriver(t *testing.T) {
 }
 
 func TestResolveExactBaseAddress(t *testing.T) {
-	ds := makeStore(realDrivers())
+	ds := newDriverStore(realDrivers())
 	drv := ds.resolve(ntosBase)
 	if drv == nil {
 		t.Fatal("base address itself must resolve")
@@ -86,7 +79,7 @@ func TestResolveExactBaseAddress(t *testing.T) {
 }
 
 func TestResolveLastByteInRange(t *testing.T) {
-	ds := makeStore(realDrivers())
+	ds := newDriverStore(realDrivers())
 	last := ntosBase + va.Address(ntosSize) - 1
 	drv := ds.resolve(last)
 	if drv == nil {
@@ -95,7 +88,7 @@ func TestResolveLastByteInRange(t *testing.T) {
 }
 
 func TestResolveOneBeyondEndReturnsNil(t *testing.T) {
-	ds := makeStore(realDrivers())
+	ds := newDriverStore(realDrivers())
 	beyond := ntosBase + va.Address(ntosSize) // exclusive upper bound
 	drv := ds.resolve(beyond)
 	if drv != nil {
@@ -104,7 +97,7 @@ func TestResolveOneBeyondEndReturnsNil(t *testing.T) {
 }
 
 func TestResolveUnknownAddressReturnsNil(t *testing.T) {
-	ds := makeStore(realDrivers())
+	ds := newDriverStore(realDrivers())
 	drv := ds.resolve(0x0000000000001234) // user-space address
 	if drv != nil {
 		t.Errorf("unknown address should return nil, got %s", drv.Path)
@@ -112,7 +105,7 @@ func TestResolveUnknownAddressReturnsNil(t *testing.T) {
 }
 
 func TestResolveCacheHit(t *testing.T) {
-	ds := makeStore(realDrivers())
+	ds := newDriverStore(realDrivers())
 	addr := ntosBase + 0x4000
 
 	first := ds.resolve(addr)
@@ -135,7 +128,7 @@ func TestResolveCacheHit(t *testing.T) {
 }
 
 func TestResolveConcurrentReads(t *testing.T) {
-	ds := makeStore(realDrivers())
+	ds := newDriverStore(realDrivers())
 	addr := ntosBase + 0x2000
 
 	var wg sync.WaitGroup
@@ -153,7 +146,7 @@ func TestResolveConcurrentReads(t *testing.T) {
 }
 
 func TestAddDriverResolvesAfterAdd(t *testing.T) {
-	ds := makeStore(nil) // start empty
+	ds := newDriverStore(nil) // start empty
 
 	const base va.Address = 0xFFFFF90000000000
 	const size uint64 = 0x200000
@@ -171,7 +164,7 @@ func TestAddDriverResolvesAfterAdd(t *testing.T) {
 }
 
 func TestAddDriverDoesNotAffectOtherRanges(t *testing.T) {
-	ds := makeStore(realDrivers())
+	ds := newDriverStore(realDrivers())
 
 	const newBase va.Address = 0xFFFFF90000000000
 	ds.addDriver(newBase, 0x10000, `\Driver\extra.sys`)
@@ -187,7 +180,7 @@ func TestAddDriverDoesNotAffectOtherRanges(t *testing.T) {
 }
 
 func TestRemoveDriverNoLongerResolves(t *testing.T) {
-	ds := makeStore(realDrivers())
+	ds := newDriverStore(realDrivers())
 
 	// confirm it resolves before removal.
 	if ds.resolve(ntosBase+0x1000) == nil {
@@ -202,7 +195,7 @@ func TestRemoveDriverNoLongerResolves(t *testing.T) {
 }
 
 func TestRemoveDriverClearsCache(t *testing.T) {
-	ds := makeStore(realDrivers())
+	ds := newDriverStore(realDrivers())
 	addr := ntosBase + 0x3000
 
 	// populate the cache
@@ -218,7 +211,7 @@ func TestRemoveDriverClearsCache(t *testing.T) {
 }
 
 func TestRemoveDriverLeavesOtherDriversIntact(t *testing.T) {
-	ds := makeStore(realDrivers())
+	ds := newDriverStore(realDrivers())
 	ds.removeDriver(ntosBase, ntosSize)
 
 	drv := ds.resolve(halBase + 0x100)
@@ -231,7 +224,7 @@ func TestRemoveDriverLeavesOtherDriversIntact(t *testing.T) {
 }
 
 func TestRemoveDriverNonExistentBase_NoOp(t *testing.T) {
-	ds := makeStore(realDrivers())
+	ds := newDriverStore(realDrivers())
 	before := len(ds.devs)
 
 	ds.removeDriver(0xDEAD000000000000, 0x1000) // not in the store
@@ -242,7 +235,7 @@ func TestRemoveDriverNonExistentBase_NoOp(t *testing.T) {
 }
 
 func TestAddRemoveRoundTrip(t *testing.T) {
-	ds := makeStore(nil)
+	ds := newDriverStore(nil)
 
 	const base va.Address = 0xFFFFF80010000000
 	const size uint64 = 0x50000
@@ -258,7 +251,7 @@ func TestAddRemoveRoundTrip(t *testing.T) {
 }
 
 func TestAddNewDriverSameBase(t *testing.T) {
-	ds := makeStore(realDrivers())
+	ds := newDriverStore(realDrivers())
 
 	const base va.Address = 0xFFFFF80010000000
 	const size uint64 = 0x50000

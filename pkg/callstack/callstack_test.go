@@ -201,8 +201,21 @@ func TestCallstackSymbols(t *testing.T) {
 		Frame{Addr: 0x2638e59e0a5, Module: unbacked, Symbol: "?"},
 		Frame{Addr: 0x7ffff0fe1204, Module: "", Symbol: ""})
 
-	assert.Equal(t, []string{"ntdll.dll!RtlUserThreadStart", "unbacked!?", "unbacked!"}, s.Symbols())
+	want := []string{"ntdll.dll!RtlUserThreadStart", "unbacked!?", "unbacked!"}
+	assert.Equal(t, want, s.Symbols())
 	assert.Empty(t, Callstack{}.Symbols())
+
+	// the strings provided by the symbolizer aren't built again
+	qualifySymbols(s)
+	assert.Equal(t, want, s.Symbols())
+	assert.Equal(t, 1.0, testing.AllocsPerRun(100, func() { s.Symbols() }))
+}
+
+// qualifySymbols does what the symbolizer does for the frames.
+func qualifySymbols(s Callstack) {
+	for i := range s {
+		s[i].QualifiedSymbol = QualifySymbol(s[i].Module, s[i].Symbol)
+	}
 }
 
 func BenchmarkCallstackSymbols(b *testing.B) {
@@ -213,6 +226,7 @@ func BenchmarkCallstackSymbols(b *testing.B) {
 		Frame{Addr: 0x7fffee58d16a, Module: "C:\\Windows\\System32\\KernelBase.dll", Symbol: "CreateProcessInternalW"},
 		Frame{Addr: 0x7ffff0fe1204, Module: "C:\\Windows\\System32\\ntdll.dll", Symbol: "ZwCreateUserProcess"},
 		Frame{Addr: 0xfffff8028deeed1d, Module: "C:\\WINDOWS\\system32\\ntoskrnl.exe", Symbol: "NtCreateUserProcess"})
+	qualifySymbols(s)
 
 	b.ReportAllocs()
 	for b.Loop() {
