@@ -28,7 +28,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/sys"
@@ -54,6 +56,18 @@ var (
 	imphashErrors               = expvar.NewInt("pe.imphash.errors")
 	parserWarnings              = expvar.NewMap("pe.parser.warnings")
 )
+
+const (
+	// maxReadSize is the size up to which the file is read into memory. The parser
+	// touches a fraction of a larger file, so that one is mapped.
+	maxReadSize = 4 * 1024 * 1024
+	// readTimeout bounds the I/O on slow drives and network shares.
+	readTimeout = 500 * time.Millisecond
+)
+
+// readBufs pools the buffers the files are read into. PE doesn't keep any reference
+// to the file data.
+var readBufs = sync.Pool{New: func() any { return new([]byte) }}
 
 type opts struct {
 	parseSymbols   bool
@@ -158,10 +172,10 @@ func ParseFile(path string, opts ...Option) (*PE, error) {
 	return parse(path, nil, opts...)
 }
 
-// ParseFileWithConfig parses the PE given the file system path and the config
+// ParseProcessWithConfig parses the executable of the process given the config
 // which is usually read from the YAML file. Config flags are converted to parser
 // options.
-func ParseFileWithConfig(path string, config Config) (*PE, error) {
+func ParseProcessWithConfig(pid uint32, path string, config Config) (*PE, error) {
 	if !config.Enabled {
 		return nil, nil
 	}
@@ -178,7 +192,7 @@ func ParseFileWithConfig(path string, config Config) (*PE, error) {
 	if config.ReadResources {
 		opts = append(opts, WithVersionResources())
 	}
-	return ParseFile(path, opts...)
+	return ParseProcess(pid, path, opts...)
 }
 
 // ParseBytes tries to parse the PE from the given byte slice and parser options.
@@ -250,7 +264,60 @@ func (l Logger) Log(level peparserlog.Level, keyvals ...interface{}) error {
 	return nil
 }
 
-func parse(path string, data []byte, options ...Option) (*PE, error) {
+// openFile reads the file into a pooled buffer or maps it if it is too large. The
+// returned function releases the file, and has to be called once it is parsed.
+func openFile(path string, opts *peparser.Options) (*peparser.File, func(), error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if info.Size() > maxReadSize {
+		return mapFile(path, opts)
+	}
+
+	bp := readBufs.Get().(*[]byte)
+	data, err := sys.ReadFileWithPredicate(path, *bp, maxReadSize, 0, readTimeout, nil)
+	if err != nil {
+		readBufs.Put(bp)
+		// a byte-range lock fails the read, but neither the mapping nor the
+		// execution of the file, so malware could use it to hide the PE data
+		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+			return mapFile(path, opts)
+		}
+		return nil, nil, err
+	}
+	*bp = data[:0]
+	pe, err := peparser.NewBytes(data, opts)
+	return pe, func() { readBufs.Put(bp) }, err
+}
+
+// mapFile maps the file. The other processes can still rename or delete it, which the
+// handle opened by the PE package doesn't allow.
+func mapFile(path string, opts *peparser.Options) (*peparser.File, func(), error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	h, err := windows.CreateFile(
+		p,
+		windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_NO_RECALL,
+		0,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	pe, err := peparser.NewFile(os.NewFile(uintptr(h), path), opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pe, func() { _ = pe.Close() }, nil
+}
+
+func parse(path string, data []byte, options ...Option) (p *PE, err error) {
 	var opts opts
 	for _, opt := range options {
 		opt(&opts)
@@ -258,17 +325,30 @@ func parse(path string, data []byte, options ...Option) (*PE, error) {
 	if opts.isImageExcluded(path) {
 		return nil, nil
 	}
+
+	// A malformed file can make the parser panic. The I/O error on a mapped page
+	// raises a fault that takes down the process unless it is turned into a panic.
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if r := recover(); r != nil {
+			p, err = nil, fmt.Errorf("panic parsing PE %s: %v", path, r)
+		}
+	}()
+
 	var pe *peparser.File
-	var err error
 	if data == nil {
-		pe, err = peparser.New(path, newParserOpts(opts))
+		var release func()
+		pe, release, err = openFile(path, newParserOpts(opts))
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 	} else {
 		pe, err = peparser.NewBytes(data, newParserOpts(opts))
+		if err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	defer pe.Close()
 
 	// parse the DOS header
 	err = pe.ParseDOSHeader()
@@ -284,7 +364,7 @@ func parse(path string, data []byte, options ...Option) (*PE, error) {
 
 	timestamp := pe.NtHeader.FileHeader.TimeDateStamp
 	linkTime := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Second * time.Duration(timestamp))
-	p := &PE{
+	p = &PE{
 		NumberOfSections: pe.NtHeader.FileHeader.NumberOfSections,
 		LinkTime:         linkTime,
 		TimedateStamp:    timestamp,

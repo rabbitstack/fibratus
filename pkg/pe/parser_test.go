@@ -21,11 +21,15 @@
 package pe
 
 import (
+	stdpe "debug/pe"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+	"unsafe"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
 )
@@ -86,6 +90,143 @@ func TestParseFile(t *testing.T) {
 					if val != v {
 						t.Errorf("%s: expected: %s version resource got: %s. Available resources: %v", tt.file, v, val, vers)
 					}
+				}
+			}
+		})
+	}
+}
+
+// writePE writes the copy of the PE to the temporary directory. The data of the
+// resource section is moved to the given file offset unless the offset is zero.
+func writePE(t *testing.T, path string, rsrc uint32) string {
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	if rsrc != 0 {
+		f, err := stdpe.Open(path)
+		require.NoError(t, err)
+		defer f.Close()
+
+		nt := binary.LittleEndian.Uint32(data[0x3c:])
+		hdr := nt + 24 + uint32(f.SizeOfOptionalHeader)
+		for _, sec := range f.Sections {
+			if sec.Name == ".rsrc" {
+				data = append(data, make([]byte, int(rsrc)-len(data))...)
+				data = append(data, data[sec.Offset:sec.Offset+sec.Size]...)
+				clear(data[sec.Offset : sec.Offset+sec.Size])
+				binary.LittleEndian.PutUint32(data[hdr+20:], rsrc)
+			}
+			hdr += 40
+		}
+	}
+	dst := filepath.Join(t.TempDir(), filepath.Base(path))
+	require.NoError(t, os.WriteFile(dst, data, 0o600))
+	return dst
+}
+
+func TestParseLargeFile(t *testing.T) {
+	path := writePE(t, filepath.Join(os.Getenv("windir"), "notepad.exe"), maxReadSize)
+
+	pe, err := ParseFile(path, WithSections(), WithVersionResources())
+
+	require.NoError(t, err)
+	assert.NotEmpty(t, pe.Sections)
+	assert.Equal(t, "NOTEPAD.EXE", pe.VersionResources[OriginalFilename])
+}
+
+func TestParseMalformedFile(t *testing.T) {
+	valid, err := os.ReadFile(filepath.Join(os.Getenv("windir"), "notepad.exe"))
+	require.NoError(t, err)
+	ntHeaderPastEnd := append([]byte(nil), valid[:4096]...)
+	binary.LittleEndian.PutUint32(ntHeaderPastEnd[0x3c:], 0xfffffff0)
+
+	var tests = []struct {
+		name string
+		data []byte
+	}{
+		{"empty", nil},
+		{"no PE", []byte("#!/bin/sh")},
+		{"truncated DOS header", valid[:16]},
+		{"truncated NT header", valid[:binary.LittleEndian.Uint32(valid[0x3c:])+8]},
+		{"NT header past the end", ntHeaderPastEnd},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "malformed.exe")
+			require.NoError(t, os.WriteFile(path, tt.data, 0o600))
+
+			pe, err := ParseFile(path, WithSections(), WithSymbols(), WithVersionResources(), WithSectionMD5())
+
+			require.Error(t, err)
+			require.Nil(t, pe)
+		})
+	}
+}
+
+// The runtime handles the I/O error on a mapped page as the access violation.
+func TestParseUnreadablePages(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(os.Getenv("windir"), "notepad.exe"))
+	require.NoError(t, err)
+	size := uintptr(len(data))
+	addr, err := windows.VirtualAlloc(0, size, windows.MEM_RESERVE|windows.MEM_COMMIT, windows.PAGE_READWRITE)
+	require.NoError(t, err)
+	defer func() { _ = windows.VirtualFree(addr, 0, windows.MEM_RELEASE) }()
+	pages := unsafe.Slice(*(**byte)(unsafe.Pointer(&addr)), size)
+	copy(pages, data)
+	var prot uint32
+	require.NoError(t, windows.VirtualProtect(addr+4096, size-4096, windows.PAGE_NOACCESS, &prot))
+
+	pe, err := ParseBytes(pages, WithSections(), WithSectionMD5())
+
+	require.Error(t, err)
+	require.Nil(t, pe)
+}
+
+// The locked file can still be executed, so the lock must not hide its PE data.
+func TestParseLockedFile(t *testing.T) {
+	path := writePE(t, filepath.Join(os.Getenv("windir"), "notepad.exe"), 0)
+	f, err := os.Open(path)
+	require.NoError(t, err)
+	defer f.Close()
+	require.NoError(t, windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &windows.Overlapped{}))
+
+	pe, err := ParseFile(path, WithSections(), WithVersionResources())
+
+	require.NoError(t, err)
+	assert.NotEmpty(t, pe.Sections)
+	assert.Equal(t, "NOTEPAD.EXE", pe.VersionResources[OriginalFilename])
+}
+
+func TestOpenFileDoesNotLockIt(t *testing.T) {
+	var tests = []struct {
+		name string
+		size int64
+	}{
+		{"read", maxReadSize},
+		{"mapped", maxReadSize + 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writePE(t, filepath.Join(os.Getenv("windir"), "notepad.exe"), 0)
+			require.NoError(t, os.Truncate(path, tt.size))
+
+			_, release, err := openFile(path, newParserOpts(opts{}))
+			require.NoError(t, err)
+			defer release()
+
+			require.NoError(t, os.Rename(path, path+".old"))
+			require.NoError(t, os.Remove(path+".old"))
+		})
+	}
+}
+
+func BenchmarkParseFile(b *testing.B) {
+	for _, file := range []string{"svchost.exe", "cmd.exe", "kernel32.dll", "ntdll.dll"} {
+		path := filepath.Join(os.Getenv("windir"), "System32", file)
+		b.Run(file, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := ParseFile(path, WithSections(), WithVersionResources()); err != nil {
+					b.Fatal(err)
 				}
 			}
 		})

@@ -57,8 +57,9 @@ const (
 	PESectionEntropy
 )
 
-// PEKey is the request to parse the PE file.
+// PEKey is the request to parse the executable of the process.
 type PEKey struct {
+	PID  uint32
 	Path string
 	Opts PEOptions
 }

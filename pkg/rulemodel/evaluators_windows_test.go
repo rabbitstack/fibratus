@@ -24,8 +24,10 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -730,6 +732,28 @@ func TestModuleFieldEvaluators(t *testing.T) {
 		{`module.pe.is_dotnet`, true},
 		{`dll.name endswith 'mscorlib.dll'`, true},
 		{`dll.pe.is_dotnet`, true},
+	})
+}
+
+// The program that opens its own file exclusively can't hide what it was renamed from.
+func TestPEFieldsOfLockedExecutable(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(os.Getenv("windir"), "System32", "PING.EXE"))
+	require.NoError(t, err)
+	exe := filepath.Join(t.TempDir(), "renamed.exe")
+	require.NoError(t, os.WriteFile(exe, data, 0o600))
+	cmd := exec.Command(exe)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW}
+	require.NoError(t, cmd.Start())
+	defer cmd.Wait() //nolint:errcheck
+	defer cmd.Process.Kill()
+	h, err := windows.CreateFile(windows.StringToUTF16Ptr(exe), windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
+	require.NoError(t, err)
+	defer windows.CloseHandle(h)
+
+	pid := uint32(cmd.Process.Pid)
+	runFieldTests(t, &event.Event{Type: event.CreateProcess, PID: pid, PS: &pstypes.PS{PID: pid, Exe: exe}}, []fieldTest{
+		{`ps.pe.file.name ~= 'ping.exe'`, true},
+		{`ps.signature.exists`, false},
 	})
 }
 
