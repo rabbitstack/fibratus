@@ -94,7 +94,7 @@ func TestClientDropsWhenQueueIsFull(t *testing.T) {
 	dropped := alertsDropped.Value()
 	// the first alert blocks the worker and the second fills the queue
 	c.SendAlert(Alert{Title: "1"})
-	require.Eventually(t, func() bool { return len(c.queue) == 0 }, time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return len(c.workers[0].queue) == 0 }, time.Second, time.Millisecond)
 	c.SendAlert(Alert{Title: "2"})
 	c.SendAlert(Alert{Title: "3"})
 	assert.Equal(t, dropped+1, alertsDropped.Value())
@@ -108,6 +108,41 @@ func TestClientDropsWhenQueueIsFull(t *testing.T) {
 
 func TestClientWithoutSenders(t *testing.T) {
 	c := NewClient(WithSenders(func() []Sender { return nil }))
+	c.Start()
 	c.SendAlert(Alert{Title: "t"})
-	assert.Empty(t, c.queue)
+	assert.Empty(t, c.workers)
+	c.Close()
+}
+
+func TestClientStalledSender(t *testing.T) {
+	stalled := &fakeSender{block: make(chan struct{})}
+	other := &fakeSender{}
+	c := NewClient(WithSenders(func() []Sender { return []Sender{stalled, other} }))
+	c.drainTimeout = 50 * time.Millisecond
+	c.Start()
+
+	dropped := alertsDropped.Value()
+	for range 10 {
+		c.SendAlert(Alert{Title: "t"})
+	}
+	// the other sender keeps receiving the alerts
+	require.Eventually(t, func() bool { return len(other.sent()) == 10 }, time.Second, time.Millisecond)
+
+	closed := make(chan struct{})
+	go func() {
+		c.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stalled sender blocks the shutdown")
+	}
+	assert.Empty(t, stalled.sent())
+
+	// the alerts left in the queue aren't sent once the time to deliver them is over
+	close(stalled.block)
+	c.wg.Wait()
+	assert.Len(t, stalled.sent(), 1)
+	assert.Equal(t, dropped+9, alertsDropped.Value())
 }
