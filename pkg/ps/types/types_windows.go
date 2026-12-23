@@ -297,6 +297,14 @@ func (ps *PS) HasTokenIntegrityLevel() bool {
 	return ps.TokenIntegrityLevel != ""
 }
 
+// LoadedPE returns the PE metadata of the process executable, or nil if nothing
+// asked for them yet.
+func (ps *PS) LoadedPE() *pe.PE {
+	ps.RLock()
+	defer ps.RUnlock()
+	return ps.PE
+}
+
 // Merge merges the token properties, sequence numbers and the full executable
 // path carried by the state derived from the internal events into this state.
 // The older versions of the internal events don't report the token properties,
@@ -361,7 +369,9 @@ func querySequenceNumber(pid uint32) uint64 {
 
 // String returns a string representation of the process' state.
 func (ps *PS) String() string {
-	parent := ps.Parent
+	ps.RLock()
+	parent, exe, integrityLevel := ps.Parent, ps.Exe, ps.TokenIntegrityLevel
+	ps.RUnlock()
 	if parent != nil {
 		return fmt.Sprintf(`
 		Pid:  %d
@@ -386,10 +396,10 @@ func (ps *PS) String() string {
 			parent.Name,
 			ps.Cmdline,
 			parent.Cmdline,
-			ps.Exe,
+			exe,
 			ps.Cwd,
 			ps.SID,
-			ps.TokenIntegrityLevel,
+			integrityLevel,
 			ps.Username,
 			ps.Domain,
 			ps.Args,
@@ -416,10 +426,10 @@ func (ps *PS) String() string {
 		ps.Ppid,
 		ps.Name,
 		ps.Cmdline,
-		ps.Exe,
+		exe,
 		ps.Cwd,
 		ps.SID,
-		ps.TokenIntegrityLevel,
+		integrityLevel,
 		ps.Username,
 		ps.Domain,
 		ps.Args,
@@ -431,7 +441,9 @@ func (ps *PS) String() string {
 // StringShort returns a string representation of the process' state
 // by removing some verbose attributes such as the env variables block.
 func (ps *PS) StringShort() string {
-	parent := ps.Parent
+	ps.RLock()
+	parent, exe, integrityLevel := ps.Parent, ps.Exe, ps.TokenIntegrityLevel
+	ps.RUnlock()
 	if parent != nil {
 		return fmt.Sprintf(`
 		Pid:  %d
@@ -456,10 +468,10 @@ func (ps *PS) StringShort() string {
 			parent.Name,
 			ps.Cmdline,
 			parent.Cmdline,
-			ps.Exe,
+			exe,
 			ps.Cwd,
 			ps.SID,
-			ps.TokenIntegrityLevel,
+			integrityLevel,
 			ps.Username,
 			ps.Domain,
 			ps.Args,
@@ -486,10 +498,10 @@ func (ps *PS) StringShort() string {
 		ps.Ppid,
 		ps.Name,
 		ps.Cmdline,
-		ps.Exe,
+		exe,
 		ps.Cwd,
 		ps.SID,
-		ps.TokenIntegrityLevel,
+		integrityLevel,
 		ps.Username,
 		ps.Domain,
 		ps.Args,
