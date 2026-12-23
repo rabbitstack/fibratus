@@ -21,14 +21,20 @@ package alertsender
 import (
 	"expvar"
 	"sync"
+	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/util/markdown"
 	log "github.com/sirupsen/logrus"
 )
 
-// defaultQueueSize is the number of alerts that can wait for delivery.
-const defaultQueueSize = 1024
+const (
+	// defaultQueueSize is the number of alerts that can wait for a sender.
+	defaultQueueSize = 1024
+
+	// defaultDrainTimeout bounds the delivery of the queued alerts on close.
+	defaultDrainTimeout = 5 * time.Second
+)
 
 var (
 	alertsSent    = expvar.NewInt("alertsender.client.alerts.sent")
@@ -37,23 +43,32 @@ var (
 )
 
 // Client delivers the alerts through all the registered alert senders. The
-// senders talk to the network, so the alerts are queued and sent from a
-// dedicated goroutine. The caller is never blocked. When the queue is full,
-// the alert is dropped and counted.
+// senders talk to the network, so each of them has its own queue and goroutine.
+// The caller is never blocked, and a sender that stalls doesn't delay the others.
+// When the queue of the sender is full, the alert is dropped and counted.
 type Client struct {
-	senders func() []Sender
-	queue   chan Alert
-	done    chan struct{}
-	wg      sync.WaitGroup
-	once    sync.Once
+	senders      func() []Sender
+	queueSize    int
+	drainTimeout time.Duration
+	workers      []worker
+	done         chan struct{}
+	deadline     time.Time // set before done is closed
+	wg           sync.WaitGroup
+	once         sync.Once
+}
+
+// worker holds the alerts waiting for a single sender.
+type worker struct {
+	sender Sender
+	queue  chan Alert
 }
 
 // ClientOption customizes the alert sender client.
 type ClientOption func(*Client)
 
-// WithQueueSize sets the maximum number of alerts waiting for delivery.
+// WithQueueSize sets the maximum number of alerts waiting for each sender.
 func WithQueueSize(size int) ClientOption {
-	return func(c *Client) { c.queue = make(chan Alert, size) }
+	return func(c *Client) { c.queueSize = size }
 }
 
 // WithSenders sets the function that returns the senders the alerts are sent
@@ -65,9 +80,10 @@ func WithSenders(senders func() []Sender) ClientOption {
 // NewClient creates the alert sender client. Call Start to begin delivering the alerts.
 func NewClient(opts ...ClientOption) *Client {
 	c := &Client{
-		senders: FindAll,
-		queue:   make(chan Alert, defaultQueueSize),
-		done:    make(chan struct{}),
+		senders:      FindAll,
+		queueSize:    defaultQueueSize,
+		drainTimeout: defaultDrainTimeout,
+		done:         make(chan struct{}),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -75,23 +91,25 @@ func NewClient(opts ...ClientOption) *Client {
 	return c
 }
 
-// Start starts delivering the queued alerts.
+// Start starts delivering the alerts. Call it once the
+// senders are loaded and before the first alert is sent.
 func (c *Client) Start() {
-	c.wg.Add(1)
-	go c.run()
+	for _, s := range c.senders() {
+		w := worker{sender: s, queue: make(chan Alert, c.queueSize)}
+		c.workers = append(c.workers, w)
+		c.wg.Go(func() { c.run(w) })
+	}
 }
 
 // SendAlert queues the alert for delivery. The events of the alert are
 // cloned, since the caller's events are recycled once it returns.
 func (c *Client) SendAlert(alert Alert) {
-	if len(c.senders()) == 0 {
+	if len(c.workers) == 0 {
 		return
 	}
-	select {
-	case <-c.done:
+	if c.isClosed() {
 		alertsDropped.Add(1)
 		return
-	default:
 	}
 	if len(alert.Events) > 0 {
 		evts := make([]*event.Event, len(alert.Events))
@@ -100,53 +118,75 @@ func (c *Client) SendAlert(alert Alert) {
 		}
 		alert.Events = evts
 	}
-	select {
-	case c.queue <- alert:
-	default:
-		alertsDropped.Add(1)
-		log.Warnf("alert queue is full. Dropping alert [%s]", alert.Title)
-	}
-}
-
-// Close delivers the queued alerts and stops the client. The alerts sent
-// after Close are dropped.
-func (c *Client) Close() {
-	c.once.Do(func() { close(c.done) })
-	c.wg.Wait()
-}
-
-func (c *Client) run() {
-	defer c.wg.Done()
-	for {
+	for _, w := range c.workers {
 		select {
-		case alert := <-c.queue:
-			c.send(alert)
-		case <-c.done:
-			for {
-				select {
-				case alert := <-c.queue:
-					c.send(alert)
-				default:
-					return
-				}
-			}
+		case w.queue <- alert:
+		default:
+			alertsDropped.Add(1)
+			log.Warnf("alert queue of [%s] sender is full. Dropping alert [%s]", w.sender.Type(), alert.Title)
 		}
 	}
 }
 
-// send delivers the alert through each sender. A failing sender doesn't
-// prevent the others from being notified.
-func (c *Client) send(alert Alert) {
-	for _, sender := range c.senders() {
-		a := alert
-		if !sender.SupportsMarkdown() {
-			a.Text = markdown.Strip(a.Text)
-		}
-		if err := sender.Send(a); err != nil {
-			alertErrors.Add(1)
-			log.Errorf("unable to send alert [%s] via [%s] sender: %v", alert.Title, sender.Type(), err)
-			continue
-		}
-		alertsSent.Add(1)
+// Close delivers the queued alerts and stops the client. The alerts sent after
+// Close, and those that can't be delivered within the drain timeout are dropped.
+func (c *Client) Close() {
+	c.once.Do(func() {
+		c.deadline = time.Now().Add(c.drainTimeout)
+		close(c.done)
+	})
+	stopped := make(chan struct{})
+	go func() {
+		c.wg.Wait()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(c.drainTimeout):
+		log.Warnf("alerts are still being sent after %s. Not waiting for the delivery", c.drainTimeout)
 	}
+}
+
+func (c *Client) isClosed() bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Client) run(w worker) {
+	for !c.isClosed() {
+		select {
+		case alert := <-w.queue:
+			w.send(alert)
+		case <-c.done:
+		}
+	}
+	c.drain(w)
+}
+
+// drain delivers the alerts left in the queue when the client is closed.
+func (c *Client) drain(w worker) {
+	for len(w.queue) > 0 {
+		if time.Now().After(c.deadline) {
+			alertsDropped.Add(int64(len(w.queue)))
+			log.Warnf("dropping %d queued alert(s) of [%s] sender", len(w.queue), w.sender.Type())
+			return
+		}
+		w.send(<-w.queue)
+	}
+}
+
+func (w worker) send(alert Alert) {
+	if !w.sender.SupportsMarkdown() {
+		alert.Text = markdown.Strip(alert.Text)
+	}
+	if err := w.sender.Send(alert); err != nil {
+		alertErrors.Add(1)
+		log.Errorf("unable to send alert [%s] via [%s] sender: %v", alert.Title, w.sender.Type(), err)
+		return
+	}
+	alertsSent.Add(1)
 }
