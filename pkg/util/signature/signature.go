@@ -385,10 +385,11 @@ func (s *Signatures) runWorker() {
 			s.processRequest(req)
 		case req := <-s.certs:
 			sig := s.get(req.Key)
-			if sig == nil {
+			// the rule that needs the certificate may have been faster
+			if sig == nil || sig.certTried.Load() {
 				continue
 			}
-			s.parseCertificate(sig)
+			sig.LoadCert()
 		case <-s.stop:
 			return
 		}
@@ -446,18 +447,6 @@ func (s *Signatures) gcSignatures() {
 		}
 	}
 	s.mux.Unlock()
-}
-
-func (s *Signatures) parseCertificate(sig *Signature) {
-	if sig == nil || !sig.certTried.CompareAndSwap(false, true) {
-		return
-	}
-	cert, err := sig.parseCertificate(false)
-	if err != nil {
-		signatureCertParseErrors.Add(err.Error(), 1)
-		return
-	}
-	sig.setCert(cert)
 }
 
 // check determines if the executable image or DLL is signed and trusted.

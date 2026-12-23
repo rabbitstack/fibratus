@@ -41,6 +41,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/util/signature"
+	"github.com/rabbitstack/fibratus/pkg/util/testutil"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -933,6 +934,43 @@ func TestProcessesShareParsedPE(t *testing.T) {
 	assert.True(t, evalExpr(t, `ps.signature.exists`, first))
 	assert.True(t, first.PS.PE.IsSignatureVerified())
 	assert.False(t, second.PS.PE.IsSignatureVerified())
+}
+
+// The certificate of the signature the kernel has checked is parsed in the background,
+// so it may not be there yet when the rule asks for it.
+func TestCertificateFieldsOfPendingCertificate(t *testing.T) {
+	const path = `C:\Windows\System32\shell32.dll`
+
+	var tests = []struct {
+		name  string
+		exprs []string
+	}{
+		{"process", []string{`ps.signature.subject icontains 'microsoft'`}},
+		{"process verified by another field", []string{`ps.signature.trusted`, `ps.signature.issuer icontains 'microsoft'`}},
+		{"loaded module", []string{`dll.signature.subject icontains 'microsoft'`}},
+		{"loaded module verified by another field", []string{`dll.signature.trusted`, `dll.signature.issuer icontains 'microsoft'`}},
+		{"callstack module", []string{`thread.callstack.final_user_module.signature.subject icontains 'microsoft'`}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			signature.GetSignatures().RemoveSignature(path)
+			defer signature.GetSignatures().RemoveSignature(path)
+
+			frame := testutil.UserFrame(path, "ShellExecuteW")
+			evt := testutil.MakeEvent(event.LoadModule,
+				testutil.WithPS(testutil.MakePS(2312, "shell32.dll", testutil.PSExe(path), testutil.PSFrameModule(frame, true))),
+				testutil.WithParams(testutil.ModuleParams(path, true)...),
+				testutil.WithCallstack(testutil.UserFrame(`C:\Windows\System32\ntdll.dll`, "NtMapViewOfSection"), frame),
+			)
+			mod := evt.PS.Modules[0]
+			evt.PS.PE = &pe.PE{ImageSize: uint32(mod.Size), ImageChecksum: mod.Checksum, TimedateStamp: mod.TimedateStamp}
+
+			for _, expr := range tt.exprs {
+				assert.True(t, evalExpr(t, expr, evt), expr)
+			}
+		})
+	}
 }
 
 func TestProcessSignatureOnModuleEvent(t *testing.T) {

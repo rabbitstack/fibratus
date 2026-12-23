@@ -986,6 +986,52 @@ func TestWorkerParsesCertificatesOfPutSignatures(t *testing.T) {
 	}
 }
 
+func TestLoadCert(t *testing.T) {
+	const callers = 8
+	loadAll := func(sig *Signature) []*sys.Cert {
+		certs := make([]*sys.Cert, callers)
+		var wg sync.WaitGroup
+		for i := range certs {
+			wg.Go(func() { certs[i] = sig.LoadCert() })
+		}
+		wg.Wait()
+		return certs
+	}
+
+	t.Run("callers wait for the certificate", func(t *testing.T) {
+		s := bareStore(t, 8)
+		key := makeKeyForFile(t, embeddedSignedDLL)
+		s.PutSignature(key, TypeEmbedded, LevelWindows)
+		sig := s.GetSignature(key)
+		require.Nil(t, sig.Cert())
+
+		certs := loadAll(sig)
+		require.NotNil(t, certs[0])
+		for _, cert := range certs {
+			require.Same(t, certs[0], cert)
+		}
+	})
+
+	t.Run("failed parse isn't repeated", func(t *testing.T) {
+		s := bareStore(t, 8)
+		total := mapTotal(signatureCertParseErrors)
+		s.PutSignature(missingModule("cert"), TypeEmbedded, LevelWindows)
+		sig := s.GetSignature(missingModule("cert"))
+
+		for _, cert := range loadAll(sig) {
+			require.Nil(t, cert)
+		}
+		require.Nil(t, sig.LoadCert())
+		require.Equal(t, int64(1), mapTotal(signatureCertParseErrors)-total)
+	})
+
+	t.Run("untrusted signature", func(t *testing.T) {
+		total := mapTotal(signatureCertParseErrors)
+		require.Nil(t, newUncheckedSignature(missingModule("untrusted").Path).LoadCert())
+		require.Equal(t, total, mapTotal(signatureCertParseErrors))
+	})
+}
+
 func isWintrustAvailable() bool {
 	return sys.IsWintrustFound()
 }
