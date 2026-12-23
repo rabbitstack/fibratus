@@ -38,6 +38,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/windows"
 )
 
 var mapper = NewMapper(Users())
@@ -1214,12 +1215,13 @@ func TestConcurrentModuleAndThreadUpdates(t *testing.T) {
 	assert.Equal(t, `C:\Spotify\Spotify.exe`, proc.Exe)
 }
 
-// sysEvt builds the process creation event with the given identifiers and start time.
+// sysEvt builds the process creation event with the given identifiers. The kernel
+// logger doesn't report the start time, so only the event has the timestamp.
 func sysEvt(pid, ppid uint32, start time.Time) *event.Event {
 	e := processEvent(event.CreateProcess)
 	e.Params.SetByName(params.ProcessID, params.U32(pid))
 	e.Params.SetByName(params.ProcessParentID, params.U32(ppid))
-	e.Params.SetByName(params.StartTime, params.Timestamp(start))
+	e.Params.Remove(params.StartTime)
 	e.Timestamp = start.UnixNano()
 	return e
 }
@@ -1283,4 +1285,37 @@ func TestParentLinkedBySequenceNumber(t *testing.T) {
 	grandchild := mapper.Proc(sysEvt(testPid3, testPid, t0.Add(2*time.Second)))
 	require.NoError(t, psnap.AddProcess(grandchild))
 	assert.Nil(t, grandchild.Parent)
+}
+
+// The short-lived process is gone by the time its creation is handled, so the UUID is
+// derived from the start time, which has to tell apart the processes that share the pid.
+func TestReusedPidGetsDistinctUUID(t *testing.T) {
+	psnap := newSnapshotter()
+	defer psnap.Close()
+
+	first := mapper.Proc(sysEvt(testPid, 4, t0))
+	require.NoError(t, psnap.AddProcess(first))
+	require.False(t, first.IsUUIDExact())
+	psnap.RemoveProcess(testPid)
+
+	second := mapper.Proc(sysEvt(testPid, 4, t0.Add(5*time.Second)))
+	require.NoError(t, psnap.AddProcess(second))
+	assert.NotEqual(t, first.UUID(), second.UUID())
+}
+
+func TestAddProcessQueriesStartTimeOfRundownProcess(t *testing.T) {
+	var ct, xt, kt, ut windows.Filetime
+	require.NoError(t, windows.GetProcessTimes(windows.CurrentProcess(), &ct, &xt, &kt, &ut))
+
+	psnap := newSnapshotter()
+	defer psnap.Close()
+
+	evt := processEvent(event.ProcessRundown)
+	evt.Params.SetByName(params.ProcessID, params.U32(uint32(os.Getpid())))
+	evt.Params.Remove(params.StartTime)
+	require.NoError(t, psnap.AddProcess(mapper.Proc(evt)))
+
+	proc, ok := psnap.Find(uint32(os.Getpid()))
+	require.True(t, ok)
+	assert.Equal(t, ct.Nanoseconds(), proc.StartTime.UnixNano())
 }
