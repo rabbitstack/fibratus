@@ -602,15 +602,16 @@ func TestProcessEventBoundsIORequests(t *testing.T) {
 func TestProcessEventFileState(t *testing.T) {
 	p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
 	pub := &fakePublisher{t: t}
-	const object = uint64(0xffffa00012345678)
+	const object, fcb = uint64(0xffffa00012345678), uint64(0xffffb00012345678)
 
-	require.NoError(t, p.ProcessEvent(fileRecord(t, event.FileRundownID, le(object, amcachePath)), pub))
+	require.NoError(t, p.ProcessEvent(fileRecord(t, event.FileRundownID, le(fcb, amcachePath)), pub))
 
-	require.Contains(t, p.filePathResolver, object)
-	assert.Equal(t, fs.GetDevMapper().Convert(amcachePath), p.filePathResolver[object].Path)
-	assert.Equal(t, fs.Regular, p.filePathResolver[object].Type)
+	require.Contains(t, p.rundownFiles, fcb)
+	assert.Equal(t, fs.GetDevMapper().Convert(amcachePath), p.rundownFiles[fcb].Path)
+	assert.Equal(t, fs.Regular, p.rundownFiles[fcb].Type)
 	assert.Equal(t, uint32(1), p.stats.FileRundowns.Load())
 
+	p.filePathResolver[object] = FileInfo{Path: `C:\Temp\data.bin`, Type: fs.Regular}
 	p.enqueuedDeleteOnClose[object] = ioRequest{}
 	require.NoError(t, p.ProcessEvent(fileRecord(t, event.CloseFileID, le(uint64(0), object)), pub))
 
@@ -940,6 +941,36 @@ func TestFileInfoFromFCB(t *testing.T) {
 			assert.Equal(t, uint32(fs.Regular), e.Params.GetUint32ByName(params.FileType))
 		}
 		assert.Zero(t, p.stats.FileObjectsUnresolved.Load())
+	})
+
+	t.Run("file opened before the trace starts", func(t *testing.T) {
+		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+		pub := &fakePublisher{t: t}
+
+		// the rundown identifies the file by its FCB, so the file object is never seen
+		require.NoError(t, p.ProcessEvent(fileRecord(t, event.FileRundownID, le(key, amcachePath)), pub))
+		require.NoError(t, p.ProcessEvent(read(t, object), pub))
+
+		require.Len(t, pub.events, 1)
+		assert.Equal(t, fs.GetDevMapper().Convert(amcachePath), pub.events[0].GetParamAsString(params.FilePath))
+		assert.Zero(t, p.stats.FileObjectsUnresolved.Load())
+	})
+
+	t.Run("reused FCB of the rundown file", func(t *testing.T) {
+		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+		pub := &fakePublisher{t: t}
+		p.filePathResolver[object] = FileInfo{Path: path, Type: fs.Regular}
+
+		require.NoError(t, p.ProcessEvent(fileRecord(t, event.FileRundownID, le(key, amcachePath)), pub))
+		require.NoError(t, p.ProcessEvent(read(t, object), pub))
+		// forget the recent FCBs, so only the rundown is left
+		p.fcbPathResolver.Purge()
+		require.NoError(t, p.ProcessEvent(read(t, 0x99), pub))
+
+		require.Len(t, pub.events, 2)
+		for _, e := range pub.events {
+			assert.Equal(t, path, e.GetParamAsString(params.FilePath))
+		}
 	})
 
 	t.Run("unresolved", func(t *testing.T) {

@@ -109,6 +109,7 @@ type Probe struct {
 
 	filePathResolver map[uint64]FileInfo              // maps file object pointer to file info
 	fcbPathResolver  *expirable.LRU[uint64, FileInfo] // maps FCB (File Control Block) pointer to file info
+	rundownFiles     map[uint64]FileInfo              // maps FCB pointer to info of the files known before the trace starts
 
 	kcbPathResolver map[uint64]kcbPath // maps KCB (Key Control Block) pointer to registry path
 
@@ -429,9 +430,10 @@ func (p *Probe) ProcessEvent(rec *etw.EventRecord, pub TracePublisher) error {
 		return nil
 	case event.FileRundown:
 		p.stats.FileRundowns.Add(1)
-		object := rec.ReadUint64(0)
+		// the kernel documents this field as the file object, but it is the FCB pointer
+		fcb := rec.ReadUint64(0)
 		path := fs.GetDevMapper().Convert(rec.ConsumeUTF16String(8))
-		p.filePathResolver[object] = FileInfo{Path: path, Type: fs.GetFileType(path, 0, 0)}
+		p.rundownFiles[fcb] = FileInfo{Path: path, Type: fs.GetFileType(path, 0, 0)}
 		return nil
 	case event.StackWalk:
 		// I/O requests are held aside until FileOpEnd, so their callstacks are parked
@@ -702,9 +704,9 @@ func (p *Probe) addFileInfoFromFCB(rec *etw.EventRecord, evt *event.Event) {
 	evt.SetParam(params.FileType, params.U32(uint32(fileinfo.Type)))
 }
 
-// resolveFileInfo tries file object first as authoritative, always populated on Create/
-// Rundown and then falls back to file key works even if create operation was missed, as
-// long as some later op event backfilled it.
+// resolveFileInfo tries the file object first as authoritative, always populated on Create.
+// Then it falls back to the file key. It works for the files known before the trace starts,
+// and even if the create operation was missed, as long as some later op event backfilled it.
 func (p *Probe) resolveFileInfo(rec *etw.EventRecord) (FileInfo, bool) {
 	var key uint64
 	var object uint64
@@ -720,24 +722,35 @@ func (p *Probe) resolveFileInfo(rec *etw.EventRecord) (FileInfo, bool) {
 		key = rec.ReadUint64(16)
 	}
 
-	file, found := p.filePathResolver[object]
-	if found {
+	if file, found := p.filePathResolver[object]; found {
 		// Backfill the FCB map opportunistically. File key never appears
-		// on Create/Rundown but only on op events, so this is the only place
+		// on Create but only on op events, so this is the only place
 		// it can be populated.
-		if rec.Header.EventDescriptor.Opcode == event.RenameFileID || p.fcbPathResolver.Contains(key) {
-			p.fcbPathResolver.Remove(key)
-			if key != 0 {
-				p.fcbPathResolver.Add(key, file)
-			}
-		} else if key != 0 && !p.fcbPathResolver.Contains(key) {
-			p.fcbPathResolver.Add(key, file)
-		}
+		p.setFileByFCB(key, file)
+		return file, true
 	}
-	if !found {
-		return p.fcbPathResolver.Get(key)
+	return p.findFileByFCB(key)
+}
+
+// findFileByFCB returns the file the given FCB pointer belongs to.
+func (p *Probe) findFileByFCB(fcb uint64) (FileInfo, bool) {
+	if file, found := p.rundownFiles[fcb]; found {
+		return file, true
 	}
-	return file, found
+	return p.fcbPathResolver.Get(fcb)
+}
+
+// setFileByFCB associates the FCB pointer with the file. The address of a freed FCB
+// is reused, so the last known file always replaces the previous one.
+func (p *Probe) setFileByFCB(fcb uint64, file FileInfo) {
+	if fcb == 0 {
+		return
+	}
+	if _, ok := p.rundownFiles[fcb]; ok {
+		p.rundownFiles[fcb] = file
+		return
+	}
+	p.fcbPathResolver.Add(fcb, file)
 }
 
 // resolveKCBPath obeys a straightforward algorithm to connect relative
@@ -1262,6 +1275,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, super
 		errs:             make(chan error, 200),
 		filePathResolver: make(map[uint64]FileInfo),
 		fcbPathResolver:  expirable.NewLRU[uint64, FileInfo](3000, nil, time.Minute*10),
+		rundownFiles:     make(map[uint64]FileInfo),
 		kcbPathResolver:  make(map[uint64]kcbPath),
 
 		filePathStringCache: stringcache.New(),
