@@ -37,12 +37,14 @@ func TestEventSourceIsFieldEnabled(t *testing.T) {
 		{fields.ModulePath, func(c *EventSourceConfig) { c.EnableModuleEvents = false }},
 		{fields.MemBaseAddress, func(c *EventSourceConfig) { c.EnableMemEvents = false }},
 		{fields.DNSName, func(c *EventSourceConfig) { c.EnableDNSEvents = false }},
+		{fields.PsMmaps, func(c *EventSourceConfig) { c.TrackMmaps = false }},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.field), func(t *testing.T) {
 			c := &EventSourceConfig{
 				EnableRegistryEvents: true, EnableNetEvents: true, EnableFileIOEvents: true,
 				EnableModuleEvents: true, EnableMemEvents: true, EnableDNSEvents: true,
+				TrackMmaps: true,
 			}
 			assert.True(t, c.IsFieldEnabled(tt.field))
 			tt.disable(c)

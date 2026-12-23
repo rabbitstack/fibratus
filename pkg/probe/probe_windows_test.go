@@ -547,6 +547,36 @@ func TestProcessEventDrops(t *testing.T) {
 	})
 }
 
+func TestProcessEventMmapRundown(t *testing.T) {
+	var tests = []struct {
+		name       string
+		trackMmaps bool
+		capFile    string
+		published  int
+	}{
+		{"not tracked", false, "", 0},
+		{"tracked", true, "", 1},
+		{"capture", false, "events.cap", 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.EventSource.TrackMmaps = tt.trackMmaps
+			cfg.CapFile = tt.capFile
+			p := newTestProbe(t, cfg, new(ps.SnapshotterMock))
+			pub := &fakePublisher{t: t, skipParse: true}
+
+			require.NoError(t, p.ProcessEvent(fileRecord(t, event.MapViewSectionRundownID, make([]byte, 48)), pub))
+			assert.Len(t, pub.events, tt.published)
+
+			require.NoError(t, p.ProcessEvent(fileRecord(t, event.MapViewOfSectionID, make([]byte, 48)), pub))
+			require.NoError(t, p.ProcessEvent(fileRecord(t, event.UnmapViewOfSectionID, make([]byte, 48)), pub))
+			assert.Len(t, pub.events, tt.published+2)
+		})
+	}
+}
+
 func TestProcessEventPublisherError(t *testing.T) {
 	p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
 	pub := &fakePublisher{t: t, skipParse: true, err: errors.New("publish failed")}
@@ -1192,6 +1222,7 @@ func TestHandleEventDispatch(t *testing.T) {
 		for _, capFile := range []string{"", "events.cap"} {
 			cfg := testConfig()
 			cfg.CapFile = capFile
+			cfg.EventSource.TrackMmaps = true
 			p, h, psnap := newHandlerProbe(t, cfg)
 			psnap.On("AddMmap", mock.Anything, mock.Anything)
 
@@ -1415,7 +1446,9 @@ func TestHandleEventProcessState(t *testing.T) {
 	})
 
 	t.Run("view of section", func(t *testing.T) {
-		p, _, psnap := newHandlerProbe(t, testConfig())
+		cfg := testConfig()
+		cfg.EventSource.TrackMmaps = true
+		p, _, psnap := newHandlerProbe(t, cfg)
 		psnap.On("AddMmap", uint32(100), mock.Anything).Once()
 		psnap.On("RemoveMmap", uint32(100), va.Address(0x5000)).Once()
 		view := event.NewParam(params.FileViewBase, params.Address, params.U64(0x5000))
@@ -1427,6 +1460,14 @@ func TestHandleEventProcessState(t *testing.T) {
 		// the process that is being created doesn't have an id yet
 		require.NoError(t, p.handleEvent(newEvent(event.MapViewOfSection, 0, view, pidParam(0))))
 		psnap.AssertNumberOfCalls(t, "AddMmap", 1)
+
+		// the events are still delivered if the mappings are not tracked
+		p, h, psnap := newHandlerProbe(t, testConfig())
+		require.NoError(t, p.handleEvent(newEvent(event.MapViewOfSection, 100, view, pidParam(100))))
+		require.NoError(t, p.handleEvent(newEvent(event.UnmapViewOfSection, 100, view)))
+		assert.Len(t, h.events, 2)
+		psnap.AssertNotCalled(t, "AddMmap", mock.Anything, mock.Anything)
+		psnap.AssertNotCalled(t, "RemoveMmap", mock.Anything, mock.Anything)
 	})
 }
 

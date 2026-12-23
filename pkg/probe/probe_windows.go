@@ -436,6 +436,10 @@ func (p *Probe) ProcessEvent(rec *etw.EventRecord, pub TracePublisher) error {
 		path := fs.GetDevMapper().Convert(rec.ConsumeUTF16String(8))
 		p.rundownFiles[fcb] = FileInfo{Path: path, Type: fs.GetFileType(path, 0, 0)}
 		return nil
+	case event.MapViewSectionRundown:
+		if !p.config.EventSource.TrackMmaps && !p.config.IsCaptureSet() {
+			return nil
+		}
 	case event.StackWalk:
 		// I/O requests are held aside until FileOpEnd, so their callstacks are parked
 		// on the pending request instead of becoming a pipeline event per I/O event.
@@ -1136,7 +1140,7 @@ func (p *Probe) addMmap(evt *event.Event) {
 	}
 	// the kernel maps ntdll into the new process before the process has
 	// an id. Such views would pile up in the state of the idle process
-	if evt.PID == 0 {
+	if !p.config.EventSource.TrackMmaps || evt.PID == 0 {
 		return
 	}
 	p.psnap.AddMmap(ps.DefaultMapper().Mmap(evt))
@@ -1144,6 +1148,9 @@ func (p *Probe) addMmap(evt *event.Event) {
 
 // removeMmap removes the unmapped view of section from the process state.
 func (p *Probe) removeMmap(evt *event.Event) {
+	if !p.config.EventSource.TrackMmaps {
+		return
+	}
 	addr := evt.Params.GetAddress(0)
 	p.psnap.RemoveMmap(evt.PID, addr)
 }
