@@ -62,11 +62,11 @@ func New(opts ...Option) *Model {
 	return m
 }
 
-// Prepare derives the resolvers of the program from the fields and the segments
-// of its expression. The resolvers are shared by the programs, unless some
-// field of the expression asks for something that the others don't need.
+// Prepare returns the resolvers of the program with the fields and the segments
+// of its expression. The resolvers are shared by all the programs of the model.
 func (m *Model) Prepare(flds eval.Fields, segs eval.Segments) *eval.Resolvers {
-	return prepareResolvers(m.resolvers, flds, segs)
+	prepareResolvers(m.resolvers, flds, segs)
+	return m.resolvers
 }
 
 // GetEvaluator returns the evaluator of the field. The evaluators of the fields

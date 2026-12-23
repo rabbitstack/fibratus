@@ -49,7 +49,7 @@ func DefaultResolvers() *eval.Resolvers {
 			return fs.GetMetadataStore().DoRequest(path)
 		}),
 		PE: eval.NewResolver("pe", func(k eval.PEKey) eval.PEResult {
-			p, err := pe.ParseProcess(k.PID, k.Path, k.Opts.ParserOptions()...)
+			p, err := pe.ParseProcess(k.PID, k.Path, pe.WithParts(k.Parts))
 			return eval.PEResult{PE: p, Err: err}
 		}),
 		ReverseDNS: eval.NewResolver("reverse_dns", func(addr network.Address) eval.DNSNames {
@@ -67,49 +67,38 @@ func newProcessResolver(psnap ps.Snapshotter) *eval.ProcessResolver {
 	return eval.NewResolver("process", psnap.FindParent)
 }
 
-// prepareResolvers returns the resolvers the program with the fields and the
-// segments reads the values with. The PE directories the expression needs are
-// the only thing that differs between the programs, so the program that reads no
-// PE fields shares the resolvers of the model.
-func prepareResolvers(base *eval.Resolvers, flds eval.Fields, segs eval.Segments) *eval.Resolvers {
-	opts := peOptions(flds, segs)
-	if opts == 0 || base.PE == nil {
-		return base
-	}
-	r := *base
-	r.PE = eval.NewResolver("pe", func(k eval.PEKey) eval.PEResult {
-		k.Opts |= opts
-		return base.PE.Resolve(k)
-	})
-	return &r
+// prepareResolvers extends what the resolvers have to provide with the needs of
+// the program with the fields and the segments.
+func prepareResolvers(r *eval.Resolvers, flds eval.Fields, segs eval.Segments) {
+	r.PEParts.Or(uint32(peParts(flds, segs)))
 }
 
-// peOptions determines what aspects of the PE have to be parsed from the
+// peParts determines what parts of the PE have to be parsed from the
 // fields and the segments of the expression.
-func peOptions(flds eval.Fields, segs eval.Segments) eval.PEOptions {
-	var o eval.PEOptions
+func peParts(flds eval.Fields, segs eval.Segments) pe.Parts {
+	var parts pe.Parts
 	for _, f := range flds {
 		if f.Name.IsPeSection() || f.Name.IsPeSectionsPseudo() {
-			o |= eval.PESections
+			parts |= pe.Sections
 		}
 		if f.Name.IsPeSymbol() {
-			o |= eval.PESymbols
+			parts |= pe.Symbols
 		}
 		if f.Name.IsPeVersionResource() || f.Name.IsPeVersionResources() {
-			o |= eval.PEVersionResources
+			parts |= pe.VersionResources
 		}
 		if f.Name.IsPeImphash() {
-			o |= eval.PEImphash
+			parts |= pe.Imphash
 		}
 		if f.Name.IsPeDotnet() {
-			o |= eval.PECLR
+			parts |= pe.CLR
 		}
 		if f.Name.IsPeAnomalies() {
-			o |= eval.PESections | eval.PESymbols
+			parts |= pe.Sections | pe.Symbols
 		}
 	}
-	if o&eval.PESections != 0 && segs.Has(fields.EntropySegment) {
-		o |= eval.PESectionEntropy
+	if parts&pe.Sections != 0 && segs.Has(fields.EntropySegment) {
+		parts |= pe.SectionEntropy
 	}
-	return o
+	return parts
 }

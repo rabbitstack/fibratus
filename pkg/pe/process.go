@@ -59,7 +59,7 @@ func ParseProcess(pid uint32, path string, options ...Option) (*PE, error) {
 // withoutFileData excludes what only the file has. The certificate isn't mapped, and
 // the loader modifies the sections, so their hashes would differ.
 func withoutFileData(o *opts) {
-	o.parseSecurity, o.sectionMD5 = false, false
+	o.parts &^= Security | SectionMD5
 }
 
 // parseImage parses the executable image mapped in the process.

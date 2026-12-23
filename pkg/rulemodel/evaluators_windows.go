@@ -136,35 +136,41 @@ func moduleSignature(ctx *eval.Context) *signature.Signature {
 }
 
 // processPE returns the PE metadata of the process that generated the event.
-// If the PE enrichment is disabled, the metadata is loaded lazily and only the
-// directories the expression refers to are parsed. The parse happens through
+// The metadata is loaded lazily with the parts the expressions of the model read.
+// The PE enrichment may have parsed fewer of them. The parse happens through
 // the PE resolver, outside the critical section since it is slow, once per
 // event for all the fields that read the PE. The process state is shared by all
 // the events of the process, and other goroutines may populate the metadata, so
 // the state is only read and written while holding the process lock.
-func processPE(ctx *eval.Context) (*pe.PE, error) {
+func processPE(ctx *eval.Context) *pe.PE {
 	ps := ctx.Evt.PS
 	if ps == nil {
-		return nil, nil
+		return nil
 	}
 	ps.RLock()
 	p, exe := ps.PE, ps.Exe
 	ps.RUnlock()
-	if p != nil || exe == "" || ctx.Resolvers == nil {
-		return p, nil
+	if exe == "" || ctx.Resolvers == nil {
+		return p
 	}
-	res := ctx.Resolvers.PE.Of(ctx, eval.PEKey{PID: ps.PID, Path: exe})
-	if res.Err != nil {
-		return nil, res.Err
+	parts := pe.Parts(ctx.Resolvers.PEParts.Load())
+	if p != nil {
+		if !p.Lacks(parts) {
+			return p
+		}
+		parts |= p.Parts()
+	}
+	res := ctx.Resolvers.PE.Of(ctx, eval.PEKey{PID: ps.PID, Path: exe, Parts: parts})
+	if res.Err != nil || res.PE == nil {
+		return p
 	}
 	ps.Lock()
-	if ps.PE == nil {
+	defer ps.Unlock()
+	// someone else may have set the PE metadata in the meantime
+	if ps.PE == nil || ps.PE.Lacks(parts) {
 		ps.PE = res.PE
 	}
-	// someone else may have set the PE metadata in the meantime
-	p = ps.PE
-	ps.Unlock()
-	return p, nil
+	return ps.PE
 }
 
 // peOf returns the PE the field is read from. The fields that tell about the
@@ -175,8 +181,8 @@ func peOf(ctx *eval.Context, f fields.Field) *pe.PE {
 	if e.PID == psnap.SystemPID {
 		return nil
 	}
-	p, err := processPE(ctx)
-	if err != nil || p == nil {
+	p := processPE(ctx)
+	if p == nil {
 		return nil
 	}
 	if f.IsPeSignature() && !p.IsSignatureVerified() {

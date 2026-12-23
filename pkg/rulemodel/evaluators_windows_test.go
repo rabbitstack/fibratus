@@ -837,6 +837,75 @@ func TestLazyPEFieldEvaluators(t *testing.T) {
 	}
 }
 
+// The PE is attached to the process, so what the rule sees must not depend on
+// who has parsed it before.
+func TestProcessPESatisfiesAllExpressions(t *testing.T) {
+	const exe = `..\pe\_fixtures\mscorlib.dll`
+
+	enrich := func(config pe.Config) *pe.PE {
+		config.Enabled = true
+		p, err := pe.ParseProcessWithConfig(0, exe, config)
+		require.NoError(t, err)
+		return p
+	}
+
+	var tests = []struct {
+		name    string
+		pe      *pe.PE
+		exprs   []fieldTest
+		parsed  int
+		symbols bool
+	}{
+		{"no PE", nil, []fieldTest{
+			{`ps.pe.file.name ~= 'mscorlib.dll'`, true},
+			{`ps.pe.is_dotnet`, true},
+			{`foreach(ps.pe._sections, $s, $s.entropy > 1)`, true},
+		}, 1, false},
+		{"PE enrichment", enrich(pe.Config{ReadSymbols: true}), []fieldTest{
+			{`ps.pe.is_dotnet`, true},
+			{`ps.pe.file.name ~= 'mscorlib.dll'`, true},
+			{`length(ps.pe.imphash) > 0`, true},
+		}, 1, true},
+		{"PE enrichment that reads what the rules need", enrich(pe.Config{ReadSymbols: true, ReadResources: true}), []fieldTest{
+			{`ps.pe.symbols in ('_CorDllMain')`, true},
+			{`ps.pe.file.name ~= 'mscorlib.dll'`, true},
+		}, 0, true},
+		{"PE of the capture", &pe.PE{VersionResources: map[string]string{pe.OriginalFilename: "captured.exe"}}, []fieldTest{
+			{`ps.pe.file.name = 'captured.exe'`, true},
+			{`ps.pe.is_dotnet`, false},
+		}, 0, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var parsed int
+			resolvers := DefaultResolvers()
+			parse := resolvers.PE.Resolve
+			resolvers.PE = eval.NewResolver("pe", func(k eval.PEKey) eval.PEResult {
+				parsed++
+				return parse(k)
+			})
+			model := New(WithResolvers(resolvers))
+
+			progs := make([]*eval.Program, len(tt.exprs))
+			for i, e := range tt.exprs {
+				prog, err := eval.NewProgram(e.expr, e.expr, eval.WithModel(model))
+				require.NoError(t, err)
+				progs[i] = prog
+			}
+
+			evt := &event.Event{Type: event.CreateProcess, PS: &pstypes.PS{PID: 2312, Exe: exe, PE: tt.pe}}
+			for i, prog := range progs {
+				ctx := eval.AcquireCtx()
+				assert.Equal(t, tt.exprs[i].matches, prog.GetPredicate().Eval(evt, ctx), prog.ID)
+				ctx.Release()
+			}
+			assert.Equal(t, tt.parsed, parsed)
+			assert.Equal(t, tt.symbols, len(evt.PS.PE.Symbols) > 0)
+		})
+	}
+}
+
 func TestMemFieldEvaluators(t *testing.T) {
 	evt := &event.Event{
 		Type: event.VirtualAlloc,
