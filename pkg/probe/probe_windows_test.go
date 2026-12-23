@@ -1423,6 +1423,10 @@ func TestHandleEventProcessState(t *testing.T) {
 		require.NoError(t, p.handleEvent(newEvent(event.MapViewOfSection, 100, view, pidParam(100))))
 		require.NoError(t, p.handleEvent(newEvent(event.UnmapViewOfSection, 100, view)))
 		psnap.AssertExpectations(t)
+
+		// the process that is being created doesn't have an id yet
+		require.NoError(t, p.handleEvent(newEvent(event.MapViewOfSection, 0, view, pidParam(0))))
+		psnap.AssertNumberOfCalls(t, "AddMmap", 1)
 	})
 }
 

@@ -758,11 +758,24 @@ func (ps *PS) FindModuleByAddr(addr va.Address) *Module {
 	return nil
 }
 
-// AddMmap adds a new memory mapping for this process state.
-func (ps *PS) AddMmap(mmap Mmap) {
+// AddMmap adds a new memory mapping for this process state. It replaces the
+// mapping at the same base address, which was unmapped in the meantime, and
+// reports whether the mapping is new. The mapping is discarded and ok is false
+// if the process already holds limit mappings.
+func (ps *PS) AddMmap(mmap Mmap, limit int) (added, ok bool) {
 	ps.Lock()
 	defer ps.Unlock()
+	for i := range ps.Mmaps {
+		if ps.Mmaps[i].BaseAddress == mmap.BaseAddress {
+			ps.Mmaps[i] = mmap
+			return false, true
+		}
+	}
+	if len(ps.Mmaps) >= limit {
+		return false, false
+	}
 	ps.Mmaps = append(ps.Mmaps, mmap)
+	return true, true
 }
 
 // RemoveMmap removes the memory mapping at the specified address.

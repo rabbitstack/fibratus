@@ -1134,6 +1134,11 @@ func (p *Probe) addMmap(evt *event.Event) {
 	if evt.Type == event.MapViewSectionRundown {
 		p.stats.MmapRundowns.Add(1)
 	}
+	// the kernel maps ntdll into the new process before the process has
+	// an id. Such views would pile up in the state of the idle process
+	if evt.PID == 0 {
+		return
+	}
 	p.psnap.AddMmap(ps.DefaultMapper().Mmap(evt))
 }
 

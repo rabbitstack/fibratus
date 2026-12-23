@@ -43,6 +43,9 @@ import (
 // SystemPID designates the pid of the system process that acts as the container for system threads
 const SystemPID uint32 = 4
 
+// maxMmaps bounds the memory mappings retained per process.
+const maxMmaps = 4096
+
 var (
 	// reapPeriod specifies the interval for triggering the housekeeping of dead processes
 	reapPeriod = time.Minute * 2
@@ -62,6 +65,7 @@ var (
 	threadCount               = expvar.NewInt("process.thread.count")
 	moduleCount               = expvar.NewInt("process.module.count")
 	mmapCount                 = expvar.NewInt("process.mmap.count")
+	mmapsDropped              = expvar.NewInt("process.mmap.dropped")
 	pebReadErrors             = expvar.NewInt("process.peb.read.errors")
 	processEnrichments        = expvar.NewInt("process.enrichments")
 )
@@ -257,6 +261,7 @@ func (s *snapshotter) AddProcess(proc *pstypes.PS) error {
 			// that may have been queried from the OS
 			current.AssignUUID(proc)
 		default:
+			discountMmaps(current)
 			s.procs[proc.PID] = proc
 		}
 		return err
@@ -279,6 +284,9 @@ func (s *snapshotter) AddProcess(proc *pstypes.PS) error {
 	if proc.Ppid != proc.PID {
 		proc.Parent = s.findParentProc(proc)
 	}
+	if current != nil {
+		discountMmaps(current)
+	}
 	s.procs[proc.PID] = proc
 
 	return err
@@ -294,6 +302,7 @@ func (s *snapshotter) RemoveProcess(pid uint32) {
 	}
 	delete(s.procs, pid)
 	processCount.Add(-1)
+	discountMmaps(proc)
 
 	// move the process to the dirty map. This is required
 	// to prevent dropping process state from events when
@@ -410,9 +419,15 @@ func (s *snapshotter) FindAllModules() map[string]pstypes.Module {
 
 func (s *snapshotter) AddMmap(pid uint32, mmap pstypes.Mmap) {
 	proc := s.findProc(pid)
-	if proc != nil {
+	if proc == nil {
+		return
+	}
+	added, ok := proc.AddMmap(mmap, maxMmaps)
+	switch {
+	case added:
 		mmapCount.Add(1)
-		proc.AddMmap(mmap)
+	case !ok:
+		mmapsDropped.Add(1)
 	}
 }
 
@@ -421,6 +436,14 @@ func (s *snapshotter) RemoveMmap(pid uint32, addr va.Address) {
 	if proc != nil && proc.RemoveMmap(addr) {
 		mmapCount.Add(-1)
 	}
+}
+
+// discountMmaps deducts the memory mappings of the process that is gone. The unmap
+// events of its address space arrive after the process is removed from the snapshot.
+func discountMmaps(proc *pstypes.PS) {
+	proc.RLock()
+	defer proc.RUnlock()
+	mmapCount.Add(-int64(len(proc.Mmaps)))
 }
 
 func (s *snapshotter) Close() error {
@@ -725,6 +748,7 @@ func (s *snapshotter) reap() {
 		// delete the same state we have inspected
 		if proc, ok := s.procs[pid]; ok && proc == snap[pid] {
 			delete(s.procs, pid)
+			discountMmaps(proc)
 			reaped++
 		}
 	}
