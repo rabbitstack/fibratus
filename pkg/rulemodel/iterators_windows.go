@@ -191,14 +191,14 @@ func newFrameAttrs() eval.Attributes[callstack.Frame] {
 		fields.ModuleSignatureExistsSegment:  signatureOf(func(s *signature.Signature) any { return s.Exists() }),
 		fields.ModuleSignatureTrustedSegment: signatureOf(func(s *signature.Signature) any { return s.IsTrusted() }),
 		fields.ModuleSignatureIssuerSegment: signatureOf(func(s *signature.Signature) any {
-			if s.HasCertificate() {
-				return s.Cert().Issuer
+			if cert := s.LoadCert(); cert != nil {
+				return cert.Issuer
 			}
 			return nil
 		}),
 		fields.ModuleSignatureSubjectSegment: signatureOf(func(s *signature.Signature) any {
-			if s.HasCertificate() {
-				return s.Cert().Subject
+			if cert := s.LoadCert(); cert != nil {
+				return cert.Subject
 			}
 			return nil
 		}),
