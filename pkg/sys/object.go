@@ -91,10 +91,10 @@ func (o *ObjectTypesInformation) First() *ObjectTypeInformation {
 }
 
 // Next returns the next object type structure given the previous structure pointer.
+// It must not be called for the last one, since there is nothing behind it.
 func (*ObjectTypesInformation) Next(typ *ObjectTypeInformation) *ObjectTypeInformation {
 	align := (uintptr(typ.TypeName.MaximumLength) + typesize.Pointer() - 1) &^ (typesize.Pointer() - 1)
-	offset := uintptr(unsafe.Pointer(typ)) + unsafe.Sizeof(ObjectTypeInformation{})
-	return (*ObjectTypeInformation)(unsafe.Pointer(offset + align))
+	return (*ObjectTypeInformation)(unsafe.Add(unsafe.Pointer(typ), unsafe.Sizeof(ObjectTypeInformation{})+align))
 }
 
 // ObjectNameInformation stores object name information.
