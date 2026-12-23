@@ -33,11 +33,7 @@ var htmlTemplate = `
       }
     }
   </style>
-  <!--[if (gte mso 9)|(IE)]>
-    <style type="text/css">
-        table {border-collapse: collapse;}
-    </style>
-  <![endif]-->
+  {{ outlookStyle }}
   <title></title>
 </head>
 <body style="font-family: 'Noto Sans', Tahoma, Roboto, 'Open Sans', Arial, 'Helvetica Neue', Helvetica, sans-serif; -webkit-box-sizing: border-box; box-sizing: border-box; width: 100% !important; height: 100%; margin: 0; line-height: 1.4; background-color: #f7f7f7; color: #74787E; -webkit-text-size-adjust: none; border-radius: 4px">
@@ -72,8 +68,7 @@ var htmlTemplate = `
                       <p style="font-size: 12px; white-space: pre-wrap; color: #6f7578; line-height: 0.5em; display: inline; margin-left: 2px">{{ .Alert.Severity.String | title }} Severity</p>
                   </div>
                   {{- if .Alert.Text }}
-                  {{ $text := (regexReplaceAll "<code>" .Alert.Text "<code style='border-radius: 5px; color: #404243; font-size: .8rem; margin: 0 2px; padding: 3px 5px; line-height: 1.7rem; white-space: pre-wrap; font-weight: 600; font-family: Consolas, Roboto, monaco, monospace; background-color: #e1e3e4;'>") }}
-                  <p style="font-size: .8rem; margin: 0 0 4px 0px; padding: 3px 0px; white-space: pre-wrap; line-height: 1.5em;">{{ regexReplaceAll "\\s+" $text " " }}</p>
+                  <p style="font-size: .8rem; margin: 0 0 4px 0px; padding: 3px 0px; white-space: pre-wrap; line-height: 1.5em;">{{ renderText .Alert.Text }}</p>
                   {{- end }}
                   {{ if hasKey .Alert.Labels "tactic.name" }}
                   <div class="tag" style="display: inline-block; border-radius: 5px; color: #404243; font-size: .8rem; margin: 2px 2px; padding: 3px 5px; white-space: pre-wrap; font-weight: 600; background-color: #bad1fb;"><a style="text-decoration: none; color: inherit;" href="{{ index .Alert.Labels "tactic.ref"}}">{{ index .Alert.Labels "tactic.name"}}</a></div>
@@ -116,7 +111,7 @@ var htmlTemplate = `
                           <tr>
                             <td style="padding: 5px 0px 0px 35px;">
                               <div>
-                                <h1 style="color: #A8A9A9; font-size: 22px; margin-top: 0; font-weight: bold;"><span style=font-style: italic;color: #C5C5C5; font-size: 28px;">#</span> {{ $i | add1 }}</h1>
+                                <h1 style="color: #A8A9A9; font-size: 22px; margin-top: 0; font-weight: bold;"><span style="font-style: italic;color: #C5C5C5; font-size: 28px;">#</span> {{ $i | add1 }}</h1>
                               </div>
                             </td>
                             <td>
@@ -126,7 +121,7 @@ var htmlTemplate = `
                           </tr>
                           <tr>
                             <td style="padding: 10px 5px; color: #74787E; font-size: 15px; line-height: 18px;" colspan="2">
-                              {{ regexReplaceAll "<code>" .Summary "<code style='border-radius: 5px; color: #404243; font-size: .8rem; margin: 0 2px; padding: 3px 5px; line-height: 1.7rem; white-space: pre-wrap; font-weight: 600; font-family: Consolas, Roboto, monaco, monospace; background-color: #e1e3e4;'>" }}
+                              {{ renderSummary .Summary }}
                             </td>
                           </tr>
                           <tr>
@@ -186,7 +181,7 @@ var htmlTemplate = `
                                         <p style="margin-top: 0px; font-size: 13px; color: #626567; line-height: 1.1em;">Ancestors</p>
                                       </td>
                                       <td style="padding: 5px 5px;">
-                                        <p style="margin-top: 0px; font-size: 13px; color: #74787E; line-height: 1.3em; font-weight: bold; display: inline-block; padding: 3px 5px; white-space: pre-wrap;">{{ .PS.Ancestors | join " &#65125; " }}</p>
+                                        <p style="margin-top: 0px; font-size: 13px; color: #74787E; line-height: 1.3em; font-weight: bold; display: inline-block; padding: 3px 5px; white-space: pre-wrap;">{{ .PS.Ancestors | join " \ufe65 " }}</p>
                                       </td>
                                     </tr>
                                     {{- end }}
