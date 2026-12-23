@@ -549,7 +549,7 @@ func (s *snapshotter) getProcSnapshot(pid uint32) *pstypes.PS {
 	_ = proc.ResolveExecutable(process)
 
 	// retrieve Portable Executable data
-	proc.PE, _ = pe.ParseFileWithConfig(proc.Exe, s.config.PE)
+	proc.PE, _ = pe.ParseProcessWithConfig(proc.PID, proc.Exe, s.config.PE)
 
 	// obtain process token user information
 	user, err := pstypes.GetTokenUserInformation(process)
@@ -616,7 +616,7 @@ func (s *snapshotter) populateProc(proc *pstypes.PS, inspectToken bool) error {
 		errs.Add(err)
 	}
 	// retrieve Portable Executable data
-	proc.PE, err = pe.ParseFileWithConfig(proc.Exe, s.config.PE)
+	proc.PE, err = pe.ParseProcessWithConfig(proc.PID, proc.Exe, s.config.PE)
 	if err != nil {
 		errs.Add(err)
 	}

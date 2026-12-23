@@ -153,7 +153,7 @@ func processPE(ctx *eval.Context) (*pe.PE, error) {
 	if p != nil || exe == "" || ctx.Resolvers == nil {
 		return p, nil
 	}
-	res := ctx.Resolvers.PE.Of(ctx, eval.PEKey{Path: exe})
+	res := ctx.Resolvers.PE.Of(ctx, eval.PEKey{PID: ps.PID, Path: exe})
 	if res.Err != nil {
 		return nil, res.Err
 	}
