@@ -122,7 +122,6 @@ func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
 	var engine *ruleengine.RuleEngine
 	if cfg.Rules.Enabled {
 		app.alerts = alertsender.NewClient()
-		app.alerts.Start()
 		engine = ruleengine.NewRuleEngine(
 			cfg.Rules,
 			app.probe,
@@ -178,6 +177,9 @@ func (s *Sensor) Run() error {
 	// rule actions emit alerts through the alert senders
 	if err := alertsender.LoadAll(s.config.Alertsenders); err != nil {
 		return err
+	}
+	if s.alerts != nil {
+		s.alerts.Start()
 	}
 
 	s.server.Start()
