@@ -906,6 +906,33 @@ func TestProcessPESatisfiesAllExpressions(t *testing.T) {
 	}
 }
 
+func TestProcessSignatureOnModuleEvent(t *testing.T) {
+	const exe, dll = `C:\Program Files\Vendor\vendor.exe`, `C:\ProgramData\Vendor\evil.dll`
+
+	signatures := signature.GetSignatures()
+	signatures.PutSignature(signature.MakeKey(exe, 0x1000, 1, 1), signature.TypeEmbedded, signature.LevelWindows)
+	signatures.PutSignature(signature.MakeKey(dll, 0x2000, 2, 2), signature.TypeNone, signature.LevelUnsigned)
+	defer signatures.RemoveSignature(exe)
+	defer signatures.RemoveSignature(dll)
+
+	evt := &event.Event{
+		Type: event.LoadModule,
+		PID:  2312,
+		PS:   &pstypes.PS{PID: 2312, Exe: exe, PE: &pe.PE{ImageSize: 0x1000, ImageChecksum: 1, TimedateStamp: 1}},
+		Params: event.ParamsOf(
+			event.NewParam(params.ModulePath, params.Path, params.Str(dll)),
+			event.NewParam(params.ModuleSize, params.Uint64, params.U64(0x2000)),
+			event.NewParam(params.ModuleCheckSum, params.Uint32, params.U32(2)),
+			event.NewParam(params.ModuleTimeDateStamp, params.Uint32, params.U32(2)),
+		),
+	}
+
+	runFieldTests(t, evt, []fieldTest{
+		{`ps.signature.trusted and dll.signature.trusted = false`, true},
+		{`ps.signature.exists and dll.signature.exists = false`, true},
+	})
+}
+
 func TestMemFieldEvaluators(t *testing.T) {
 	evt := &event.Event{
 		Type: event.VirtualAlloc,
