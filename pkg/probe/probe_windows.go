@@ -107,9 +107,10 @@ type Probe struct {
 	kernelTrace *Trace[*libetw.KernelTrace]
 	userTrace   *Trace[*libetw.UserTrace]
 
-	filePathResolver map[uint64]FileInfo              // maps file object pointer to file info
-	fcbPathResolver  *expirable.LRU[uint64, FileInfo] // maps FCB (File Control Block) pointer to file info
-	rundownFiles     map[uint64]FileInfo              // maps FCB pointer to info of the files known before the trace starts
+	filePathResolver  map[uint64]FileInfo              // maps file object pointer to file info
+	fcbPathResolver   *expirable.LRU[uint64, FileInfo] // maps FCB (File Control Block) pointer to file info
+	rundownFiles      map[uint64]FileInfo              // maps FCB pointer to info of the files known before the trace starts
+	imagePathResolver *expirable.LRU[uint64, FileInfo] // maps FCB pointer to info of the mapped image files
 
 	kcbPathResolver map[uint64]kcbPath // maps KCB (Key Control Block) pointer to registry path
 
@@ -462,7 +463,9 @@ func (p *Probe) ProcessEvent(rec *etw.EventRecord, pub TracePublisher) error {
 		return p.completeIORequest(rec, pub)
 	case event.CleanupFile:
 		return p.cleanupFile(rec, pub)
-	case event.MapViewOfSection, event.UnmapViewOfSection, event.MapViewSectionRundown, event.SetFileInformation, event.FsControlFile, event.RenameFile, event.EnumDirectory, event.ReadFile, event.WriteFile:
+	case event.MapViewOfSection, event.UnmapViewOfSection, event.MapViewSectionRundown:
+		return pub.Publish(rec, WithMutateFunc(func(evt *event.Event) { p.addFileInfoFromView(rec, evt) }))
+	case event.SetFileInformation, event.FsControlFile, event.RenameFile, event.EnumDirectory, event.ReadFile, event.WriteFile:
 		return pub.Publish(rec, WithMutateFunc(func(evt *event.Event) { p.addFileInfoFromFCB(rec, evt) }))
 	case event.RegOpenKey, event.RegCreateKey, event.RegDeleteKey, event.RegQueryKey, event.RegQueryValue, event.RegSetValue, event.RegDeleteValue:
 		path := p.resolveKCBPath(rec)
@@ -674,6 +677,7 @@ func newDeleteFileParams(req ioRequest, cleanup *etw.EventRecord) event.Params {
 // itself is never published.
 func (p *Probe) cleanupFile(rec *etw.EventRecord, pub TracePublisher) error {
 	object := rec.ReadUint64(8)
+	p.refreshFCB(rec.ReadUint64(16), object)
 	if req, ok := p.enqueuedDeleteOnClose[object]; ok {
 		pars := newDeleteFileParams(req, rec)
 		defer req.release()
@@ -683,14 +687,33 @@ func (p *Probe) cleanupFile(rec *etw.EventRecord, pub TracePublisher) error {
 	return nil
 }
 
-// addFileInfoFromFCB sets the file path and file type parameters on events that
-// only reference the file by its object or key pointers. Views of image and page
-// file backed sections are left untouched. For directory enumeration, the
-// enumerated pattern is appended to the directory path.
-func (p *Probe) addFileInfoFromFCB(rec *etw.EventRecord, evt *event.Event) {
-	if evt.IsViewOfSection() && evt.GetParamAsUint32(params.FileViewSectionType) != va.SectionData {
+// addFileInfoFromView sets the file path and file type parameters on the section view
+// events. The view only references the file by its FCB pointer. Views of the page file
+// and the physical memory are left untouched.
+func (p *Probe) addFileInfoFromView(rec *etw.EventRecord, evt *event.Event) {
+	section := evt.GetParamAsUint32(params.FileViewSectionType)
+	if section == va.SectionPagefile || section == va.SectionPhysical {
 		return
 	}
+	fcb := rec.ReadUint64(8)
+	fileinfo, found := p.findFileByFCB(fcb)
+	if _, ok := p.rundownFiles[fcb]; !ok && evt.IsMapViewOfSection() && section != va.SectionData {
+		// The loader maps the image before it closes the file. If the
+		// file is unknown, the FCB is resolved when the handle is closed.
+		p.imagePathResolver.Add(fcb, fileinfo)
+	}
+	if !found {
+		p.stats.FileObjectsUnresolved.Add(1)
+		return
+	}
+	evt.SetParam(params.FilePath, params.Str(fileinfo.Path))
+	evt.SetParam(params.FileType, params.U32(uint32(fileinfo.Type)))
+}
+
+// addFileInfoFromFCB sets the file path and file type parameters on events that
+// only reference the file by its object or key pointers. For directory enumeration,
+// the enumerated pattern is appended to the directory path.
+func (p *Probe) addFileInfoFromFCB(rec *etw.EventRecord, evt *event.Event) {
 	fileinfo, found := p.resolveFileInfo(rec)
 	if !found {
 		p.stats.FileObjectsUnresolved.Add(1)
@@ -712,8 +735,6 @@ func (p *Probe) resolveFileInfo(rec *etw.EventRecord) (FileInfo, bool) {
 	var object uint64
 
 	switch rec.Header.EventDescriptor.Opcode {
-	case event.MapViewOfSectionID, event.UnmapViewOfSectionID, event.MapViewSectionRundownID:
-		key = rec.ReadUint64(8)
 	case event.ReadFileID, event.WriteFileID:
 		object = rec.ReadUint64(16)
 		key = rec.ReadUint64(24)
@@ -734,10 +755,18 @@ func (p *Probe) resolveFileInfo(rec *etw.EventRecord) (FileInfo, bool) {
 
 // findFileByFCB returns the file the given FCB pointer belongs to.
 func (p *Probe) findFileByFCB(fcb uint64) (FileInfo, bool) {
+	if fcb == 0 {
+		return FileInfo{}, false
+	}
 	if file, found := p.rundownFiles[fcb]; found {
 		return file, true
 	}
-	return p.fcbPathResolver.Get(fcb)
+	if file, found := p.fcbPathResolver.Get(fcb); found {
+		return file, true
+	}
+	// the path is empty until the image file is closed
+	file, found := p.imagePathResolver.Get(fcb)
+	return file, found && file.Path != ""
 }
 
 // setFileByFCB associates the FCB pointer with the file. The address of a freed FCB
@@ -751,6 +780,21 @@ func (p *Probe) setFileByFCB(fcb uint64, file FileInfo) {
 		return
 	}
 	p.fcbPathResolver.Add(fcb, file)
+}
+
+// refreshFCB updates the file of the known FCB when the file object is closed. A file
+// that is only opened and mapped has no other event with both pointers.
+func (p *Probe) refreshFCB(fcb, object uint64) {
+	file, ok := p.filePathResolver[object]
+	if !ok {
+		return
+	}
+	if _, ok := p.rundownFiles[fcb]; ok || p.fcbPathResolver.Contains(fcb) {
+		p.setFileByFCB(fcb, file)
+	}
+	if p.imagePathResolver.Contains(fcb) {
+		p.imagePathResolver.Add(fcb, file)
+	}
 }
 
 // resolveKCBPath obeys a straightforward algorithm to connect relative
@@ -1276,7 +1320,9 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, super
 		filePathResolver: make(map[uint64]FileInfo),
 		fcbPathResolver:  expirable.NewLRU[uint64, FileInfo](3000, nil, time.Minute*10),
 		rundownFiles:     make(map[uint64]FileInfo),
-		kcbPathResolver:  make(map[uint64]kcbPath),
+		// images stay mapped for as long as their process runs, so they never expire.
+		imagePathResolver: expirable.NewLRU[uint64, FileInfo](8192, nil, 0),
+		kcbPathResolver:   make(map[uint64]kcbPath),
 
 		filePathStringCache: stringcache.New(),
 		kcbPathStringCache:  stringcache.New(),

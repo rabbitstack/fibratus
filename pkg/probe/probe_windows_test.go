@@ -1013,6 +1013,102 @@ func TestFileInfoFromFCB(t *testing.T) {
 	})
 }
 
+func TestFileInfoOfSectionViews(t *testing.T) {
+	const object, key, base = uint64(0x20), uint64(0x30), uint64(0x7ffb313c0000)
+	const path = `C:\Program Files\App\app.dll`
+
+	view := func(t *testing.T, opcode uint8, typ uint32) *etw.EventRecord {
+		// view base, file key, extra info, size, offset, process id
+		return fileRecord(t, opcode, le(base, key, uint64(typ)<<52, uint64(0x20000), uint64(0), uint32(100)))
+	}
+	cleanup := func(t *testing.T, object uint64) *etw.EventRecord {
+		return fileRecord(t, event.CleanupFileID, le(uint64(1), object, key, uint32(1)))
+	}
+	process := func(t *testing.T, p *Probe, recs ...*etw.EventRecord) []string {
+		pub := &fakePublisher{t: t}
+		for _, rec := range recs {
+			require.NoError(t, p.ProcessEvent(rec, pub))
+		}
+		paths := make([]string, 0, len(pub.events))
+		for _, e := range pub.events {
+			paths = append(paths, e.GetParamAsString(params.FilePath))
+		}
+		return paths
+	}
+
+	t.Run("file opened before the trace starts", func(t *testing.T) {
+		for _, typ := range []uint32{va.SectionData, va.SectionImage, va.SectionImageNoExecute} {
+			p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+			p.rundownFiles[key] = FileInfo{Path: path, Type: fs.Regular}
+
+			paths := process(t, p, view(t, event.MapViewOfSectionID, typ), view(t, event.UnmapViewOfSectionID, typ))
+
+			assert.Equal(t, []string{path, path}, paths, "section type %#x", typ)
+			assert.Zero(t, p.stats.FileObjectsUnresolved.Load())
+		}
+	})
+
+	t.Run("image mapped before its file is closed", func(t *testing.T) {
+		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+		p.filePathResolver[object] = FileInfo{Path: path, Type: fs.Regular}
+
+		// the loader opens the file, maps the image, and closes the file handle
+		paths := process(t, p, view(t, event.MapViewOfSectionID, va.SectionImage), cleanup(t, object))
+		assert.Equal(t, []string{""}, paths)
+		assert.Equal(t, uint64(1), p.stats.FileObjectsUnresolved.Load())
+
+		// the files accessed in the meantime don't evict the image
+		for i := uint64(1); i <= 5000; i++ {
+			p.setFileByFCB(key+i, FileInfo{Path: `C:\Temp\data.bin`})
+		}
+		paths = process(t, p, view(t, event.UnmapViewOfSectionID, va.SectionImage), view(t, event.MapViewOfSectionID, va.SectionImage))
+		assert.Equal(t, []string{path, path}, paths)
+	})
+
+	t.Run("reused FCB", func(t *testing.T) {
+		known := map[string]func(*Probe, FileInfo){
+			"rundown": func(p *Probe, f FileInfo) { p.rundownFiles[key] = f },
+			"file":    func(p *Probe, f FileInfo) { p.fcbPathResolver.Add(key, f) },
+			"image":   func(p *Probe, f FileInfo) { p.imagePathResolver.Add(key, f) },
+		}
+		for name, add := range known {
+			p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+			add(p, FileInfo{Path: `C:\Temp\gone.dll`, Type: fs.Regular})
+			p.filePathResolver[object] = FileInfo{Path: path, Type: fs.Regular}
+
+			paths := process(t, p, cleanup(t, object), view(t, event.UnmapViewOfSectionID, va.SectionImage))
+
+			assert.Equal(t, []string{path}, paths, name)
+		}
+	})
+
+	t.Run("view that isn't backed by a file", func(t *testing.T) {
+		for _, typ := range []uint32{va.SectionPagefile, va.SectionPhysical} {
+			p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+			p.rundownFiles[key] = FileInfo{Path: path, Type: fs.Regular}
+
+			paths := process(t, p, view(t, event.MapViewOfSectionID, typ))
+
+			assert.Equal(t, []string{""}, paths, "section type %#x", typ)
+			assert.Zero(t, p.stats.FileObjectsUnresolved.Load())
+		}
+	})
+
+	t.Run("view without the FCB", func(t *testing.T) {
+		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+		p.filePathResolver[object] = FileInfo{Path: path, Type: fs.Regular}
+		image := le(base, uint64(0), uint64(va.SectionImage)<<52, uint64(0x20000), uint64(0), uint32(100))
+
+		paths := process(t, p,
+			fileRecord(t, event.FileRundownID, le(uint64(0), amcachePath)),
+			fileRecord(t, event.MapViewOfSectionID, image),
+			fileRecord(t, event.CleanupFileID, le(uint64(1), object, uint64(0), uint32(1))),
+			fileRecord(t, event.UnmapViewOfSectionID, image))
+
+		assert.Equal(t, []string{"", ""}, paths)
+	})
+}
+
 // TestProcessEventThroughPipeline exercises the real publisher, pipeline and
 // sink with the CreateFile request lifecycle.
 func TestProcessEventThroughPipeline(t *testing.T) {
