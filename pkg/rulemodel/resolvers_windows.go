@@ -49,7 +49,7 @@ func DefaultResolvers() *eval.Resolvers {
 			return fs.GetMetadataStore().DoRequest(path)
 		}),
 		PE: eval.NewResolver("pe", func(k eval.PEKey) eval.PEResult {
-			p, err := pe.ParseFile(k.Path, k.Opts.ParserOptions()...)
+			p, err := pe.ParseProcess(k.PID, k.Path, k.Opts.ParserOptions()...)
 			return eval.PEResult{PE: p, Err: err}
 		}),
 		ReverseDNS: eval.NewResolver("reverse_dns", func(addr network.Address) eval.DNSNames {
