@@ -126,6 +126,74 @@ func TestSequenceWrongOrder(t *testing.T) {
 	assert.Equal(t, 1, pendingSeq(rule))
 }
 
+// The callstack linker gives up on the event whose stack walk never arrives after a couple
+// of seconds, so the event is delivered after the events that followed it.
+func TestSequenceLateEventDoesNotAdvanceChain(t *testing.T) {
+	const ms = time.Millisecond
+
+	for _, tt := range []struct{ name, condition string }{
+		{"unlinked", `
+			sequence
+			  maxspan 1m
+			  |evt.name = 'CreateProcess'|
+			  |evt.name = 'CreateFile'|
+			  |evt.name = 'Connect'|`},
+		{"joined by link", `
+			sequence
+			  maxspan 1m
+			  by ps.pid
+			  |evt.name = 'CreateProcess'|
+			  |evt.name = 'CreateFile'|
+			  |evt.name = 'Connect'|`},
+		{"bound fields", `
+			sequence
+			  maxspan 1m
+			  |evt.name = 'CreateProcess'| as e1
+			  |evt.name = 'CreateFile' and ps.pid = $e1.ps.pid| as e2
+			  |evt.name = 'Connect' and ps.pid = $e2.ps.pid|`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rule := seqRule(t, tt.condition)
+			at := func(typ event.Type, d time.Duration) *event.Event {
+				return makeEvent(typ, 1, testutil.WithOffset(d))
+			}
+			e1, e2, e3 := at(event.CreateProcess, 10*ms), at(event.CreateFile, 20*ms), at(event.Connect, 30*ms)
+
+			for _, e := range []*event.Event{
+				e1,
+				at(event.CreateFile, 9*ms), // precedes the first step
+				e2,
+				at(event.Connect, 15*ms), // precedes the second step
+			} {
+				_, ok := evalSeq(rule, e)
+				require.False(t, ok)
+				// the late event leaves the chain waiting for the events to come
+				require.Equal(t, 1, pendingSeq(rule))
+			}
+
+			evts, ok := evalSeq(rule, e3)
+			require.True(t, ok)
+			requireMatch(t, []*event.Event{e1, e2, e3}, evts)
+		})
+	}
+}
+
+// The order of the events that share the timestamp is not known, so the order of delivery decides.
+func TestSequenceEqualTimestampsAdvanceChain(t *testing.T) {
+	rule := seqRule(t, `
+		sequence
+		  maxspan 1s
+		  |evt.name = 'CreateProcess'|
+		  |evt.name = 'CreateFile'|
+	`)
+	e1, e2 := makeEvent(event.CreateProcess, 1), makeEvent(event.CreateFile, 1)
+	_, ok := evalSeq(rule, e1)
+	require.False(t, ok)
+	evts, ok := evalSeq(rule, e2)
+	require.True(t, ok)
+	requireMatch(t, []*event.Event{e1, e2}, evts)
+}
+
 func TestSequenceThreeSteps(t *testing.T) {
 	rule := seqRule(t, `
 		sequence
