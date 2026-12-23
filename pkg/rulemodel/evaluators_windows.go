@@ -189,7 +189,11 @@ func peOf(ctx *eval.Context, f fields.Field) *pe.PE {
 		if ctx.Resolvers == nil {
 			return nil
 		}
-		sign := ctx.Resolvers.Signature.Of(ctx, e.SignatureKey())
+		// the signature key of the module event belongs to the module.
+		e.PS.RLock()
+		exe := e.PS.Exe
+		e.PS.RUnlock()
+		sign := ctx.Resolvers.Signature.Of(ctx, signature.MakeKey(exe, uint64(p.ImageSize), p.ImageChecksum, p.TimedateStamp))
 		if sign == nil {
 			return nil
 		}
