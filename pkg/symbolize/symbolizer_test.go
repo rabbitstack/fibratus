@@ -100,6 +100,15 @@ func TestLoadKernelModuleSymbolTables(t *testing.T) {
 	r.AssertNumberOfCalls(t, "LoadModule", len(sys.EnumDevices()))
 }
 
+// assertQualified checks that the symbolizer has built the symbols of the frames.
+// Otherwise, they are built every time the rules ask for them.
+func assertQualified(t *testing.T, s callstack.Callstack) {
+	t.Helper()
+	for _, f := range s {
+		assert.Equal(t, callstack.QualifySymbol(f.Module, f.Symbol), f.QualifiedSymbol)
+	}
+}
+
 func TestProcessCallstackPeExports(t *testing.T) {
 	r := new(MockResolver)
 	c := &config.Config{}
@@ -178,6 +187,7 @@ func TestProcessCallstackPeExports(t *testing.T) {
 	assert.Len(t, e.Callstack, 5)
 	assert.Len(t, e.Callstack.Symbols(), 5)
 	assert.Len(t, e.Callstack.Modules(), 5)
+	assertQualified(t, e.Callstack)
 
 	assert.Equal(t, "unbacked!?", e.Callstack.Symbols()[0])
 	assert.Equal(t, "ntdll.dll!RtlSetSearchPathMode", e.Callstack.Symbols()[1])
@@ -194,7 +204,18 @@ func TestProcessCallstackPeExports(t *testing.T) {
 
 	// should have populated the symbols cache
 	assert.Len(t, s.symbols, 1)
-	assert.Equal(t, syminfo{module: "unbacked", symbol: "?"}, s.symbols[e.PID][0x2638e59e0a5])
+	assert.Equal(t, syminfo{module: "unbacked", symbol: "?", qualified: "unbacked!?"}, s.symbols[e.PID][0x2638e59e0a5])
+
+	// the frames of the next event come from the cache
+	hits := symCacheHits.Value()
+	next := e.Clone()
+	next.Params = event.ParamsOf(
+		event.NewParam(params.Callstack, params.Slice, params.Addresses([]va.Address{0x7ffb5c1d0396, 0x7ffb5d8e61f4, 0x2638e59e0a5})),
+	)
+	require.NoError(t, s.HandleEvent(next))
+	assert.Equal(t, int64(3), symCacheHits.Value()-hits)
+	assert.Equal(t, []string{"unbacked!?", "user32.dll!LoadKeyboardLayoutW", "kernel32.dll!?"}, next.Callstack.Symbols())
+	assertQualified(t, next.Callstack)
 
 	e3 := &event.Event{
 		Type:      event.UnloadModule,
@@ -436,6 +457,7 @@ func TestKernelCallstackSymbolizationFromDriverStore(t *testing.T) {
 	// verify each frame individually for clearer failure messages
 	frames := e.Callstack
 	require.Len(t, frames, 4)
+	assertQualified(t, frames)
 
 	assert.Equal(t, `\SystemRoot\system32\ntoskrnl.exe`, frames[3].Module)
 	assert.Equal(t, `\SystemRoot\system32\hal.dll`, frames[2].Module)

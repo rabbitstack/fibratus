@@ -106,6 +106,7 @@ func (m *module) isUnexported(rva va.Address) bool {
 type syminfo struct {
 	module        string
 	symbol        string
+	qualified     string     // symbol prefixed with the module name
 	moduleAddress va.Address // base module address
 }
 
@@ -404,7 +405,7 @@ func (s *Symbolizer) produceFrame(addr va.Address, e *event.Event) callstack.Fra
 		} else {
 			// module-only symbolization
 			if dev := s.drivers.resolve(addr); dev != nil {
-				frame.Module = dev.Path
+				frame.Module, frame.QualifiedSymbol = dev.Path, dev.qualifiedSymbol
 			}
 		}
 		return frame
@@ -415,6 +416,7 @@ func (s *Symbolizer) produceFrame(addr va.Address, e *event.Event) callstack.Fra
 		if symbol, ok := sym[addr]; ok {
 			symCacheHits.Add(1)
 			frame.Module, frame.Symbol, frame.ModuleAddress = symbol.module, symbol.symbol, symbol.moduleAddress
+			frame.QualifiedSymbol = symbol.qualified
 			return frame
 		}
 	}
@@ -580,6 +582,9 @@ fallback:
 	if symbol.module == "" && mod != nil {
 		symbol.module = mod.Name
 	}
+	if symbol.qualified == "" {
+		symbol.qualified = callstack.QualifySymbol(symbol.module, symbol.symbol)
+	}
 
 	// cache the resolved symbol
 	if sym, ok := s.symbols[pid]; ok {
@@ -604,14 +609,16 @@ func (s *Symbolizer) cacheModule(pid uint32, addr va.Address, m *module) {
 }
 
 func (s *Symbolizer) cacheSymbol(pid uint32, addr va.Address, frame *callstack.Frame) {
+	frame.QualifiedSymbol = callstack.QualifySymbol(frame.Module, frame.Symbol)
+	info := syminfo{module: frame.Module, symbol: frame.Symbol, qualified: frame.QualifiedSymbol, moduleAddress: frame.ModuleAddress}
 	if sym, ok := s.symbols[pid]; ok {
 		if _, ok := sym[addr]; !ok {
 			symCachedSymbols.Add(1)
-			s.symbols[pid][addr] = syminfo{module: frame.Module, symbol: frame.Symbol, moduleAddress: frame.ModuleAddress}
+			s.symbols[pid][addr] = info
 		}
 	} else {
 		symCachedSymbols.Add(1)
-		s.symbols[pid] = map[va.Address]syminfo{addr: {module: frame.Module, symbol: frame.Symbol, moduleAddress: frame.ModuleAddress}}
+		s.symbols[pid] = map[va.Address]syminfo{addr: info}
 	}
 }
 

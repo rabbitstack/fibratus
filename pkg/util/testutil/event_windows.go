@@ -171,6 +171,8 @@ func UserFrame(module, symbol string) callstack.Frame {
 		ModuleAddress: va.Address(base),
 		Module:        module,
 		Symbol:        symbol,
+
+		QualifiedSymbol: callstack.QualifySymbol(module, symbol),
 	}
 }
 
@@ -183,6 +185,8 @@ func KernelFrame(module, symbol string) callstack.Frame {
 		ModuleAddress: va.Address(base),
 		Module:        module,
 		Symbol:        symbol,
+
+		QualifiedSymbol: callstack.QualifySymbol(module, symbol),
 	}
 }
 
