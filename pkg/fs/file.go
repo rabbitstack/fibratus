@@ -380,9 +380,14 @@ func (s *FileMetadataStore) DoRequestAsync(path string, isSeed bool) {
 
 // DoRequestDeferred is DoRequestAsync for the file that was just created. Most of the
 // short-lived files are gone before their event is processed. The request waits
-// for the event of the deletion, which withdraws it.
+// for the event of the deletion, which withdraws it. If too many requests wait,
+// the workers get it right away.
 func (s *FileMetadataStore) DoRequestDeferred(path string) {
-	s.enqueue(s.deferred, Request{Path: s.normalizePath(path), due: time.Now().Add(settleTime)})
+	queue := s.deferred
+	if len(queue) == cap(queue) {
+		queue = s.requests
+	}
+	s.enqueue(queue, Request{Path: s.normalizePath(path), due: time.Now().Add(settleTime)})
 }
 
 func (s *FileMetadataStore) enqueue(queue chan<- Request, r Request) {
