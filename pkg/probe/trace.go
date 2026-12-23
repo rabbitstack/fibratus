@@ -56,6 +56,9 @@ type Trace[T libetw.Trace] struct {
 	done      chan struct{}     // closed when the processing goroutine exits
 	mu        sync.Mutex        // serializes restart and shutdown
 
+	loggedLosses uint64    // lost events the log has reported. Statistics goroutine only.
+	lastLossLog  time.Time // when the log reported them. Statistics goroutine only.
+
 	stats   *TraceStats          // the probe stats of this session
 	process libetw.EventCallback // handles every record of the session
 
@@ -245,9 +248,25 @@ func (t *Trace[T]) statsLoop(ctx context.Context, wg *sync.WaitGroup) {
 				return
 			case stats := <-ch:
 				t.stats.store(stats)
+				t.logLosses(stats)
 			}
 		}
 	}()
+}
+
+// lossLogInterval is the least time between two warnings about lost events.
+const lossLogInterval = time.Minute
+
+// logLosses warns about the events the session has lost since the last warning,
+// at most once per lossLogInterval. The watchdog only reports sustained losses.
+func (t *Trace[T]) logLosses(stats libetw.Stats) {
+	now := time.Now()
+	if stats.EventsLost == t.loggedLosses || now.Sub(t.lastLossLog) < lossLogInterval {
+		return
+	}
+	log.Warnf("trace [%s] lost %d events, %d of %d buffers are free",
+		t.Trace.Name(), stats.EventsLost-t.loggedLosses, stats.FreeBuffers, stats.NumberOfBuffers)
+	t.loggedLosses, t.lastLossLog = stats.EventsLost, now
 }
 
 // processLoop spawns the goroutine that consumes the events and hands every record
