@@ -24,6 +24,7 @@ import (
 	"encoding/hex"
 	"expvar"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -114,9 +115,23 @@ type Request struct {
 	Response chan<- *Signature // caller can optionally wait
 }
 
+// entry is the signature of one build of the file. The path is known from the store.
+type entry struct {
+	imageSize     uint64
+	checkSum      uint32
+	timeDateStamp uint32
+	sig           *Signature
+}
+
+func (e *entry) is(key Key) bool {
+	return e.timeDateStamp == key.TimeDateStamp && e.checkSum == key.CheckSum && e.imageSize == key.ImageSize
+}
+
 // Signatures manages and caches DLL and executable signatures.
 type Signatures struct {
-	signatures map[Key]*Signature
+	// signatures are grouped by the path, so the signatures of the changed file are
+	// found without going through all of them. The path rarely has more than one.
+	signatures map[string][]entry
 
 	requests chan Request
 	certs    chan Request
@@ -160,7 +175,7 @@ func InitStore() {
 
 func newSignatures() *Signatures {
 	sigs = &Signatures{
-		signatures: make(map[Key]*Signature, 512),
+		signatures: make(map[string][]entry, 512),
 		purger:     time.NewTicker(time.Minute),
 		requests:   make(chan Request, requestQueueSize),
 		certs:      make(chan Request, requestQueueSize),
@@ -261,28 +276,23 @@ func (s *Signatures) GetSignature(key Key) *Signature {
 
 // RemoveSignature removes the signature from the store for the specified path.
 func (s *Signatures) RemoveSignature(path string) {
-	var stale []Key
 	p := strings.ToLower(path)
 
+	// most of the changed files have no signature in the store
 	s.mux.RLock()
-	for k := range s.signatures {
-		if k.Path == p {
-			stale = append(stale, k)
-		}
-	}
+	_, ok := s.signatures[p]
 	s.mux.RUnlock()
-
-	if len(stale) == 0 {
+	if !ok {
 		return
 	}
 
 	s.mux.Lock()
-	for _, k := range stale {
-		delete(s.signatures, k)
-		signatureCount.Add(-1)
-		signatureInvalidations.Add(k.Path, 1)
-	}
+	n := int64(len(s.signatures[p]))
+	delete(s.signatures, p)
 	s.mux.Unlock()
+
+	signatureCount.Add(-n)
+	signatureInvalidations.Add(p, n)
 }
 
 // PutSignature puts the signature where the signature type and level are
@@ -293,9 +303,7 @@ func (s *Signatures) PutSignature(key Key, sigType Type, sigLevel Level) {
 		return
 	}
 
-	s.mux.Lock()
-	s.signatures[key] = newSignature(key.Path, sigType, sigLevel)
-	s.mux.Unlock()
+	s.put(key, newSignature(key.Path, sigType, sigLevel))
 	s.pending.Delete(key)
 	signatureCount.Add(1)
 	signatureCiCount.Add(1)
@@ -309,9 +317,7 @@ func (s *Signatures) PutSignature(key Key, sigType Type, sigLevel Level) {
 // get is the shared read path. RLock allows many concurrent readers.
 // The keepalive write is atomic so we never need to upgrade to a write lock.
 func (s *Signatures) get(key Key) *Signature {
-	s.mux.RLock()
-	sig := s.signatures[key]
-	s.mux.RUnlock()
+	sig := s.peek(key)
 	if sig != nil {
 		sig.keepalive() // atomic write, no lock needed
 		signatureCacheHits.Add(1)
@@ -323,9 +329,28 @@ func (s *Signatures) get(key Key) *Signature {
 // or the hit counter.
 func (s *Signatures) peek(key Key) *Signature {
 	s.mux.RLock()
-	sig := s.signatures[key]
-	s.mux.RUnlock()
-	return sig
+	defer s.mux.RUnlock()
+	entries := s.signatures[key.Path]
+	for i := range entries {
+		if entries[i].is(key) {
+			return entries[i].sig
+		}
+	}
+	return nil
+}
+
+// put stores the signature and replaces the one with the same key.
+func (s *Signatures) put(key Key, sig *Signature) {
+	s.mux.Lock()
+	defer s.mux.Unlock()
+	entries := s.signatures[key.Path]
+	for i := range entries {
+		if entries[i].is(key) {
+			entries[i].sig = sig
+			return
+		}
+	}
+	s.signatures[key.Path] = append(entries, entry{key.ImageSize, key.CheckSum, key.TimeDateStamp, sig})
 }
 
 // contains returns true if the signature with the given key exists in the store.
@@ -360,9 +385,7 @@ func (s *Signatures) resolve(key Key) *Signature {
 		}
 
 		// store and count once per check, not once per sharer
-		s.mux.Lock()
-		s.signatures[key] = sig
-		s.mux.Unlock()
+		s.put(key, sig)
 		signatureCount.Add(1)
 		signatureCacheMisses.Add(1)
 
@@ -419,13 +442,14 @@ func (s *Signatures) runGC() {
 
 func (s *Signatures) gcSignatures() {
 	now := time.Now()
+	expired := func(e entry) bool { return now.Sub(e.sig.lastAccessed()) > sigTTL }
 
-	// collect stale keys under a read lock to minimize write-lock hold time
+	// collect stale paths under a read lock to minimize write-lock hold time
 	s.mux.RLock()
-	var stale []Key
-	for key, sig := range s.signatures {
-		if now.Sub(sig.lastAccessed()) > sigTTL {
-			stale = append(stale, key)
+	var stale []string
+	for path, entries := range s.signatures {
+		if slices.ContainsFunc(entries, expired) {
+			stale = append(stale, path)
 		}
 	}
 	s.mux.RUnlock()
@@ -435,15 +459,20 @@ func (s *Signatures) gcSignatures() {
 	}
 
 	s.mux.Lock()
-	for _, key := range stale {
-		sig := s.signatures[key]
+	for _, path := range stale {
 		// re-check under the write lock: the entry may have been
 		// refreshed between the RUnlock above and this Lock
-		if sig != nil && now.Sub(sig.lastAccessed()) > sigTTL {
-			log.Debugf("evicting signature for %s", sig.Path)
-			delete(s.signatures, key)
-			signatureCount.Add(-1)
-			signatureEvictions.Add(1)
+		entries := s.signatures[path]
+		fresh := slices.DeleteFunc(entries, expired)
+		if len(fresh) == 0 {
+			delete(s.signatures, path)
+		} else {
+			s.signatures[path] = fresh
+		}
+		if n := int64(len(entries) - len(fresh)); n > 0 {
+			log.Debugf("evicting signature for %s", path)
+			signatureCount.Add(-n)
+			signatureEvictions.Add(n)
 		}
 	}
 	s.mux.Unlock()

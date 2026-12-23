@@ -264,6 +264,32 @@ func TestRemoveSignatureNoopForUnknownPath(t *testing.T) {
 	s.RemoveSignature(`c:\nonexistent\foo.dll`)
 }
 
+// The builds of the same file have their own signatures, so evicting one of them must
+// not affect the others.
+func TestGCEvictsBuildsSeparately(t *testing.T) {
+	s := freshSignatures(t)
+	count := delta(signatureCount)
+
+	path := `c:\windows\system32\ntdll.dll`
+	stale := MakeKey(path, 0x100000, 0xABCD, 0x11111111)
+	fresh := MakeKey(path, 0x100000, 0xABCD, 0x22222222)
+	s.PutSignature(stale, TypeEmbedded, LevelWindows)
+	s.PutSignature(fresh, TypeEmbedded, LevelWindows)
+	require.Equal(t, int64(2), count())
+
+	// the worker that loads the certificate refreshes the signature
+	require.Eventually(t, func() bool { return s.peek(stale).certTried.Load() }, 5*time.Second, time.Millisecond)
+	s.peek(stale).accessed.Store(time.Now().Add(-2 * sigTTL).UnixNano())
+	s.gcSignatures()
+	require.Nil(t, s.peek(stale))
+	require.NotNil(t, s.peek(fresh))
+	require.Equal(t, int64(1), count())
+
+	s.RemoveSignature(path)
+	require.Nil(t, s.peek(fresh))
+	require.Equal(t, int64(0), count())
+}
+
 func TestKeepAliveUpdatesTimestamp(t *testing.T) {
 	sig := newUncheckedSignature(`c:\windows\system32\ntdll.dll`)
 	before := sig.accessed.Load()
@@ -369,9 +395,7 @@ func TestDoRequestAsyncSkipsKnownUnsigned(t *testing.T) {
 
 	// Pre-populate with an unsigned entry.
 	key := MakeKey(`c:\windows\system32\fake.dll`, 0x1000, 0, 0x12345678)
-	s.mux.Lock()
-	s.signatures[key] = newSignature(key.Path, TypeNone, LevelUnsigned)
-	s.mux.Unlock()
+	s.put(key, newSignature(key.Path, TypeNone, LevelUnsigned))
 
 	before := len(s.requests)
 	s.DoRequestAsync(key)
@@ -690,10 +714,10 @@ func TestDoRequestAsyncDropsWhenQueueFull(t *testing.T) {
 // what is consumed from the queues and when. The signature checks run against
 // paths that don't exist: the check fails fast, and the result is still stored
 // and counted, which is all these tests need.
-func bareStore(t *testing.T, queueSize int) *Signatures {
+func bareStore(t testing.TB, queueSize int) *Signatures {
 	t.Helper()
 	s := &Signatures{
-		signatures: make(map[Key]*Signature),
+		signatures: make(map[string][]entry),
 		purger:     time.NewTicker(time.Hour),
 		requests:   make(chan Request, queueSize),
 		certs:      make(chan Request, queueSize),
@@ -1034,4 +1058,31 @@ func TestLoadCert(t *testing.T) {
 
 func isWintrustAvailable() bool {
 	return sys.IsWintrustFound()
+}
+
+// The signature is invalidated for every file that is deleted, renamed or overwritten.
+// Hardly any of them has one.
+func BenchmarkRemoveSignature(b *testing.B) {
+	s := bareStore(b, 0)
+	for i := range 2000 {
+		s.PutSignature(missingModule(fmt.Sprintf("module%d", i)), TypeEmbedded, LevelWindows)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		s.RemoveSignature(`C:\Users\admin\AppData\Local\Temp\scoped_dir1234\cache.tmp`)
+	}
+}
+
+func BenchmarkGetSignature(b *testing.B) {
+	s := bareStore(b, 0)
+	for i := range 2000 {
+		s.PutSignature(missingModule(fmt.Sprintf("module%d", i)), TypeEmbedded, LevelWindows)
+	}
+	key := missingModule("module1000")
+	b.ReportAllocs()
+	for b.Loop() {
+		if s.GetSignature(key) == nil {
+			b.Fatal("no signature")
+		}
+	}
 }
