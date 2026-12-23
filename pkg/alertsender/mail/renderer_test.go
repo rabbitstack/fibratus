@@ -248,3 +248,75 @@ func TestRenderHTMLTemplate(t *testing.T) {
 	assert.Equal(t, "Suspicious access to Windows Vault files", htmlquery.InnerText(alertTitle))
 	assert.Contains(t, out, "05:06:07 PM", "the event time must be rendered")
 }
+
+func TestRenderHTMLTemplateMarkup(t *testing.T) {
+	const link = `<a href="http://attacker.test">Sign in</a><img src="http://attacker.test/p.png">`
+
+	var tests = []struct {
+		name string
+		text string
+		want string // the text in the rendered mail
+	}{
+		{"inline html", "`cmd.exe` spawned " + link, "cmd.exe spawned " + link},
+		{"html block", "<script>alert(1)</script>\n" + link, "<script>alert(1)</script> " + link},
+		{"html in code span", "`" + link + "`", link},
+		{"link", "run [Sign in](http://attacker.test)", "run [Sign in](http://attacker.test)"},
+		{"image", "run ![](http://attacker.test/p.png)", "run ![](http://attacker.test/p.png)"},
+		{"reference link", "run [Sign in][1]\n\n[1]: http://attacker.test", "run [Sign in][1] [1]: http://attacker.test"},
+		{"autolink", "run <http://attacker.test>", "run <http://attacker.test>"},
+		{"bare url", "run http://attacker.test and www.attacker.test", "run http://attacker.test and www.attacker.test"},
+		{"formatting", "**cmd.exe** wrote _a.dmp_\n\n- one", "cmd.exe wrote a.dmp one"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := renderHTMLTemplate(alertsender.NewAlert("Suspicious script", tt.text, nil, alertsender.High))
+			require.NoError(t, err)
+			requireNoMarkup(t, out)
+			doc, err := htmlquery.Parse(strings.NewReader(out))
+			require.NoError(t, err)
+			assert.Contains(t, strings.Join(strings.Fields(htmlquery.InnerText(doc)), " "), tt.want)
+		})
+	}
+
+	t.Run("event", func(t *testing.T) {
+		alert := alertsender.NewAlertWithEvents("Suspicious script "+link, "", nil, alertsender.High, []*event.Event{
+			{
+				Type: event.RegSetValue,
+				Params: event.ParamsOf(
+					event.NewParam(params.RegPath, params.String, params.Str(`HKCU\Run\path `+link)),
+					event.NewParam(params.RegData, params.String, params.Str("data "+link)),
+				),
+				PS: &pstypes.PS{
+					Name:    "name " + link,
+					Exe:     "exe " + link,
+					Cmdline: "cmdline " + link,
+					Cwd:     "cwd " + link,
+					Parent:  &pstypes.PS{Name: "parent " + link, Parent: &pstypes.PS{Name: "ancestor " + link}},
+				},
+			},
+		})
+		alert.Description = "description " + link
+		out, err := renderHTMLTemplate(alert)
+		require.NoError(t, err)
+		requireNoMarkup(t, out)
+		doc, err := htmlquery.Parse(strings.NewReader(out))
+		require.NoError(t, err)
+		text := htmlquery.InnerText(doc)
+		for _, s := range []string{"script ", "path ", "data ", "name ", "exe ", "cmdline ", "cwd ", "parent ", "ancestor ", "description "} {
+			assert.Contains(t, text, s+link)
+		}
+		// the summary still highlights the values
+		assert.Contains(t, out, codeTag+"name &lt;a href")
+	})
+}
+
+// requireNoMarkup ensures the elements the attacker picks aren't live in the mail.
+func requireNoMarkup(t *testing.T, out string) {
+	t.Helper()
+	doc, err := htmlquery.Parse(strings.NewReader(out))
+	require.NoError(t, err)
+	for _, expr := range []string{"//a", "//img", "//script"} {
+		require.Nil(t, htmlquery.FindOne(doc, expr), "%s in the mail", expr)
+	}
+}

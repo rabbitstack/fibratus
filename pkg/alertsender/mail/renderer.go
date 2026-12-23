@@ -20,17 +20,34 @@ package mail
 
 import (
 	"bytes"
+	"html/template"
+	"regexp"
+	"strings"
+	"time"
+
 	"github.com/Masterminds/sprig/v3"
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
 	"github.com/rabbitstack/fibratus/pkg/util/hostname"
 	"github.com/rabbitstack/fibratus/pkg/util/version"
-	"text/template"
-	"time"
 )
+
+// codeTag is the opening code tag with the inlined CSS.
+const codeTag = "<code style='border-radius: 5px; color: #404243; font-size: .8rem; margin: 0 2px; padding: 3px 5px; line-height: 1.7rem; white-space: pre-wrap; font-weight: 600; font-family: Consolas, Roboto, monaco, monospace; background-color: #e1e3e4;'>"
+
+// outlookStyle is the CSS for Outlook. The template engine
+// removes the comments, so it can't be part of the template.
+const outlookStyle template.HTML = `<!--[if (gte mso 9)|(IE)]>
+    <style type="text/css">
+        table {border-collapse: collapse;}
+    </style>
+  <![endif]-->`
+
+var spaces = regexp.MustCompile(`\s+`)
 
 // renderHTMLTemplate produces HTML template for the alert.
 // This function generates inlined CSS to maximize the compatibility
-// across email clients.
+// across email clients. The values of the alert are escaped, since
+// the attacker controls many of them.
 func renderHTMLTemplate(alert alertsender.Alert) (string, error) {
 	data := struct {
 		Alert       alertsender.Alert
@@ -44,8 +61,10 @@ func renderHTMLTemplate(alert alertsender.Alert) (string, error) {
 		version.Get(),
 	}
 
-	_ = data.Alert.MDToHTML()
-	funcmap := sprig.TxtFuncMap()
+	if err := data.Alert.MDToHTML(); err != nil {
+		return "", err
+	}
+	funcmap := sprig.FuncMap()
 
 	// redefine hasKey to work on string map values
 	funcmap["hasKey"] = func(m map[string]string, key string) bool {
@@ -54,6 +73,9 @@ func renderHTMLTemplate(alert alertsender.Alert) (string, error) {
 		}
 		return false
 	}
+	funcmap["outlookStyle"] = func() template.HTML { return outlookStyle }
+	funcmap["renderText"] = renderText
+	funcmap["renderSummary"] = renderSummary
 	tmpl, err := template.New("alert").Funcs(funcmap).Parse(htmlTemplate)
 	if err != nil {
 		return "", err
@@ -64,4 +86,17 @@ func renderHTMLTemplate(alert alertsender.Alert) (string, error) {
 		return "", err
 	}
 	return bb.String(), nil
+}
+
+// renderText styles the alert text that is already converted to HTML.
+func renderText(text string) template.HTML {
+	text = strings.ReplaceAll(text, "<code>", codeTag)
+	return template.HTML(spaces.ReplaceAllString(text, " "))
+}
+
+// renderSummary styles the event summary. The summary highlights the
+// values with the code tags, but it doesn't escape them.
+func renderSummary(summary string) template.HTML {
+	summary = template.HTMLEscapeString(summary)
+	return template.HTML(strings.NewReplacer("&lt;code&gt;", codeTag, "&lt;/code&gt;", "</code>").Replace(summary))
 }

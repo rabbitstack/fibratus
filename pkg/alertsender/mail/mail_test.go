@@ -20,7 +20,10 @@ package mail
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
+	"io"
+	"mime/quotedprintable"
 	"net"
 	"strings"
 	"testing"
@@ -104,4 +107,26 @@ func TestSendStalledServer(t *testing.T) {
 	go func() { mails <- serveSMTP(<-conns) }()
 	require.NoError(t, sender.Send(alert))
 	assert.Contains(t, <-mails, "Subject: Suspicious script")
+}
+
+func TestComposeMessageWithoutTemplate(t *testing.T) {
+	const text = `cmd.exe spawned <a href="http://attacker.test">Sign in</a>`
+	for contentType, want := range map[string]string{
+		"text/plain": text,
+		"text/html":  "cmd.exe spawned &lt;a href=&#34;http://attacker.test&#34;&gt;Sign in&lt;/a&gt;",
+	} {
+		t.Run(contentType, func(t *testing.T) {
+			s := mail{c: Config{ContentType: contentType}}
+			msg, err := s.composeMessage("fibratus@example.com", nil, alertsender.NewAlert("Suspicious script", text, nil, alertsender.High))
+			require.NoError(t, err)
+
+			var b bytes.Buffer
+			_, err = msg.WriteTo(&b)
+			require.NoError(t, err)
+			_, body, _ := strings.Cut(b.String(), "\r\n\r\n")
+			decoded, err := io.ReadAll(quotedprintable.NewReader(strings.NewReader(body)))
+			require.NoError(t, err)
+			assert.Equal(t, want, string(decoded))
+		})
+	}
 }

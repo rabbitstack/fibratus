@@ -20,6 +20,8 @@ package mail
 
 import (
 	"fmt"
+	"html"
+	"strings"
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
@@ -94,8 +96,11 @@ func (s mail) composeMessage(from string, to []string, alert alertsender.Alert) 
 	body := alert.Text
 
 	var err error
-	if s.c.UseTemplate {
+	switch {
+	case s.c.UseTemplate:
 		body, err = renderHTMLTemplate(alert)
+	case strings.Contains(strings.ToLower(s.c.ContentType), "html"):
+		body = html.EscapeString(body)
 	}
 	if err != nil {
 		return nil, err
