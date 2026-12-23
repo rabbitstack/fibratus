@@ -21,6 +21,7 @@ package signature
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -144,6 +145,8 @@ type Signature struct {
 	cert atomic.Pointer[sys.Cert]
 	// certTried indicates if certificate parsing was attempted
 	certTried atomic.Bool
+	// certOnce makes the callers wait for the certificate that is being parsed
+	certOnce sync.Once
 
 	// accessed the timestamp of the signature access by field extractor.
 	accessed atomic.Int64
@@ -245,6 +248,26 @@ func (s *Signature) IsTrusted() bool {
 // Cert returns the certificate, or nil if not yet parsed.
 func (s *Signature) Cert() *sys.Cert {
 	return s.cert.Load()
+}
+
+// LoadCert returns the certificate, or nil if there is none. The certificate of the
+// signature checked by Code Integrity is parsed in the background. If it isn't
+// ready, this method parses it or waits for whoever is parsing it.
+func (s *Signature) LoadCert() *sys.Cert {
+	if s.IsTrusted() && !s.HasCertificate() {
+		s.certOnce.Do(s.parseCert)
+	}
+	return s.Cert()
+}
+
+func (s *Signature) parseCert() {
+	s.certTried.Store(true)
+	cert, err := s.parseCertificate(false)
+	if err != nil {
+		signatureCertParseErrors.Add(err.Error(), 1)
+		return
+	}
+	s.setCert(cert)
 }
 
 // setCert uses a aingle atomic store to initialize a valid pointer
