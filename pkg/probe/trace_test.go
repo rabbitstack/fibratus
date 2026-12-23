@@ -26,12 +26,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	libetw "github.com/rabbitstack/fibratus/internal/etw"
 	"github.com/rabbitstack/fibratus/pkg/health"
 	"github.com/rabbitstack/fibratus/pkg/pipeline"
 	"github.com/rabbitstack/fibratus/pkg/sys/etw"
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -381,6 +384,48 @@ func TestLostEventsDegradeTheTrace(t *testing.T) {
 			assert.Contains(t, string(reason), tt.want)
 		})
 	}
+}
+
+// The watchdog only reports sustained losses, so a short one has to show up in the log.
+func TestLostEventsAreLogged(t *testing.T) {
+	logger := log.StandardLogger()
+	hooks := logger.ReplaceHooks(make(log.LevelHooks))
+	defer logger.ReplaceHooks(hooks)
+	hook := logtest.NewLocal(logger)
+
+	samples := []struct {
+		after time.Duration
+		lost  uint64
+		want  string
+	}{
+		{0, 0, ""},
+		{5 * time.Second, 7, "trace [fake] lost 7 events, 40 of 44 buffers are free"},
+		{5 * time.Second, 9, ""},
+		{lossLogInterval, 9, "trace [fake] lost 2 events, 40 of 44 buffers are free"},
+		{lossLogInterval, 9, ""},
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		ft := newFakeTrace()
+		tr := newTestTrace(ft)
+		var wg sync.WaitGroup
+		tr.statsLoop(t.Context(), &wg)
+
+		for i, s := range samples {
+			hook.Reset()
+			time.Sleep(s.after)
+			ft.stats <- libetw.Stats{EventsLost: s.lost, NumberOfBuffers: 44, FreeBuffers: 40}
+			synctest.Wait()
+
+			if s.want == "" {
+				assert.Empty(t, hook.AllEntries(), "sample %d", i)
+				continue
+			}
+			require.Len(t, hook.AllEntries(), 1, "sample %d", i)
+			assert.Equal(t, log.WarnLevel, hook.LastEntry().Level)
+			assert.Equal(t, s.want, hook.LastEntry().Message)
+		}
+	})
 }
 
 func TestTraceStatsJSON(t *testing.T) {
