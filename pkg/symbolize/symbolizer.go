@@ -277,17 +277,16 @@ func (s *Symbolizer) syncModules(e *event.Event) error {
 		if _, ok := s.mods[e.PID][base]; ok {
 			symModulesCount.Add(-1)
 			delete(s.mods[e.PID], base)
-			// prune symbol entry from the cache if
-			// the symbol address falls within the
-			// unmapped module
-			syms, ok := s.symbols[e.PID]
-			if !ok {
-				return nil
-			}
-			for addr := range syms {
-				if addr >= base && addr <= base.Inc(size) {
-					delete(s.symbols[e.PID], base)
-				}
+		}
+		// prune the symbols even if the module isn't
+		// cached for this process. Otherwise, the code
+		// that takes the place of the unmapped module
+		// is attributed to it.
+		syms := s.symbols[e.PID]
+		for addr := range syms {
+			if addr >= base && addr < base.Inc(size) {
+				symCachedSymbols.Add(-1)
+				delete(syms, addr)
 			}
 		}
 	}

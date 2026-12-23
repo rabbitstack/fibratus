@@ -216,6 +216,65 @@ func TestProcessCallstackPeExports(t *testing.T) {
 	assert.Len(t, s.mods[e.PID], 2)
 }
 
+func TestUnloadModulePrunesSymbols(t *testing.T) {
+	const pid, child = uint32(3412), uint32(9012)
+	const base, size = va.Address(0x7ffb5c1d0000), uint64(0x10000)
+
+	parse := parsePeFile
+	defer func() { parsePeFile = parse }()
+	parsePeFile = func(string, ...pe.Option) (*pe.PE, error) {
+		return &pe.PE{Exports: map[uint32]string{0x1000: "AmsiScanBuffer"}}, nil
+	}
+	r := new(MockResolver)
+	r.On("GetModuleName", mock.Anything, mock.Anything).Return("?")
+	r.On("GetSymbolNameAndOffset", mock.Anything, mock.Anything).Return("?", 0)
+	r.On("Cleanup", mock.Anything)
+
+	addrs := []va.Address{base.Inc(size + 0x1010), base.Inc(size), base.Inc(size - 1), base.Inc(0x1010)}
+	stack := event.NewParam(params.Callstack, params.Slice, params.Addresses(addrs))
+
+	var tests = []struct {
+		name string
+		evt  event.Event
+	}{
+		{"own callstack", event.Event{Type: event.CreateFile, PID: pid, Params: event.ParamsOf(stack)}},
+		{"callstack of the child creation", event.Event{Type: event.CreateProcess, PID: child, Params: event.ParamsOf(stack,
+			event.NewParam(params.ProcessID, params.PID, params.U32(child)),
+			event.NewParam(params.ProcessParentID, params.PID, params.U32(pid)),
+			event.NewParam(params.ProcessRealParentID, params.PID, params.U32(pid)),
+		)}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewSymbolizer(r, new(ps.SnapshotterMock), &config.Config{})
+			defer s.Close()
+			s.procs[pid] = &process{pid: pid, accessed: time.Now().Add(time.Hour)}
+
+			proc := &pstypes.PS{PID: pid, Name: "powershell.exe", Modules: []pstypes.Module{
+				{Name: `C:\Windows\System32\amsi.dll`, Size: size, BaseAddress: base},
+				{Name: `C:\Windows\System32\version.dll`, Size: size, BaseAddress: base.Inc(size)},
+			}}
+			symbols := func() []string {
+				e := tt.evt.Clone()
+				e.PS = proc
+				require.NoError(t, s.HandleEvent(e))
+				return e.Callstack.Symbols()
+			}
+			require.Equal(t, []string{"amsi.dll!AmsiScanBuffer", "amsi.dll!AmsiScanBuffer", "version.dll!?", "version.dll!AmsiScanBuffer"}, symbols())
+
+			proc.Modules = proc.Modules[1:]
+			require.NoError(t, s.HandleEvent(&event.Event{Type: event.UnloadModule, PID: pid, PS: proc, Params: event.ParamsOf(
+				event.NewParam(params.ModuleBase, params.Address, params.U64(base.Uint64())),
+				event.NewParam(params.ModuleSize, params.Uint64, params.U64(size)),
+			)}))
+
+			// the code placed in the freed region doesn't belong to the module
+			assert.Equal(t, []string{"unbacked!?", "unbacked!?", "version.dll!?", "version.dll!AmsiScanBuffer"}, symbols())
+		})
+	}
+}
+
 func TestProcessCallstack(t *testing.T) {
 	r := new(MockResolver)
 	c := &config.Config{}
