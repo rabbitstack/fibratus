@@ -139,5 +139,6 @@ func TestEventString(t *testing.T) {
 		assert.Contains(t, e.String(), "Num: 7\n")
 		assert.Contains(t, e.String(), "Tags: env: staging\n")
 		assert.Contains(t, e.StringShort(), "Num: 7\n")
+		assert.Contains(t, e.LogString(), "Num: 7\n")
 	}
 }
