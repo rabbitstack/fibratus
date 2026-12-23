@@ -101,10 +101,7 @@ func TestReadBuffer(t *testing.T) {
 				assert.Equal(t, uint32(5240), ev.ReadUint32(12))
 
 				rawSid, offset := ev.ReadSID(36, true)
-				b := uintptr(unsafe.Pointer(&rawSid[0]))
-				b += uintptr(8 * 2)
-
-				sid := (*windows.SID)(unsafe.Pointer(b))
+				sid := (*windows.SID)(unsafe.Pointer(&rawSid[8*2]))
 				assert.Equal(t, "S-1-5-18", sid.String())
 
 				name, noffset := ev.ReadAnsiString(offset)
