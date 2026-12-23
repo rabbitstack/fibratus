@@ -41,6 +41,7 @@ var (
 
 // jitter dynamically adjust the wait timeout for the worker thread.
 type jitter struct {
+	mu         sync.Mutex
 	p99        time.Duration // 99th percentile observed
 	samples    []time.Duration
 	maxSamples int
@@ -72,6 +73,8 @@ type pool struct {
 }
 
 func (j *jitter) record(d time.Duration) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	j.samples = append(j.samples, d)
 	if len(j.samples) > j.maxSamples {
 		j.samples = j.samples[1:]
@@ -83,6 +86,8 @@ func (j *jitter) record(d time.Duration) {
 }
 
 func (j *jitter) timeout() uint32 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	if j.p99 == 0 {
 		return 100 // default before enough samples
 	}
@@ -93,7 +98,13 @@ func (j *jitter) timeout() uint32 {
 	return uint32(v.Milliseconds())
 }
 
-var callback = windows.NewCallback(func(param uintptr) uintptr {
+var callback = windows.NewCallback(runWorker)
+
+// runWorker is the entry point of the worker thread. The pool keeps the worker
+// alive, but the race detector can't tell that from its address, so skip its check.
+//
+//go:nocheckptr
+func runWorker(param uintptr) uintptr {
 	w := (*worker)(unsafe.Pointer(param))
 
 	// wait on both in and quit to never block on INFINITE with a single event
@@ -114,7 +125,7 @@ var callback = windows.NewCallback(func(param uintptr) uintptr {
 			return 1
 		}
 	}
-})
+}
 
 func newPool(size int) (*pool, error) {
 	p := &pool{
