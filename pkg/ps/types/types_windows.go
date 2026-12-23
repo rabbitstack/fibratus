@@ -20,6 +20,7 @@ package types
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -934,6 +935,10 @@ func (ps *PS) Open() (windows.Handle, error) {
 	pid := ps.PID
 	access := uint32(windows.PROCESS_QUERY_INFORMATION | windows.PROCESS_VM_READ)
 	process, err := windows.OpenProcess(access, false, pid)
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		// The process doesn't exist, whatever the access rights.
+		return 0, err
+	}
 	if err != nil {
 		// The access to protected / system process can't be achieved
 		// through `PROCESS_VM_READ` or `PROCESS_QUERY_INFORMATION` flags.

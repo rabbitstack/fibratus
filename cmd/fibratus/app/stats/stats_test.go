@@ -32,7 +32,7 @@ func TestRender(t *testing.T) {
 		"memstats": {"Alloc": 1},
 		"zeta.count": 3,
 		"alpha.name": "x",
-		"process.lookup.failure.count": {"20": 2, "10": 1},
+		"handle.name.query.failures": {"20": 2, "10": 1},
 		"empty": {}
 	}`)
 
@@ -43,8 +43,8 @@ func TestRender(t *testing.T) {
 	assert.NotContains(t, out, "cmdline")
 	assert.NotContains(t, out, "memstats")
 	assert.Contains(t, out, "ZETA\n  count  3")
-	assert.Contains(t, out, "  lookup.failure.count\n    10  1\n    20  2")
-	assert.Contains(t, out, "PROCESS")
+	assert.Contains(t, out, "  name.query.failures\n    10  1\n    20  2")
+	assert.Contains(t, out, "HANDLE")
 	assert.Contains(t, out, "{}")
 	assert.Less(t, bytes.Index(buf.Bytes(), []byte("ALPHA")), bytes.Index(buf.Bytes(), []byte("ZETA")))
 }
