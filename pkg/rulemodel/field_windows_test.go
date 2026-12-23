@@ -23,6 +23,7 @@ package rulemodel
 import (
 	"testing"
 
+	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,4 +49,15 @@ func TestFieldWarningsFileFieldsOfSectionViews(t *testing.T) {
 	p, err := eval.NewProgram("t", `evt.name = 'VirtualAlloc' and file.path = 'x'`, eval.WithModel(New()))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"file.path"}, warnedFields(FieldWarnings(p, nil)))
+}
+
+func TestFieldWarningsMmaps(t *testing.T) {
+	p, err := eval.NewProgram("t", `evt.name = 'MapViewOfSection' and foreach(ps._mmaps, $mmap, $mmap.protection = 'RWX')`, eval.WithModel(New()))
+	require.NoError(t, err)
+
+	// the mappings are empty unless they are tracked
+	c := &config.EventSourceConfig{}
+	assert.Equal(t, []string{"ps._mmaps"}, warnedFields(FieldWarnings(p, c.IsFieldEnabled)))
+	c.TrackMmaps = true
+	assert.Empty(t, FieldWarnings(p, c.IsFieldEnabled))
 }

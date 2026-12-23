@@ -42,6 +42,7 @@ const (
 	enableDeviceIOEvents = "eventsource.enable-device-io"
 	enableWin32kEvents   = "eventsource.enable-win32k"
 	stackEnrichment      = "eventsource.stack-enrichment"
+	trackMmaps           = "eventsource.track-mmaps"
 	bufferSize           = "eventsource.buffer-size"
 	minBuffers           = "eventsource.min-buffers"
 	maxBuffers           = "eventsource.max-buffers"
@@ -97,6 +98,10 @@ type EventSourceConfig struct {
 	// StackEnrichment indicates if stack enrichment is enabled for eligible events.
 	StackEnrichment bool `json:"stack-enrichment" yaml:"stack-enrichment"`
 
+	// TrackMmaps indicates if the memory mappings are kept in the state of
+	// each process. Only the ps._mmaps field reads them.
+	TrackMmaps bool `json:"track-mmaps" yaml:"track-mmaps"`
+
 	// BufferSize represents the amount of memory allocated for each event tracing session buffer, in kilobytes.
 	// The buffer size affects the rate at which buffers fill and must be flushed (small buffer size requires
 	// less memory, but it increases the rate at which buffers must be flushed).
@@ -130,6 +135,7 @@ func (c *EventSourceConfig) AddFlags(flags *pflag.FlagSet) {
 	flags.Bool(enableDeviceIOEvents, true, "Determines whether device creation and I/O control events are collected")
 	flags.Bool(enableWin32kEvents, true, "Determines whether window hook, raw input, and key state events are collected")
 	flags.Bool(stackEnrichment, true, "Indicates if stack enrichment is enabled")
+	flags.Bool(trackMmaps, false, "Indicates if the memory mappings of each process are tracked. The ps._mmaps field needs them")
 	flags.Int(bufferSize, int(defaultBufferSize), "Represents the trace buffer size in kilobytes")
 	flags.Int(minBuffers, int(defaultMinBuffers), "Determines the minimum trace buffer count")
 	flags.Int(maxBuffers, int(defaultMaxBuffers), "Determines the maximum trace buffer count")
@@ -152,6 +158,7 @@ func (c *EventSourceConfig) initFromViper(v *viper.Viper) {
 	c.EnableDeviceIOEvents = v.GetBool(enableDeviceIOEvents)
 	c.EnableWin32kEvents = v.GetBool(enableWin32kEvents)
 	c.StackEnrichment = v.GetBool(stackEnrichment)
+	c.TrackMmaps = v.GetBool(trackMmaps)
 	c.BufferSize = uint32(v.GetInt(bufferSize))
 	c.MinBuffers = uint32(v.GetInt(minBuffers))
 	c.MaxBuffers = uint32(v.GetInt(maxBuffers))
@@ -178,6 +185,8 @@ func (c *EventSourceConfig) IsFieldEnabled(f fields.Field) bool {
 		return c.EnableMemEvents
 	case f.IsDNSField():
 		return c.EnableDNSEvents
+	case f == fields.PsMmaps:
+		return c.TrackMmaps
 	}
 	return true
 }
