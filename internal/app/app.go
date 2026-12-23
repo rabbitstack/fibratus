@@ -45,6 +45,7 @@ type App struct {
 	probe    *probe.Probe
 	psnap    ps.Snapshotter
 	server   *api.Server
+	alerts   *alertsender.Client
 	instance io.Closer
 	signals  chan struct{}
 
@@ -135,6 +136,11 @@ func (app *App) close() []error {
 		if err := app.probe.Close(); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	// the senders have to outlive the alerts of
+	// the matches that are flushed by the probe
+	if app.alerts != nil {
+		app.alerts.Close()
 	}
 	if app.psnap != nil {
 		if err := app.psnap.Close(); err != nil {
