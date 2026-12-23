@@ -31,6 +31,9 @@ const (
 	// userCacheTTL is the time to live of the successfully resolved accounts.
 	// Accounts can be renamed, so we don't want to cache them forever.
 	userCacheTTL = time.Minute * 45
+	// userRetryPeriod is the time after which the failed lookup is repeated. The
+	// lookup of the domain account fails when the domain controller is unreachable.
+	userRetryPeriod = time.Minute
 	// userResolutionCacheSize is the maximum number of entries kept in the cache.
 	userResolutionCacheSize = 128
 )
@@ -41,7 +44,7 @@ var (
 )
 
 // Users returns the process-wide user resolver. It is shared by the
-// snapshotter and the decoders, so a SID is resolved at most once.
+// snapshotter and the decoders, so they benefit from the same cache.
 func Users() *UserResolver {
 	usersOnce.Do(func() { users = NewUserResolver() })
 	return users
@@ -53,34 +56,55 @@ func Users() *UserResolver {
 // repeat for virtually all processes. The resolver memoizes the results, and
 // it is safe for concurrent use.
 type UserResolver struct {
-	usersCache *expirable.LRU[string, string]
+	usersCache *expirable.LRU[string, account]
+	lookup     func(sid string) (string, error)
+}
+
+// account is the outcome of the lookup.
+type account struct {
+	name string
+	// retryAt is the time the failed lookup is repeated. It is zero if the
+	// account is resolved.
+	retryAt time.Time
 }
 
 // NewUserResolver creates a new user resolver.
 func NewUserResolver() *UserResolver {
 	return &UserResolver{
-		usersCache: expirable.NewLRU[string, string](userResolutionCacheSize, nil, userCacheTTL),
+		usersCache: expirable.NewLRU[string, account](userResolutionCacheSize, nil, userCacheTTL),
+		lookup:     lookupAccount,
 	}
 }
 
 // GetUser returns the domain\\user for the given SID in string format. Empty
-// strings are returned if the SID is empty or can't be resolved. Both successful
-// and failed lookups are cached.
+// strings are returned if the SID is empty or can't be resolved. The failed
+// lookups are cached too, but only for a short time.
 func (r *UserResolver) GetUser(ownerSidString string) string {
-	sid, err := windows.StringToSid(ownerSidString)
+	if acc, ok := r.usersCache.Get(ownerSidString); ok {
+		if acc.retryAt.IsZero() || time.Now().Before(acc.retryAt) {
+			return acc.name
+		}
+	}
+	name, err := r.lookup(ownerSidString)
 	if err != nil {
-		r.usersCache.Add(ownerSidString, "")
+		r.usersCache.Add(ownerSidString, account{retryAt: time.Now().Add(userRetryPeriod)})
 		return ""
 	}
+	r.usersCache.Add(ownerSidString, account{name: name})
+	return name
+}
 
+// lookupAccount asks the OS for the account that owns the SID.
+func lookupAccount(s string) (string, error) {
+	sid, err := windows.StringToSid(s)
+	if err != nil {
+		return "", err
+	}
 	user, domain, _, err := sid.LookupAccount("")
 	if err != nil {
-		r.usersCache.Add(ownerSidString, "")
-		return ""
+		return "", err
 	}
-	r.usersCache.Add(ownerSidString, domain+"\\"+user)
-
-	return domain + "\\" + user
+	return domain + "\\" + user, nil
 }
 
 // Len returns the number of entries in the cache.
