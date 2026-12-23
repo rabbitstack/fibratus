@@ -25,6 +25,7 @@ import (
 	"net"
 	"runtime"
 	"testing"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -1168,6 +1169,72 @@ func TestDecodeProcessInternalOlderSchema(t *testing.T) {
 		assert.False(t, e.Params.Contains(params.ProcessTokenIsElevated))
 		assert.False(t, e.Params.Contains(params.ProcessTokenIntegrityLevel))
 		assert.Empty(t, e.GetParamAsString(params.ProcessTokenIntegrityLevel))
+	}
+}
+
+func TestDecodeProcessRundownInternal(t *testing.T) {
+	const exe = `\Device\HarddiskVolume3\Windows\explorer.exe`
+	mandatoryLabel := []byte{1, 1, 0, 0, 0, 0, 0, 16, 0, 48, 0, 0}
+
+	// the rundown event has its own schema versions, and reports the sequence
+	// numbers and the token attributes since the version 1
+	recent := buildBuf(
+		uint32(19800),              // ProcessID
+		uint64(0x40ee1),            // ProcessSequenceNumber
+		uint64(0x01DCDE220799A166), // CreateTime
+		uint32(6828),               // ParentProcessID
+		uint64(0x3fff0),            // ParentProcessSequenceNumber
+		uint32(1),                  // SessionID
+		uint32(0),                  // Flags
+		uint32(2),                  // ProcessTokenElevationType
+		uint32(1),                  // ProcessTokenIsElevated
+		mandatoryLabel,             // MandatoryLabel
+		exe,                        // ImageName
+		uint32(0), uint32(0), uint64(0),
+	)
+	oldest := buildBuf(
+		uint32(19800),              // ProcessID
+		uint64(0x01DCDE220799A166), // CreateTime
+		uint32(6828),               // ParentProcessID
+		uint32(1),                  // SessionID
+		uint32(0),                  // Flags
+		exe,                        // ImageName
+		uint32(0), uint32(0), uint64(0),
+	)
+
+	for _, tt := range []struct {
+		version uint8
+		buf     []byte
+	}{
+		{0, oldest},
+		{1, recent},
+		{2, recent},
+	} {
+		t.Run(fmt.Sprintf("version %d", tt.version), func(t *testing.T) {
+			r := initEventRecord(0, ProcessRundownInternalID, tt.buf, withVersion(tt.version))
+			e := &Event{Type: ProcessRundownInternal, Params: NewParams(ProcessRundownInternal)}
+			require.NoError(t, DecodeParams(r, e))
+
+			assert.Equal(t, uint32(19800), e.Params.GetPid())
+			assert.Equal(t, uint32(6828), e.Params.GetPpid())
+			assert.Equal(t, uint32(1), e.Params.GetUint32ByName(params.SessionID))
+			assert.Equal(t, exe, e.Params.GetStringByName(params.Exe))
+			created := time.Date(2026, time.May, 7, 13, 4, 25, 0, time.UTC)
+			assert.WithinDuration(t, created, e.Params.GetTimeByName(params.StartTime), time.Second)
+
+			if tt.version == 0 {
+				assert.Equal(t, 6, e.Params.Len())
+				assert.False(t, e.Params.Contains(params.ProcessSequenceNumber))
+				assert.False(t, e.Params.Contains(params.ProcessTokenIntegrityLevel))
+				return
+			}
+			assert.Equal(t, 11, e.Params.Len())
+			assert.Equal(t, uint64(0x40ee1), e.Params.GetUint64ByName(params.ProcessSequenceNumber))
+			assert.Equal(t, uint64(0x3fff0), e.Params.GetUint64ByName(params.ParentProcessSequenceNumber))
+			assert.Equal(t, "FULL", e.GetParamAsString(params.ProcessTokenElevationType))
+			assert.Equal(t, "HIGH", e.GetParamAsString(params.ProcessTokenIntegrityLevel))
+			assert.True(t, e.Params.GetBoolByName(params.ProcessTokenIsElevated))
+		})
 	}
 }
 
