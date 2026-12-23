@@ -632,6 +632,13 @@ func (s *snapshotter) populateProc(proc *pstypes.PS, inspectToken bool) error {
 	}
 	defer windows.Close(process)
 
+	// the rundown events of the NT Kernel Logger don't carry the start time
+	if proc.StartTime.IsZero() {
+		if err := proc.ResolveStartTime(process); err != nil {
+			errs.Add(err)
+		}
+	}
+
 	// query token integrity info if not enriched by internal event
 	if inspectToken {
 		var sid *windows.SID
