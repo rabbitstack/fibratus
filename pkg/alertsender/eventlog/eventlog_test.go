@@ -21,8 +21,11 @@
 package eventlog
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
 	"github.com/rabbitstack/fibratus/pkg/event"
@@ -31,6 +34,7 @@ import (
 	pex "github.com/rabbitstack/fibratus/pkg/pe"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
 )
@@ -229,4 +233,113 @@ func TestEventlogSender(t *testing.T) {
 		Text: `Detected an attempt by mimikatz.exe process to access and read
 	the memory of the Local Security And Authority Subsystem Service
 	and subsequently write the C:\\temp\lsass.dmp dump file to the disk device`}))
+}
+
+// longAlert returns the alert with two events and the command line of n characters.
+func longAlert(n int) alertsender.Alert {
+	cmdline := "powershell.exe -enc " + strings.Repeat("A", n)
+	ps := &pstypes.PS{PID: 1234, Name: "powershell.exe", Cmdline: cmdline, Args: strings.Fields(cmdline)}
+	spawn := &event.Event{
+		Type: event.CreateProcess,
+		PID:  1234,
+		PS:   ps,
+		Params: event.ParamsOf(
+			event.NewParam(params.Cmdline, params.String, params.Str(cmdline)),
+		),
+	}
+	open := &event.Event{
+		Type: event.CreateFile,
+		PID:  1234,
+		PS:   ps,
+		Params: event.ParamsOf(
+			event.NewParam(params.FilePath, params.String, params.Str(`C:\Windows\Temp\a.dmp`)),
+			event.NewParam(params.FileObject, params.Uint64, params.U64(0xffffb58d12456739)),
+		),
+	}
+	alert := alertsender.NewAlertWithEvents("Suspicious script", "Script with \x00 payload", nil, alertsender.High, []*event.Event{spawn, open})
+	alert.ID = "2a3fbae8-5e8c-4b71-b9da-56c3958c0d53"
+	return alert
+}
+
+func TestMessagePretty(t *testing.T) {
+	s := &eventlog{config: Config{Verbose: true, Format: prettyFormat}}
+
+	alert := longAlert(100)
+	msg, err := s.message(alert)
+	require.NoError(t, err)
+	assert.Equal(t, strings.ReplaceAll(alert.String(true), "\x00", ""), msg)
+
+	for _, n := range []int{12000, 32000, 500000} {
+		msg, err = s.message(longAlert(n))
+		require.NoError(t, err)
+		assert.Equal(t, maxMessageSize, size(msg))
+		assert.True(t, strings.HasPrefix(msg, "Suspicious script"))
+		assert.True(t, strings.HasSuffix(msg, ellipsis))
+	}
+}
+
+func TestMessageJSON(t *testing.T) {
+	s := &eventlog{config: Config{Format: jsonFormat}}
+
+	alert := longAlert(100)
+	msg, err := s.message(alert)
+	require.NoError(t, err)
+	b, err := json.MarshalIndent(alert, "", "  ")
+	require.NoError(t, err)
+	assert.Equal(t, string(b), msg)
+
+	for _, n := range []int{12000, 32000, 500000} {
+		msg, err = s.message(longAlert(n))
+		require.NoError(t, err)
+		assert.LessOrEqual(t, size(msg), maxMessageSize)
+
+		// only the command line is shortened
+		var alert struct {
+			ID     string
+			Title  string
+			Events []struct {
+				Params map[string]json.RawMessage
+				Proc   struct {
+					PID     uint32
+					Cmdline string
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(msg), &alert))
+		assert.Equal(t, "2a3fbae8-5e8c-4b71-b9da-56c3958c0d53", alert.ID)
+		assert.Equal(t, "Suspicious script", alert.Title)
+		require.Len(t, alert.Events, 2)
+		assert.Equal(t, uint32(1234), alert.Events[0].Proc.PID)
+		assert.True(t, strings.HasPrefix(alert.Events[0].Proc.Cmdline, "powershell.exe -enc AAAA"))
+		assert.True(t, strings.HasSuffix(alert.Events[0].Proc.Cmdline, ellipsis))
+		assert.Equal(t, `"C:\\Windows\\Temp\\a.dmp"`, string(alert.Events[1].Params[params.FilePath]))
+		assert.Equal(t, "18446662216234395449", string(alert.Events[1].Params[params.FileObject]))
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	var tests = []struct {
+		name string
+		s    string
+		n    int
+		want string
+	}{
+		{"shorter", "fibratus", 9, "fibratus"},
+		{"exact", "fibratus", 8, "fibratus"},
+		{"longer", "fibratus", 7, "fibr..."},
+		{"multibyte", "фибратус", 8, "фибратус"},
+		{"multibyte longer", "фибратус", 7, "фибр..."},
+		{"surrogate pairs", "🦊🦊🦊🦊", 8, "🦊🦊🦊🦊"},
+		{"keeps the surrogate pair whole", "🦊🦊🦊🦊", 6, "🦊..."},
+		{"invalid encoding", strings.Repeat("\xff", 8), 7, "\xff\xff\xff\xff..."},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := truncate(tt.s, tt.n)
+			assert.Equal(t, tt.want, got)
+			assert.LessOrEqual(t, size(got), tt.n)
+			assert.Equal(t, utf8.ValidString(tt.s), utf8.ValidString(got))
+		})
+	}
 }

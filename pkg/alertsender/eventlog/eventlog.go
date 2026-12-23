@@ -21,11 +21,13 @@
 package eventlog
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
 	evlog "github.com/rabbitstack/fibratus/pkg/util/eventlog"
@@ -36,6 +38,15 @@ const minIDChars = 12
 
 // categoryID specifies the default category number for the published event record
 const categoryID = 1
+
+// maxMessageSize is the maximum number of UTF-16 code units in the message.
+// The documented limit is 31839, but the whole record must fit in a 64 KB
+// chunk of the log. Windows discards the larger record without an error. The
+// size of the rest of the record depends on the source and the host name.
+const maxMessageSize = 31000
+
+// ellipsis is appended to the shortened strings.
+const ellipsis = "..."
 
 type eventlog struct {
 	log    windows.Handle
@@ -90,22 +101,10 @@ func (s *eventlog) Send(alert alertsender.Alert) error {
 		code = uint16(h & 0xFFFF)
 	}
 
-	// build the eventlog event
-	var msg string
-	switch s.config.Format {
-	case prettyFormat:
-		msg = alert.String(s.config.Verbose)
-	case jsonFormat:
-		b, err := json.MarshalIndent(alert, "", "  ")
-		if err != nil {
-			return err
-		}
-		msg = string(b)
+	msg, err := s.message(alert)
+	if err != nil {
+		return err
 	}
-
-	// trim null characters to avoid
-	// UTF16PtrFromString complaints
-	msg = strings.ReplaceAll(msg, "\x00", "")
 
 	m, err := windows.UTF16PtrFromString(msg)
 	if err != nil {
@@ -116,6 +115,85 @@ func (s *eventlog) Send(alert alertsender.Alert) error {
 		evlog.EventID(windows.EVENTLOG_INFORMATION_TYPE, code),
 		uintptr(0),
 		1, 0, &m, nil)
+}
+
+// message renders the alert in the configured format. The message that doesn't
+// fit in the record is shortened. The attacker controls strings such as the
+// command line and could keep the alert out of the log otherwise.
+func (s *eventlog) message(alert alertsender.Alert) (string, error) {
+	if s.config.Format == jsonFormat {
+		return encode(alert)
+	}
+	// trim null characters to avoid
+	// UTF16PtrFromString complaints
+	msg := strings.ReplaceAll(alert.String(s.config.Verbose), "\x00", "")
+	return truncate(msg, maxMessageSize), nil
+}
+
+// encode renders the alert as JSON. If the document doesn't fit in the
+// record, its longest strings are cut, so it can still be parsed.
+func encode(alert alertsender.Alert) (string, error) {
+	b, err := json.MarshalIndent(alert, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if size(string(b)) <= maxMessageSize {
+		return string(b), nil
+	}
+	var doc any
+	dec := json.NewDecoder(bytes.NewReader(b))
+	// keep the 64-bit integers intact
+	dec.UseNumber()
+	if err := dec.Decode(&doc); err != nil {
+		return "", err
+	}
+	for n := maxMessageSize / 2; n > len(ellipsis) && size(string(b)) > maxMessageSize; n /= 2 {
+		b, err = json.Marshal(shorten(doc, n))
+		if err != nil {
+			return "", err
+		}
+	}
+	return string(b), nil
+}
+
+// shorten truncates all strings in the JSON document to n UTF-16 code units.
+func shorten(doc any, n int) any {
+	switch v := doc.(type) {
+	case string:
+		return truncate(v, n)
+	case []any:
+		for i := range v {
+			v[i] = shorten(v[i], n)
+		}
+	case map[string]any:
+		for k := range v {
+			v[k] = shorten(v[k], n)
+		}
+	}
+	return doc
+}
+
+// truncate shortens the string to n UTF-16 code units.
+func truncate(s string, n int) string {
+	if size(s) <= n {
+		return s
+	}
+	n -= len(ellipsis)
+	for i, r := range s {
+		if n -= utf16.RuneLen(r); n < 0 {
+			return s[:i] + ellipsis
+		}
+	}
+	return s
+}
+
+// size returns the number of UTF-16 code units in the string.
+func size(s string) int {
+	var n int
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
 }
 
 // Shutdown deregisters the event source.
