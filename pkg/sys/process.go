@@ -126,54 +126,83 @@ type ProcessModule struct {
 	Name string
 }
 
+// maxProcessModules and maxModuleName limit what is read from
+// the module list, since the process can tamper with it.
+const (
+	maxProcessModules = 4096
+	maxModuleName     = 1024
+)
+
+// loaderEntry is the leading part of LDR_DATA_TABLE_ENTRY. The pointers
+// belong to another process, so they must stay hidden from the GC.
+type loaderEntry struct {
+	_          [2]uintptr // InLoadOrderLinks
+	next, _    uintptr    // InMemoryOrderLinks
+	_          [2]uintptr // InInitializationOrderLinks
+	base       uintptr
+	entryPoint uintptr
+	size       uint32
+	name       struct {
+		len, _ uint16 // in bytes
+		buf    uintptr
+	}
+}
+
 // EnumProcessModules returns all loaded modules in the process address space.
 func EnumProcessModules(pid uint32) []ProcessModule {
-	n := uint32(1024)
-	mods := make([]windows.Handle, n)
 	proc, err := windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION|windows.PROCESS_VM_READ, false, pid)
 	if err != nil {
 		return nil
 	}
 	defer windows.Close(proc)
 
-	if err := windows.EnumProcessModules(proc, &mods[0], 1024, &n); err != nil {
-		// needs bigger buffer
-		if n > 1024 {
-			mods = make([]windows.Handle, n)
-			if err := windows.EnumProcessModules(proc, &mods[0], n, &n); err != nil {
-				return nil
-			}
-		}
+	info, err := QueryInformationProcess[windows.PROCESS_BASIC_INFORMATION](proc, windows.ProcessBasicInformation)
+	if err != nil {
+		return nil
+	}
+	peb := uintptr(unsafe.Pointer(info.PebBaseAddress))
+	ldr, err := ReadProcessMemory[uintptr](proc, peb+unsafe.Offsetof(windows.PEB{}.Ldr))
+	if err != nil {
+		return nil
+	}
+	return readModules(proc, *ldr+unsafe.Offsetof(windows.PEB_LDR_DATA{}.InMemoryOrderModuleList))
+}
+
+// readModules walks the circular list of the loaded modules once. PSAPI walks
+// it for each queried module, which takes 66ms if the process has 350 of them.
+func readModules(proc windows.Handle, head uintptr) []ProcessModule {
+	first, err := ReadProcessMemory[uintptr](proc, head)
+	if err != nil {
 		return nil
 	}
 
-	modules := make([]ProcessModule, 0)
-	for _, mod := range mods {
-		if mod == 0 {
+	modules := make([]ProcessModule, 0, 64)
+	name := make([]uint16, maxModuleName)
+	entry := new(loaderEntry)
+
+	next := *first
+	for i := 0; next != head && i < maxProcessModules; i++ {
+		addr := next - unsafe.Offsetof(entry.next)
+		if err := windows.ReadProcessMemory(proc, addr, (*byte)(unsafe.Pointer(entry)), unsafe.Sizeof(*entry), nil); err != nil {
+			break
+		}
+		next = entry.next
+		if entry.base == 0 {
 			continue
 		}
-		var moduleInfo windows.ModuleInfo
-		if err := windows.GetModuleInformation(proc, mod, &moduleInfo, uint32(unsafe.Sizeof(moduleInfo))); err != nil {
-			continue
-		}
-		module := ProcessModule{ModuleInfo: moduleInfo}
-		if name, err := getModuleFileName(proc, mod); err == nil {
-			module.Name = name
+		module := ProcessModule{ModuleInfo: windows.ModuleInfo{
+			BaseOfDll:   entry.base,
+			SizeOfImage: entry.size,
+			EntryPoint:  entry.entryPoint,
+		}}
+		n := min(entry.name.len/2, maxModuleName)
+		if err := windows.ReadProcessMemory(proc, entry.name.buf, (*byte)(unsafe.Pointer(&name[0])), uintptr(n)*2, nil); err == nil {
+			module.Name = windows.UTF16ToString(name[:n])
 		}
 		modules = append(modules, module)
 	}
 
 	return modules
-}
-
-func getModuleFileName(proc, mod windows.Handle) (string, error) {
-	n := uint32(1024)
-	buf := make([]uint16, n)
-	err := windows.GetModuleFileNameEx(proc, mod, &buf[0], n)
-	if err != nil {
-		return "", err
-	}
-	return windows.UTF16ToString(buf), nil
 }
 
 // GetProcessTokenInformation returns the specified process token information.

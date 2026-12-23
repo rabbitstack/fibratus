@@ -21,11 +21,16 @@
 package sys
 
 import (
-	"github.com/stretchr/testify/assert"
-	"golang.org/x/sys/windows"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/windows"
 )
 
 func TestEnumProcessModules(t *testing.T) {
@@ -36,4 +41,93 @@ func TestEnumProcessModules(t *testing.T) {
 		names = append(names, filepath.Base(strings.ToLower(mod.Name)))
 	}
 	assert.Contains(t, names, "ntdll.dll")
+}
+
+func TestEnumProcessModulesReturnsAll(t *testing.T) {
+	dll, err := os.ReadFile(filepath.Join(os.Getenv("windir"), "System32", "version.dll"))
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	long := filepath.Join(dir, strings.Repeat("d", 120), strings.Repeat("d", 120))
+	require.NoError(t, os.MkdirAll(long, 0o700))
+	paths := []string{filepath.Join(dir, "日本語ł.dll"), filepath.Join(long, "long.dll")}
+	for i := range 150 {
+		paths = append(paths, filepath.Join(dir, fmt.Sprintf("m%d.dll", i)))
+	}
+
+	bases := make(map[uintptr]string, len(paths))
+	for _, path := range paths {
+		require.NoError(t, os.WriteFile(path, dll, 0o600))
+		mod, err := windows.LoadLibraryEx(`\\?\`+path, 0, windows.DONT_RESOLVE_DLL_REFERENCES)
+		require.NoError(t, err)
+		defer func() { _ = windows.FreeLibrary(mod) }()
+		bases[uintptr(mod)] = path
+	}
+
+	names := make(map[uintptr]string)
+	for _, mod := range EnumProcessModules(windows.GetCurrentProcessId()) {
+		require.NotEmpty(t, mod.Name)
+		require.NotZero(t, mod.SizeOfImage)
+		names[mod.BaseOfDll] = strings.TrimPrefix(mod.Name, `\\?\`)
+	}
+	for base, path := range bases {
+		require.Equal(t, path, names[base])
+	}
+}
+
+// loaderList is a global because the entries refer to each other by address,
+// and the variables on the stack can move.
+var loaderList struct {
+	head                          uintptr
+	valid, broken, cycle, unnamed loaderEntry
+	name                          [64]uint16
+}
+
+func TestReadModulesTamperedList(t *testing.T) {
+	l := &loaderList
+	n := copy(l.name[:], windows.StringToUTF16(`C:\Windows\System32\ntdll.dll`))
+	head := uintptr(unsafe.Pointer(&l.head))
+	link := func(e *loaderEntry) uintptr { return uintptr(unsafe.Pointer(&e.next)) }
+	init := func(e *loaderEntry, next uintptr) {
+		*e = loaderEntry{next: next, base: 0x7ffb00000000, size: 0x1000}
+		e.name.len, e.name.buf = uint16(n-1)*2, uintptr(unsafe.Pointer(&l.name))
+	}
+	init(&l.valid, head)
+	init(&l.broken, 0x10)
+	init(&l.cycle, link(&l.cycle))
+	init(&l.unnamed, head)
+	l.unnamed.name.len, l.unnamed.name.buf = 0xffff, 0x10
+
+	var tests = []struct {
+		name    string
+		first   uintptr
+		modules int
+		path    string
+	}{
+		{"valid", link(&l.valid), 1, `C:\Windows\System32\ntdll.dll`},
+		{"no entries", head, 0, ""},
+		{"invalid first entry", 0x10, 0, ""},
+		{"invalid next entry", link(&l.broken), 1, `C:\Windows\System32\ntdll.dll`},
+		{"entry that points to itself", link(&l.cycle), maxProcessModules, `C:\Windows\System32\ntdll.dll`},
+		{"invalid name", link(&l.unnamed), 1, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l.head = tt.first
+			modules := readModules(windows.CurrentProcess(), head)
+			require.Len(t, modules, tt.modules)
+			for _, mod := range modules {
+				require.Equal(t, tt.path, mod.Name)
+				require.Equal(t, uintptr(0x7ffb00000000), mod.BaseOfDll)
+				require.Equal(t, uint32(0x1000), mod.SizeOfImage)
+			}
+		})
+	}
+}
+
+func BenchmarkEnumProcessModules(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		EnumProcessModules(windows.GetCurrentProcessId())
+	}
 }
