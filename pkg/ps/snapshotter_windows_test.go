@@ -440,6 +440,66 @@ func TestReapRemovesNonexistentProcesses(t *testing.T) {
 	assert.Equal(t, before+2, processCount.Value())
 }
 
+func TestFindAndPut(t *testing.T) {
+	psnap := newSnapshotter()
+	defer psnap.Close()
+
+	var tests = []struct {
+		name   string
+		pid    uint32
+		stored bool
+	}{
+		{"running process", uint32(os.Getpid()), true},
+		{"process that denies access", SystemPID, true},
+		{"idle process", 0, true},
+		{"process that doesn't exist", testPid, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			count, misses := processCount.Value(), processLookupFailureCount.Value()
+
+			proc := psnap.FindAndPut(tt.pid)
+			require.NotNil(t, proc)
+			assert.Equal(t, tt.pid, proc.PID)
+			assert.Equal(t, misses+1, processLookupFailureCount.Value())
+
+			stored, ok := psnap.Contains(tt.pid)
+			require.Equal(t, tt.stored, ok)
+			if !tt.stored {
+				assert.Equal(t, count, processCount.Value())
+				return
+			}
+			assert.Same(t, proc, stored)
+			assert.Equal(t, count+1, processCount.Value())
+			assert.Same(t, proc, psnap.FindAndPut(tt.pid))
+		})
+	}
+}
+
+func BenchmarkFindAndPut(b *testing.B) {
+	b.Run("running process", func(b *testing.B) {
+		psnap := newSnapshotter()
+		defer psnap.Close()
+		b.ReportAllocs()
+		for b.Loop() {
+			psnap.FindAndPut(uint32(os.Getpid()))
+		}
+	})
+
+	// A program can ask for any number of processes that don't exist.
+	b.Run("missing processes", func(b *testing.B) {
+		psnap := newSnapshotter()
+		defer psnap.Close()
+		b.ReportAllocs()
+		pid := testPid
+		for b.Loop() {
+			psnap.FindAndPut(pid)
+			pid -= 4
+		}
+	})
+}
+
 func TestCloseIsIdempotent(t *testing.T) {
 	hsnap := new(handle.SnapshotterMock)
 	psnap := NewSnapshotter(hsnap, &config.Config{})

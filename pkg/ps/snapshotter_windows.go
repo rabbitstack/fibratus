@@ -23,7 +23,6 @@ import (
 	"expvar"
 	"maps"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -59,7 +58,7 @@ var (
 	// by the tracing session, so the two clocks may disagree slightly.
 	startSkew = time.Millisecond * 100
 
-	processLookupFailureCount = expvar.NewMap("process.lookup.failure.count")
+	processLookupFailureCount = expvar.NewInt("process.lookup.failure.count")
 	reapedProcesses           = expvar.NewInt("process.reaped")
 	processCount              = expvar.NewInt("process.count")
 	threadCount               = expvar.NewInt("process.thread.count")
@@ -126,7 +125,8 @@ type Snapshotter interface {
 	FindAllModules() map[string]pstypes.Module
 
 	// FindAndPut attempts to retrieve process' state for the specified process identifier.
-	// If the process is found, the snapshotter state is updated with the new process.
+	// If the snapshotter doesn't have the process, its state is built from the OS and stored,
+	// unless there is no such process.
 	FindAndPut(pid uint32) *pstypes.PS
 
 	// Put inserts the process state into snapshotter.
@@ -463,8 +463,10 @@ func (s *snapshotter) Put(proc *pstypes.PS) {
 }
 
 func (s *snapshotter) FindAndPut(pid uint32) *pstypes.PS {
-	proc, ok := s.Find(pid)
-	if !ok {
+	proc, ok, err := s.findOrQuery(pid)
+	// Any program can ask for processes that don't exist. Storing
+	// them would let it grow the snapshot without bounds.
+	if !ok && !isMissing(pid, err) {
 		s.Put(proc)
 	}
 	return proc
@@ -478,14 +480,21 @@ func (s *snapshotter) Contains(pid uint32) (*pstypes.PS, bool) {
 }
 
 func (s *snapshotter) Find(pid uint32) (*pstypes.PS, bool) {
+	proc, ok, _ := s.findOrQuery(pid)
+	return proc, ok
+}
+
+// findOrQuery does what Find does, and returns the error if the process
+// that isn't in the snapshotter can't be opened.
+func (s *snapshotter) findOrQuery(pid uint32) (*pstypes.PS, bool, error) {
 	s.RLock()
 	ps, ok := s.procs[pid]
 	s.RUnlock()
 	if ok {
-		return ps, true
+		return ps, true, nil
 	}
 	if s.capture || pid == sys.InvalidProcessID {
-		return nil, false
+		return nil, false, nil
 	}
 
 	// check if the process is in dirty map
@@ -493,13 +502,20 @@ func (s *snapshotter) Find(pid uint32) (*pstypes.PS, bool) {
 	ps = s.dirty[pid]
 	s.dirtyLock.RUnlock()
 	if ps != nil {
-		return ps, true
+		return ps, true, nil
 	}
 
-	processLookupFailureCount.Add(strconv.Itoa(int(pid)), 1)
+	processLookupFailureCount.Add(1)
 
 	// the OS API query is slow, so it must not run with the lock held
-	return s.getProcSnapshot(pid), false
+	ps, err := s.getProcSnapshot(pid)
+	return ps, false, err
+}
+
+// isMissing determines if the process failed to open because it doesn't exist. The
+// idle process reports the same error, although it is always running.
+func isMissing(pid uint32, err error) bool {
+	return pid != 0 && errors.Is(err, windows.ERROR_INVALID_PARAMETER)
 }
 
 // findProc returns the state of the live process. The per-process state
@@ -547,10 +563,10 @@ func isParentOf(parent, proc *pstypes.PS) bool {
 }
 
 // getProcSnapshot builds the process state by querying the OS API. Returns
-// the minimal process state if the process handle can't be opened. Otherwise,
-// the process executable, parent id, start time, token information and PEB are
-// attached to the process state.
-func (s *snapshotter) getProcSnapshot(pid uint32) *pstypes.PS {
+// the minimal process state and the error if the process handle can't be opened.
+// Otherwise, the process executable, parent id, start time, token information and
+// PEB are attached to the process state.
+func (s *snapshotter) getProcSnapshot(pid uint32) (*pstypes.PS, error) {
 	proc := &pstypes.PS{
 		PID:     pid,
 		Ppid:    sys.InvalidProcessID,
@@ -561,7 +577,7 @@ func (s *snapshotter) getProcSnapshot(pid uint32) *pstypes.PS {
 
 	process, err := proc.Open()
 	if err != nil {
-		return proc
+		return proc, err
 	}
 	defer windows.CloseHandle(process) //nolint:errcheck
 
@@ -592,14 +608,14 @@ func (s *snapshotter) getProcSnapshot(pid uint32) *pstypes.PS {
 	peb, err := ReadPEB(process)
 	if err != nil {
 		pebReadErrors.Add(1)
-		return proc
+		return proc, nil
 	}
 	proc.Envs = peb.GetEnvs()
 	proc.Cmdline = peb.GetCommandLine()
 	proc.SessionID = peb.GetSessionID()
 	proc.Cwd = peb.GetCurrentWorkingDirectory()
 
-	return proc
+	return proc, nil
 }
 
 // queryTokenIntegrity queries the process token for the integrity level and the
@@ -723,9 +739,7 @@ func (s *snapshotter) reap() {
 	for pid := range snap {
 		proc, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
 		if err != nil {
-			// the pid no longer exists. The idle process reports
-			// the same error, although it is always running
-			if pid != 0 && errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+			if isMissing(pid, err) {
 				dead = append(dead, pid)
 			}
 			continue
