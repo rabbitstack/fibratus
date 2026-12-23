@@ -285,6 +285,59 @@ func TestAddRemoveMmap(t *testing.T) {
 	assert.Equal(t, before, mmapCount.Value())
 }
 
+func TestMmapsAreBounded(t *testing.T) {
+	psnap := newSnapshotter()
+	defer psnap.Close()
+
+	proc := newPS(800, 4, "a.exe")
+	require.NoError(t, psnap.AddProcess(proc))
+
+	before, dropped := mmapCount.Value(), mmapsDropped.Value()
+	for i := range maxMmaps + 10 {
+		psnap.AddMmap(800, pstypes.Mmap{BaseAddress: va.Address((i + 1) << 16)})
+	}
+	assert.Len(t, proc.Mmaps, maxMmaps)
+	assert.Equal(t, before+maxMmaps, mmapCount.Value())
+	assert.Equal(t, dropped+10, mmapsDropped.Value())
+
+	// the view at the known address isn't counted twice
+	psnap.AddMmap(800, pstypes.Mmap{BaseAddress: va.Address(1 << 16)})
+	assert.Equal(t, before+maxMmaps, mmapCount.Value())
+	assert.Equal(t, dropped+10, mmapsDropped.Value())
+}
+
+func TestMmapCountWithoutProcess(t *testing.T) {
+	const pid uint32 = 0x7ffffff0
+
+	var tests = []struct {
+		name   string
+		remove func(*testing.T, Snapshotter)
+	}{
+		{"terminated", func(t *testing.T, psnap Snapshotter) { psnap.RemoveProcess(pid) }},
+		{"reaped", func(t *testing.T, psnap Snapshotter) { psnap.(*snapshotter).reap() }},
+		{"pid reused", func(t *testing.T, psnap Snapshotter) { require.NoError(t, psnap.AddProcess(newPS(pid, 4, "b.exe"))) }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			psnap := newSnapshotter()
+			defer psnap.Close()
+			require.NoError(t, psnap.AddProcess(newPS(pid, 4, "a.exe")))
+
+			before := mmapCount.Value()
+			for i := range 38 {
+				psnap.AddMmap(pid, pstypes.Mmap{BaseAddress: va.Address((i + 1) << 16)})
+			}
+			require.Equal(t, before+38, mmapCount.Value())
+
+			tt.remove(t, psnap)
+			// the views are unmapped once the process is gone
+			psnap.RemoveMmap(pid, va.Address(1<<16))
+			assert.Equal(t, before, mmapCount.Value())
+		})
+	}
+}
+
 func TestFindParent(t *testing.T) {
 	// pids that are unlikely to exist, so nothing can be served by the OS
 	const ppid, pid uint32 = 0x7ffffff0, 0x7ffffff4
