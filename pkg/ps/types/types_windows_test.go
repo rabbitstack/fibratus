@@ -235,6 +235,28 @@ func TestFindModuleByVaConcurrentIsDeduplicated(t *testing.T) {
 	assert.Len(t, ps.Modules, 1)
 }
 
+func TestFindModuleByVaIgnoresUnloadedModule(t *testing.T) {
+	old := queryLiveModules
+	defer func() { queryLiveModules = old }()
+	queryLiveModules = func(_ uint32) []sys.ProcessModule {
+		return []sys.ProcessModule{
+			{ModuleInfo: windows.ModuleInfo{BaseOfDll: 0x5000, SizeOfImage: 0x1000}, Name: `C:\Windows\System32\amsi.dll`},
+			{ModuleInfo: windows.ModuleInfo{BaseOfDll: 0x6000, SizeOfImage: 0x1000}, Name: `C:\Windows\System32\version.dll`},
+		}
+	}
+
+	// the address that triggers the query of the live modules
+	for _, addr := range []va.Address{0x5100, 0x9000} {
+		ps := &PS{PID: 1}
+		ps.FindModuleByVa(addr)
+
+		ps.RemoveModule(va.Address(0x5000))
+
+		assert.Nil(t, ps.FindModuleByVa(va.Address(0x5100)))
+		assert.NotNil(t, ps.FindModuleByVa(va.Address(0x6100)))
+	}
+}
+
 func TestHandlesAddRemove(t *testing.T) {
 	ps := &PS{PID: 1}
 	ps.AddHandle(htypes.Handle{Num: windows.Handle(1), Name: "a"})
