@@ -1166,7 +1166,7 @@ func (p *Probe) handleCreateFile(evt *event.Event) {
 	}
 	// Start async file metadata resolution
 	if evt.IsCreateDisposition() && evt.IsSuccess() {
-		fs.GetMetadataStore().DoRequestAsync(evt.GetParamAsString(params.FilePath), false)
+		fs.GetMetadataStore().DoRequestDeferred(evt.GetParamAsString(params.FilePath))
 	}
 }
 
