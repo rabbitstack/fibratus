@@ -510,6 +510,39 @@ func (ps *PS) StringShort() string {
 	)
 }
 
+// LogString returns the representation of the process' state for the log file. It
+// leaves out the command lines and the environment, which often hold secrets.
+func (ps *PS) LogString() string {
+	ps.RLock()
+	exe, integrityLevel := ps.Exe, ps.TokenIntegrityLevel
+	ps.RUnlock()
+	return fmt.Sprintf(`
+		Pid:  %d
+		Ppid: %d
+		Name: %s
+		Exe: %s
+		Cwd: %s
+		SID: %s
+		Integrity level: %s
+		Username: %s
+		Domain: %s
+		Session ID: %d
+		Ancestors: %s
+	`,
+		ps.PID,
+		ps.Ppid,
+		ps.Name,
+		exe,
+		ps.Cwd,
+		ps.SID,
+		integrityLevel,
+		ps.Username,
+		ps.Domain,
+		ps.SessionID,
+		strings.Join(ps.Ancestors(), " > "),
+	)
+}
+
 // Ancestors returns all ancestors of this process. The string slice contains
 // the process image name followed by the process id.
 func (ps *PS) Ancestors() []string {

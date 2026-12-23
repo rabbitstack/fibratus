@@ -398,7 +398,7 @@ func (s scanner) emit(matches yara.MatchRules, e *event.Event) error {
 
 		// send alert via all registered alert senders
 		for _, sender := range senders {
-			log.Infof("sending alert: [%s]. Text: %s Event: %s", title, text, e.String())
+			log.Infof("sending alert: [%s]. Text: %s Event: %s", title, text, e.LogString())
 
 			alert := alertsender.NewAlert(
 				title,

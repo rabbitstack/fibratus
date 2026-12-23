@@ -82,7 +82,7 @@ func handleLogAction(rule *rules.Rule, action *policy.LogAction, events []*event
 	if msg == "" {
 		var b strings.Builder
 		for _, evt := range events {
-			b.WriteString(evt.String())
+			b.WriteString(evt.LogString())
 			b.WriteByte('\n')
 		}
 		text := rule.Program().InterpolateFields(events)
