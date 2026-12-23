@@ -20,6 +20,7 @@ package types
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -297,9 +298,24 @@ func TestHandlesConcurrentAccess(t *testing.T) {
 
 func TestMmaps(t *testing.T) {
 	ps := &PS{PID: 1}
-	ps.AddMmap(Mmap{BaseAddress: va.Address(0x1000), File: "a"})
-	ps.AddMmap(Mmap{BaseAddress: va.Address(0x2000), File: "b"})
-	ps.AddMmap(Mmap{BaseAddress: va.Address(0x3000), File: "c"})
+	for i, file := range []string{"a", "b", "c"} {
+		added, ok := ps.AddMmap(Mmap{BaseAddress: va.Address((i + 1) * 0x1000), File: file}, 3)
+		assert.True(t, added)
+		assert.True(t, ok)
+	}
+
+	// the limit is reached
+	added, ok := ps.AddMmap(Mmap{BaseAddress: va.Address(0x4000), File: "d"}, 3)
+	assert.False(t, added)
+	assert.False(t, ok)
+	require.Len(t, ps.Mmaps, 3)
+
+	// a new view at the same address takes the place of the previous one
+	added, ok = ps.AddMmap(Mmap{BaseAddress: va.Address(0x3000), File: "e"}, 3)
+	assert.False(t, added)
+	assert.True(t, ok)
+	require.Len(t, ps.Mmaps, 3)
+	assert.Equal(t, "e", ps.FindMmap(va.Address(0x3000)).File)
 
 	full := ps.Mmaps
 
@@ -319,6 +335,22 @@ func TestMmaps(t *testing.T) {
 	assert.Len(t, ps.Mmaps, 2)
 }
 
+func BenchmarkMmaps(b *testing.B) {
+	for _, n := range []int{100, 1000, 4000} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			ps := &PS{PID: 1}
+			for i := range n {
+				ps.AddMmap(Mmap{BaseAddress: va.Address((i + 2) << 16)}, n+1)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				ps.AddMmap(Mmap{BaseAddress: va.Address(1 << 16)}, n+1)
+				ps.RemoveMmap(va.Address(1 << 16))
+			}
+		})
+	}
+}
+
 func TestMmapsConcurrentAccess(t *testing.T) {
 	ps := &PS{PID: 1}
 
@@ -328,7 +360,7 @@ func TestMmapsConcurrentAccess(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			addr := va.Address(i * 0x1000)
-			ps.AddMmap(Mmap{BaseAddress: addr})
+			ps.AddMmap(Mmap{BaseAddress: addr}, 32)
 			_ = ps.FindMmap(addr)
 			ps.RemoveMmap(addr)
 		}(i)
@@ -352,7 +384,7 @@ func TestModuleMutatorsReportChanges(t *testing.T) {
 	assert.True(t, ps.RemoveModule(0x1000))
 	assert.False(t, ps.RemoveModule(0x1000))
 
-	ps.AddMmap(Mmap{BaseAddress: 0x2000})
+	ps.AddMmap(Mmap{BaseAddress: 0x2000}, 1)
 	assert.True(t, ps.RemoveMmap(0x2000))
 	assert.False(t, ps.RemoveMmap(0x2000))
 }
