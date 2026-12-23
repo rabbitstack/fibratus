@@ -643,6 +643,9 @@ func (r *EventRecord) Clone() (*EventRecord, []byte) {
 // buffer, so it is only valid for as long as the buffer is alive. All the
 // Read* and Consume* methods go through it, so every access is bounds-checked
 // against BufferLen by the runtime instead of relying on pointer arithmetic.
+// The race detector can't tell where the address comes from, so skip its check.
+//
+//go:nocheckptr
 func (e *EventRecord) buf() []byte {
 	if e.Buffer == 0 || e.BufferLen == 0 {
 		return nil
@@ -812,8 +815,7 @@ func (e *EventRecord) ConsumeRawUTF16String(offset uint16) []uint16 {
 		return nil
 	}
 	length := e.BufferLen - offset
-	ptr := (*uint16)(unsafe.Pointer(e.Buffer + uintptr(offset)))
-	return unsafe.Slice(ptr, length/2-1)
+	return unsafe.Slice((*uint16)(unsafe.Pointer(&b[offset])), length/2-1)
 }
 
 // ReadCountedUTF16 reads the TraceLogging counted string at the given offset. The
@@ -843,6 +845,8 @@ func (e *EventRecord) ReadCountedUTF16(offset uint16) ([]uint16, uint16) {
 // event tags, where each tag byte with the high bit set is followed by another one.
 // The null-terminated event name comes next. The returned slice aliases the extended
 // data item. It is nil if the record has no TraceLogging schema or it is malformed.
+//
+//go:nocheckptr
 func (e *EventRecord) TraceLoggingEventName() []byte {
 	for _, item := range e.extendedData() {
 		if item.ExtType != EventHeaderExtTypeEventSchemaTL || item.DataPtr == 0 {
@@ -957,6 +961,8 @@ func (e *EventRecord) HasStackTrace() bool {
 
 // Callstack collects the event stack trace for
 // events emitted by non-system logger providers.
+//
+//go:nocheckptr
 func (e *EventRecord) Callstack() []va.Address {
 	for _, n := range e.extendedData() {
 		if n.ExtType != EventHeaderExtTypeStackTrace64 {
