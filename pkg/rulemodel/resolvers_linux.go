@@ -33,8 +33,6 @@ func newProcessResolver(psnap ps.Snapshotter) *eval.ProcessResolver {
 	return eval.NewResolver("process", psnap.FindParent)
 }
 
-// prepareResolvers returns the resolvers the program reads the values with. There
-// is nothing to derive from the expression on Linux.
-func prepareResolvers(base *eval.Resolvers, _ eval.Fields, _ eval.Segments) *eval.Resolvers {
-	return base
-}
+// prepareResolvers extends what the resolvers have to provide with the needs of
+// the program. There is nothing to provide for the Linux fields.
+func prepareResolvers(*eval.Resolvers, eval.Fields, eval.Segments) {}
