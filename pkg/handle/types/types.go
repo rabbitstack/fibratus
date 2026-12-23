@@ -143,8 +143,11 @@ func findObjectTypes() {
 	}
 	typesCount.Add(int64(objectTypes.NumberOfTypes))
 	objectTypeInfo := objectTypes.First()
-	for i := 0; i < int(objectTypes.NumberOfTypes); i++ {
-		objectTypeInfo = objectTypes.Next(objectTypeInfo)
+	for i := range objectTypes.NumberOfTypes {
+		// there is nothing to read past the last type
+		if i > 0 {
+			objectTypeInfo = objectTypes.Next(objectTypeInfo)
+		}
 		typeNames[uint16(objectTypeInfo.TypeIndex)] = objectTypeInfo.TypeName.String()
 	}
 }

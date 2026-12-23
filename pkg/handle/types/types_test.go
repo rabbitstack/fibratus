@@ -19,8 +19,10 @@
 package types
 
 import (
-	"github.com/stretchr/testify/require"
 	"testing"
+
+	"github.com/rabbitstack/fibratus/pkg/sys"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHandleTypes(t *testing.T) {
@@ -32,6 +34,12 @@ func TestHandleTypes(t *testing.T) {
 			dirIdx = i
 		}
 	}
-	require.Contains(t, names, "Directory", "File", "Driver")
+	// Type is the first of the reported types
+	require.Subset(t, names, []string{"Type", "Directory", "File", "Driver"})
 	require.Equal(t, "Directory", ConvertTypeIDToName(dirIdx))
+
+	objectTypes, err := sys.QueryObject[sys.ObjectTypesInformation](0, sys.ObjectTypesInformationClass)
+	require.NoError(t, err)
+	require.Len(t, names, int(objectTypes.NumberOfTypes))
+	require.NotContains(t, names, "")
 }
