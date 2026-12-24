@@ -20,6 +20,7 @@ package stringcache
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"unicode/utf16"
 
@@ -94,6 +95,43 @@ func TestAddNilAndEmptyAreNoOps(t *testing.T) {
 	for i := range c.slots {
 		require.Empty(t, c.slots[i].key, "slot %d should be untouched", i)
 		require.Empty(t, c.slots[i].val, "slot %d should be untouched", i)
+	}
+}
+
+func TestOutlierKeysAreNotKept(t *testing.T) {
+	longest := strings.Repeat("p", maxKeyLen)
+	short := u16("notepad.exe")
+
+	tests := []struct {
+		name string
+		key  []uint16
+		val  string
+		kept bool
+	}{
+		{"longest kept key", u16(longest), longest, true},
+		{"longest kept key with trailing nuls", u16nul(longest, 2), longest, true},
+		{"key over the limit", u16(longest + "p"), longest + "p", false},
+		{"longest possible name", u16(strings.Repeat("p", 32767)), strings.Repeat("p", 32767), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := New()
+			// the outlier must not evict the key that owns its slot either
+			s := c.slotFor(utf16View(trimNul(tt.key)))
+			s.key, s.val = utf16View(short), "notepad"
+
+			assert.Equal(t, tt.val, c.Get(tt.key))
+
+			v, ok := c.Lookup(tt.key)
+			assert.Equal(t, tt.kept, ok)
+			if tt.kept {
+				assert.Equal(t, tt.val, v)
+			} else {
+				assert.Empty(t, v)
+				assert.Equal(t, "notepad", s.val)
+			}
+		})
 	}
 }
 
