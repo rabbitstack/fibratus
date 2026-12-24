@@ -26,7 +26,9 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/policy"
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/rulemodel"
 	"github.com/rabbitstack/fibratus/pkg/rules"
 	log "github.com/sirupsen/logrus"
@@ -99,8 +101,36 @@ func TestHandleLogAction(t *testing.T) {
 		got := entries()
 		require.Len(t, got, 1)
 		for _, evt := range evts {
-			assert.Contains(t, got[0].Message, evt.String())
+			assert.Contains(t, got[0].Message, evt.LogString())
 		}
+	})
+
+	t.Run("default message leaves out the secrets", func(t *testing.T) {
+		entries := capture(t, log.InfoLevel)
+		evt := &event.Event{
+			PID: 100,
+			Params: event.ParamsOf(
+				event.NewParam(params.ProcessName, params.String, params.Str("net.exe")),
+				event.NewParam(params.Cmdline, params.String, params.Str("net use Z: /user:admin param-secret")),
+			),
+			PS: &pstypes.PS{
+				PID: 100, Name: "powershell.exe", Exe: `C:\Windows\powershell.exe`,
+				Cmdline: "powershell.exe -Password cmdline-secret",
+				Args:    []string{"-Password", "args-secret"},
+				Envs:    map[string]string{"AWS_SECRET_ACCESS_KEY": "env-secret"},
+				Parent:  &pstypes.PS{PID: 1, Name: "cmd.exe", Cmdline: "cmd.exe /c set TOKEN=parent-secret"},
+			},
+		}
+		handleLogAction(testRule(), &policy.LogAction{}, []*event.Event{evt})
+		got := entries()
+		require.Len(t, got, 1)
+		assert.NotContains(t, got[0].Message, "secret")
+		assert.NotContains(t, got[0].Message, "AWS_SECRET_ACCESS_KEY")
+		for _, s := range []string{"net.exe", "powershell.exe", `C:\Windows\powershell.exe`, "cmd.exe (1)"} {
+			assert.Contains(t, got[0].Message, s)
+		}
+		// the event is shared with the other actions and outputs
+		assert.True(t, evt.Params.Contains(params.Cmdline))
 	})
 }
 

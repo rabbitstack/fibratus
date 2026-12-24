@@ -126,6 +126,74 @@ func TestSequenceWrongOrder(t *testing.T) {
 	assert.Equal(t, 1, pendingSeq(rule))
 }
 
+// The callstack linker gives up on the event whose stack walk never arrives after a couple
+// of seconds, so the event is delivered after the events that followed it.
+func TestSequenceLateEventDoesNotAdvanceChain(t *testing.T) {
+	const ms = time.Millisecond
+
+	for _, tt := range []struct{ name, condition string }{
+		{"unlinked", `
+			sequence
+			  maxspan 1m
+			  |evt.name = 'CreateProcess'|
+			  |evt.name = 'CreateFile'|
+			  |evt.name = 'Connect'|`},
+		{"joined by link", `
+			sequence
+			  maxspan 1m
+			  by ps.pid
+			  |evt.name = 'CreateProcess'|
+			  |evt.name = 'CreateFile'|
+			  |evt.name = 'Connect'|`},
+		{"bound fields", `
+			sequence
+			  maxspan 1m
+			  |evt.name = 'CreateProcess'| as e1
+			  |evt.name = 'CreateFile' and ps.pid = $e1.ps.pid| as e2
+			  |evt.name = 'Connect' and ps.pid = $e2.ps.pid|`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rule := seqRule(t, tt.condition)
+			at := func(typ event.Type, d time.Duration) *event.Event {
+				return makeEvent(typ, 1, testutil.WithOffset(d))
+			}
+			e1, e2, e3 := at(event.CreateProcess, 10*ms), at(event.CreateFile, 20*ms), at(event.Connect, 30*ms)
+
+			for _, e := range []*event.Event{
+				e1,
+				at(event.CreateFile, 9*ms), // precedes the first step
+				e2,
+				at(event.Connect, 15*ms), // precedes the second step
+			} {
+				_, ok := evalSeq(rule, e)
+				require.False(t, ok)
+				// the late event leaves the chain waiting for the events to come
+				require.Equal(t, 1, pendingSeq(rule))
+			}
+
+			evts, ok := evalSeq(rule, e3)
+			require.True(t, ok)
+			requireMatch(t, []*event.Event{e1, e2, e3}, evts)
+		})
+	}
+}
+
+// The order of the events that share the timestamp is not known, so the order of delivery decides.
+func TestSequenceEqualTimestampsAdvanceChain(t *testing.T) {
+	rule := seqRule(t, `
+		sequence
+		  maxspan 1s
+		  |evt.name = 'CreateProcess'|
+		  |evt.name = 'CreateFile'|
+	`)
+	e1, e2 := makeEvent(event.CreateProcess, 1), makeEvent(event.CreateFile, 1)
+	_, ok := evalSeq(rule, e1)
+	require.False(t, ok)
+	evts, ok := evalSeq(rule, e2)
+	require.True(t, ok)
+	requireMatch(t, []*event.Event{e1, e2}, evts)
+}
+
 func TestSequenceThreeSteps(t *testing.T) {
 	rule := seqRule(t, `
 		sequence
@@ -436,11 +504,11 @@ func TestSequenceSweepDropsExpiredChains(t *testing.T) {
 	_, _ = evalSeq(rule, makeEvent(event.CreateFile, 1, testutil.WithTimestamp(now.Add(31*time.Second))))
 	require.Equal(t, 2, pendingSeq(rule))
 
-	rule.Sweep(now.Add(59 * time.Second))
+	rule.Sweep(now.Add(59 * time.Second).UnixNano())
 	require.Equal(t, 2, pendingSeq(rule), "the chains are within the maxspan")
 
 	// the chain is dropped from whichever stage it occupies
-	rule.Sweep(now.Add(61 * time.Second))
+	rule.Sweep(now.Add(61 * time.Second).UnixNano())
 	require.Equal(t, 1, pendingSeq(rule))
 	_, ok := evalSeq(rule, makeEvent(event.Connect, 1, testutil.WithTimestamp(now.Add(62*time.Second))))
 	assert.False(t, ok)
@@ -457,7 +525,7 @@ func TestSequenceSweepWithoutMaxSpan(t *testing.T) {
 		  |evt.name = 'CreateFile'| by ps.pid
 	`)
 	_, _ = evalSeq(rule, makeEvent(event.CreateProcess, 1))
-	rule.Sweep(time.Now().Add(24 * time.Hour))
+	rule.Sweep(time.Now().Add(24 * time.Hour).UnixNano())
 	assert.Equal(t, 1, pendingSeq(rule))
 }
 
@@ -784,7 +852,7 @@ func TestSequenceBoundEqualityIndex(t *testing.T) {
 	evts, ok := evalSeq(rule, mk(event.CreateFile, "target.exe", 7, 2*time.Millisecond))
 	require.True(t, ok)
 	assert.Equal(t, uint32(7), evts[0].PS.PID)
-	assert.Zero(t, evts[0].Timestamp.Compare(testutil.BaseTime()), "the oldest chain is picked")
+	assert.Equal(t, testutil.BaseTime().UnixNano(), evts[0].Timestamp, "the oldest chain is picked")
 	assert.Equal(t, 50, pendingSeq(rule))
 }
 

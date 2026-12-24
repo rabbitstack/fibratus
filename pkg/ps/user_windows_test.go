@@ -22,8 +22,10 @@ package ps
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"golang.org/x/sys/windows"
 )
 
 func newTestResolver() *UserResolver {
@@ -40,6 +42,38 @@ func TestUserResolverCachesSuccessfulLookups(t *testing.T) {
 	}
 
 	assert.Equal(t, 1, r.Len())
+}
+
+func TestUserResolverReadsCache(t *testing.T) {
+	var lookups []string
+	r := newTestResolver()
+	r.lookup = func(sid string) (string, error) {
+		lookups = append(lookups, sid)
+		if sid == "S-1-5-18" {
+			return `NT AUTHORITY\SYSTEM`, nil
+		}
+		return "", windows.ERROR_NONE_MAPPED
+	}
+
+	for range 3 {
+		assert.Equal(t, `NT AUTHORITY\SYSTEM`, r.GetUser("S-1-5-18"))
+		assert.Empty(t, r.GetUser("S-1-5-21"))
+	}
+	assert.Equal(t, []string{"S-1-5-18", "S-1-5-21"}, lookups)
+
+	// the domain controller may be reachable by now
+	r.usersCache.Add("S-1-5-21", account{retryAt: time.Now().Add(-time.Second)})
+	r.GetUser("S-1-5-21")
+	r.GetUser("S-1-5-21")
+	assert.Equal(t, []string{"S-1-5-18", "S-1-5-21", "S-1-5-21"}, lookups)
+}
+
+func BenchmarkUserResolver(b *testing.B) {
+	r := newTestResolver()
+	b.ReportAllocs()
+	for b.Loop() {
+		r.GetUser("S-1-5-18")
+	}
 }
 
 func TestUserResolverDistinguishesSIDs(t *testing.T) {

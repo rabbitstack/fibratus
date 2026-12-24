@@ -53,7 +53,6 @@ type opts struct {
 type Sensor struct {
 	*App
 	engine *ruleengine.RuleEngine
-	alerts *alertsender.Client
 }
 
 // NewSensor constructs a new sensor with the specified configuration and options.
@@ -74,16 +73,12 @@ func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
 		return nil, err
 	}
 
-	var (
-		engine *ruleengine.RuleEngine
-		alerts *alertsender.Client
-	)
+	var engine *ruleengine.RuleEngine
 	if cfg.Rules.Enabled {
-		alerts = alertsender.NewClient()
-		alerts.Start()
+		app.alerts = alertsender.NewClient()
 		engine = ruleengine.NewRuleEngine(cfg.Rules, app.probe,
 			ruleengine.WithModel(rulemodel.New(rulemodel.WithProcessSnapshotter(psnap))),
-			ruleengine.WithAlertSender(alerts),
+			ruleengine.WithAlertSender(app.alerts),
 			ruleengine.WithSupervisor(supervisor))
 		// the engine applies the rule set to the probe, so the kernel
 		// programs are attached for the events the rules need
@@ -98,7 +93,7 @@ func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
 		return nil, err
 	}
 
-	s = &Sensor{App: app, engine: engine, alerts: alerts}
+	s = &Sensor{App: app, engine: engine}
 
 	return s, nil
 }
@@ -116,6 +111,9 @@ func (s *Sensor) Run() error {
 	if err := alertsender.LoadAll(s.config.Alertsenders); err != nil {
 		return err
 	}
+	if s.alerts != nil {
+		s.alerts.Start()
+	}
 
 	s.server.Start()
 
@@ -129,12 +127,7 @@ func (s *Sensor) Run() error {
 
 // Shutdown is responsible for tearing down everything gracefully.
 func (s *Sensor) Shutdown() error {
-	errs := s.close()
-	// the alerts of the matches flushed by the probe are delivered
-	if s.alerts != nil {
-		s.alerts.Close()
-	}
-	return multierror.Wrap(errs...)
+	return multierror.Wrap(s.close()...)
 }
 
 // CLI is the interactive application. It streams the event flow to the output sinks.

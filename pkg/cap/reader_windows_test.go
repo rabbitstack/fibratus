@@ -53,7 +53,7 @@ func TestRead(t *testing.T) {
 		select {
 		case evt := <-evtsc:
 			require.NotNil(t, evt)
-			require.True(t, evt.Seq > 0)
+			require.True(t, evt.Num > 0)
 			i++
 			if i == 90 {
 				cancel()

@@ -239,3 +239,31 @@ func TestReadFileWithPredicateReusesBuffer(t *testing.T) {
 	require.Equal(t, payload(5000), b)
 	require.Same(t, &dst[:1][0], &b[0])
 }
+
+func TestGetFileStamp(t *testing.T) {
+	path := writeTemp(t, []byte("hello"))
+	stamp, err := GetFileStamp(path)
+	require.NoError(t, err)
+
+	// reading the file isn't a change
+	_, err = os.ReadFile(path)
+	require.NoError(t, err)
+	again, err := GetFileStamp(path)
+	require.NoError(t, err)
+	require.Equal(t, stamp, again)
+
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	// the change time moves with the system clock, which may tick only every 16 ms
+	time.Sleep(20 * time.Millisecond)
+	require.NoError(t, os.WriteFile(path, []byte("world"), 0600))
+	require.NoError(t, os.Chtimes(path, info.ModTime(), info.ModTime()))
+
+	changed, err := GetFileStamp(path)
+	require.NoError(t, err)
+	require.Equal(t, stamp.LastWriteTime, changed.LastWriteTime)
+	require.NotEqual(t, stamp, changed)
+
+	_, err = GetFileStamp(filepath.Join(t.TempDir(), "missing.bin"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}

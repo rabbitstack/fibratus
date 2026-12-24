@@ -20,6 +20,7 @@ package types
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -53,6 +54,31 @@ func TestStringShortIncludesIntegrityLevel(t *testing.T) {
 	assert.True(t, strings.Contains(child.StringShort(), "Integrity level: HIGH"))
 	parent.Parent = nil
 	assert.True(t, strings.Contains(parent.StringShort(), "Integrity level:"))
+}
+
+// The alerts and the outputs format the process on their own goroutines, while the
+// process state is still being completed and the parent can exit.
+func TestStringConcurrentAccess(t *testing.T) {
+	parent := &PS{PID: 1, Name: "explorer.exe"}
+	child := &PS{PID: 2, Name: "cmd.exe", Exe: "cmd.exe", Parent: parent}
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 200 {
+			assert.NotEmpty(t, child.String())
+			assert.NotEmpty(t, child.StringShort())
+			assert.NotEmpty(t, child.ExePath())
+		}
+	})
+	wg.Go(func() {
+		for i := range 200 {
+			child.AddModule(Module{Name: `C:\` + strings.Repeat("d", i) + `\cmd.exe`, BaseAddress: va.Address(i + 1)})
+			child.Merge(&PS{TokenIntegrityLevel: "HIGH"})
+			child.SetParent(nil)
+			child.SetParent(parent)
+		}
+	})
+	wg.Wait()
 }
 
 func TestMergeTokenAttributes(t *testing.T) {
@@ -235,6 +261,28 @@ func TestFindModuleByVaConcurrentIsDeduplicated(t *testing.T) {
 	assert.Len(t, ps.Modules, 1)
 }
 
+func TestFindModuleByVaIgnoresUnloadedModule(t *testing.T) {
+	old := queryLiveModules
+	defer func() { queryLiveModules = old }()
+	queryLiveModules = func(_ uint32) []sys.ProcessModule {
+		return []sys.ProcessModule{
+			{ModuleInfo: windows.ModuleInfo{BaseOfDll: 0x5000, SizeOfImage: 0x1000}, Name: `C:\Windows\System32\amsi.dll`},
+			{ModuleInfo: windows.ModuleInfo{BaseOfDll: 0x6000, SizeOfImage: 0x1000}, Name: `C:\Windows\System32\version.dll`},
+		}
+	}
+
+	// the address that triggers the query of the live modules
+	for _, addr := range []va.Address{0x5100, 0x9000} {
+		ps := &PS{PID: 1}
+		ps.FindModuleByVa(addr)
+
+		ps.RemoveModule(va.Address(0x5000))
+
+		assert.Nil(t, ps.FindModuleByVa(va.Address(0x5100)))
+		assert.NotNil(t, ps.FindModuleByVa(va.Address(0x6100)))
+	}
+}
+
 func TestHandlesAddRemove(t *testing.T) {
 	ps := &PS{PID: 1}
 	ps.AddHandle(htypes.Handle{Num: windows.Handle(1), Name: "a"})
@@ -275,9 +323,24 @@ func TestHandlesConcurrentAccess(t *testing.T) {
 
 func TestMmaps(t *testing.T) {
 	ps := &PS{PID: 1}
-	ps.AddMmap(Mmap{BaseAddress: va.Address(0x1000), File: "a"})
-	ps.AddMmap(Mmap{BaseAddress: va.Address(0x2000), File: "b"})
-	ps.AddMmap(Mmap{BaseAddress: va.Address(0x3000), File: "c"})
+	for i, file := range []string{"a", "b", "c"} {
+		added, ok := ps.AddMmap(Mmap{BaseAddress: va.Address((i + 1) * 0x1000), File: file}, 3)
+		assert.True(t, added)
+		assert.True(t, ok)
+	}
+
+	// the limit is reached
+	added, ok := ps.AddMmap(Mmap{BaseAddress: va.Address(0x4000), File: "d"}, 3)
+	assert.False(t, added)
+	assert.False(t, ok)
+	require.Len(t, ps.Mmaps, 3)
+
+	// a new view at the same address takes the place of the previous one
+	added, ok = ps.AddMmap(Mmap{BaseAddress: va.Address(0x3000), File: "e"}, 3)
+	assert.False(t, added)
+	assert.True(t, ok)
+	require.Len(t, ps.Mmaps, 3)
+	assert.Equal(t, "e", ps.FindMmap(va.Address(0x3000)).File)
 
 	full := ps.Mmaps
 
@@ -297,6 +360,22 @@ func TestMmaps(t *testing.T) {
 	assert.Len(t, ps.Mmaps, 2)
 }
 
+func BenchmarkMmaps(b *testing.B) {
+	for _, n := range []int{100, 1000, 4000} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			ps := &PS{PID: 1}
+			for i := range n {
+				ps.AddMmap(Mmap{BaseAddress: va.Address((i + 2) << 16)}, n+1)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				ps.AddMmap(Mmap{BaseAddress: va.Address(1 << 16)}, n+1)
+				ps.RemoveMmap(va.Address(1 << 16))
+			}
+		})
+	}
+}
+
 func TestMmapsConcurrentAccess(t *testing.T) {
 	ps := &PS{PID: 1}
 
@@ -306,7 +385,7 @@ func TestMmapsConcurrentAccess(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			addr := va.Address(i * 0x1000)
-			ps.AddMmap(Mmap{BaseAddress: addr})
+			ps.AddMmap(Mmap{BaseAddress: addr}, 32)
 			_ = ps.FindMmap(addr)
 			ps.RemoveMmap(addr)
 		}(i)
@@ -330,7 +409,7 @@ func TestModuleMutatorsReportChanges(t *testing.T) {
 	assert.True(t, ps.RemoveModule(0x1000))
 	assert.False(t, ps.RemoveModule(0x1000))
 
-	ps.AddMmap(Mmap{BaseAddress: 0x2000})
+	ps.AddMmap(Mmap{BaseAddress: 0x2000}, 1)
 	assert.True(t, ps.RemoveMmap(0x2000))
 	assert.False(t, ps.RemoveMmap(0x2000))
 }
@@ -390,6 +469,15 @@ func TestUUID(t *testing.T) {
 	}
 	tsUUID := uuid(bootid.Read(), uint32(os.Getpid()), now)
 	assert.True(t, ps2.UUID() > 0 && ps2.UUID() != tsUUID)
+}
+
+func TestOpen(t *testing.T) {
+	h, err := (&PS{PID: uint32(os.Getpid())}).Open()
+	require.NoError(t, err)
+	require.NoError(t, windows.CloseHandle(h))
+
+	_, err = (&PS{PID: 0x7ffffff0}).Open()
+	assert.ErrorIs(t, err, windows.ERROR_INVALID_PARAMETER)
 }
 
 func TestIsSeclogonSvc(t *testing.T) {

@@ -68,6 +68,7 @@ func TestEventSourceConfig(t *testing.T) {
 	assert.False(t, c.EventSource.HasDropType(event.CloseFile))
 
 	assert.Equal(t, 250*time.Millisecond, c.EventSource.FlushTimer)
+	assert.False(t, c.EventSource.TrackMmaps)
 }
 
 func TestBoostWorkerPriority(t *testing.T) {
@@ -91,7 +92,7 @@ func TestBoostWorkerPriority(t *testing.T) {
 	}
 }
 
-func TestBoostWorkerPrioritySchema(t *testing.T) {
+func TestBoolOptionsSchema(t *testing.T) {
 	var tests = []struct {
 		value any
 		valid bool
@@ -101,12 +102,14 @@ func TestBoostWorkerPrioritySchema(t *testing.T) {
 		{"yes", false},
 	}
 
-	for _, tt := range tests {
-		t.Run(fmt.Sprint(tt.value), func(t *testing.T) {
-			m := map[string]any{"eventsource": map[string]any{"boost-worker-priority": tt.value}}
-			valid, errs := validate(configSchema, m)
-			assert.Equal(t, tt.valid, valid, errs)
-		})
+	for _, option := range []string{"boost-worker-priority", "track-mmaps"} {
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("%s=%v", option, tt.value), func(t *testing.T) {
+				m := map[string]any{"eventsource": map[string]any{option: tt.value}}
+				valid, errs := validate(configSchema, m)
+				assert.Equal(t, tt.valid, valid, errs)
+			})
+		}
 	}
 }
 

@@ -545,6 +545,52 @@ func TestProcessEventDrops(t *testing.T) {
 		require.NoError(t, p.ProcessEvent(newRecord(t, windows.GUID{Data1: 1}, 0, 0, nil), pub))
 		assert.Empty(t, pub.events)
 	})
+
+	t.Run("registry key close", func(t *testing.T) {
+		pub := &fakePublisher{t: t}
+		rec := newRecord(t, event.RegistryEventGUID, event.RegCloseKeyID, 0, regOpenKeyBuf)
+
+		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+		require.NoError(t, p.ProcessEvent(rec, pub))
+		applyRules(t, p, "evt.name = 'RegOpenKey'")
+		require.NoError(t, p.ProcessEvent(rec, pub))
+		assert.Empty(t, pub.events)
+
+		cfg := testConfig()
+		cfg.CapFile = "events.cap"
+		require.NoError(t, newTestProbe(t, cfg, new(ps.SnapshotterMock)).ProcessEvent(rec, pub))
+		assert.Empty(t, pub.events, "the replay of the capture ignores the event too")
+	})
+}
+
+func TestProcessEventMmapRundown(t *testing.T) {
+	var tests = []struct {
+		name       string
+		trackMmaps bool
+		capFile    string
+		published  int
+	}{
+		{"not tracked", false, "", 0},
+		{"tracked", true, "", 1},
+		{"capture", false, "events.cap", 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.EventSource.TrackMmaps = tt.trackMmaps
+			cfg.CapFile = tt.capFile
+			p := newTestProbe(t, cfg, new(ps.SnapshotterMock))
+			pub := &fakePublisher{t: t, skipParse: true}
+
+			require.NoError(t, p.ProcessEvent(fileRecord(t, event.MapViewSectionRundownID, make([]byte, 48)), pub))
+			assert.Len(t, pub.events, tt.published)
+
+			require.NoError(t, p.ProcessEvent(fileRecord(t, event.MapViewOfSectionID, make([]byte, 48)), pub))
+			require.NoError(t, p.ProcessEvent(fileRecord(t, event.UnmapViewOfSectionID, make([]byte, 48)), pub))
+			assert.Len(t, pub.events, tt.published+2)
+		})
+	}
 }
 
 func TestProcessEventPublisherError(t *testing.T) {
@@ -602,15 +648,16 @@ func TestProcessEventBoundsIORequests(t *testing.T) {
 func TestProcessEventFileState(t *testing.T) {
 	p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
 	pub := &fakePublisher{t: t}
-	const object = uint64(0xffffa00012345678)
+	const object, fcb = uint64(0xffffa00012345678), uint64(0xffffb00012345678)
 
-	require.NoError(t, p.ProcessEvent(fileRecord(t, event.FileRundownID, le(object, amcachePath)), pub))
+	require.NoError(t, p.ProcessEvent(fileRecord(t, event.FileRundownID, le(fcb, amcachePath)), pub))
 
-	require.Contains(t, p.filePathResolver, object)
-	assert.Equal(t, fs.GetDevMapper().Convert(amcachePath), p.filePathResolver[object].Path)
-	assert.Equal(t, fs.Regular, p.filePathResolver[object].Type)
+	require.Contains(t, p.rundownFiles, fcb)
+	assert.Equal(t, fs.GetDevMapper().Convert(amcachePath), p.rundownFiles[fcb].Path)
+	assert.Equal(t, fs.Regular, p.rundownFiles[fcb].Type)
 	assert.Equal(t, uint32(1), p.stats.FileRundowns.Load())
 
+	p.filePathResolver[object] = FileInfo{Path: `C:\Temp\data.bin`, Type: fs.Regular}
 	p.enqueuedDeleteOnClose[object] = ioRequest{}
 	require.NoError(t, p.ProcessEvent(fileRecord(t, event.CloseFileID, le(uint64(0), object)), pub))
 
@@ -784,6 +831,43 @@ func TestCompleteIORequestReparse(t *testing.T) {
 	}
 }
 
+func TestCompleteIORequestTracksOpenedFiles(t *testing.T) {
+	const irp, object = uint64(0x10), uint64(0x20)
+	path := fs.GetDevMapper().Convert(amcachePath)
+
+	tests := []struct {
+		name    string
+		status  windows.NTStatus
+		tracked bool
+	}{
+		{"opened", windows.STATUS_SUCCESS, true},
+		{"opened with informational status", windows.STATUS_OPLOCK_BREAK_IN_PROGRESS, true},
+		{"missing file", windows.STATUS_OBJECT_NAME_NOT_FOUND, false},
+		{"access denied", windows.STATUS_ACCESS_DENIED, false},
+		{"stopped on symlink", windows.STATUS_STOPPED_ON_SYMLINK, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+			pub := &fakePublisher{t: t}
+			// the address belonged to another file whose close event was lost
+			p.filePathResolver[object] = FileInfo{Path: `C:\Temp\stale.txt`, Type: fs.Regular}
+
+			require.NoError(t, p.ProcessEvent(createFileRecord(t, createFileBuf(irp, object, 0, amcachePath)), pub))
+			require.NoError(t, p.ProcessEvent(fileOpEndRecord(t, irp, windows.FILE_OPEN, uint32(tt.status)), pub))
+
+			require.Len(t, pub.events, 1, "the failed opens are published too")
+			assert.Equal(t, path, pub.events[0].GetParamAsString(params.FilePath))
+			if tt.tracked {
+				assert.Equal(t, path, p.filePathResolver[object].Path)
+			} else {
+				assert.Empty(t, p.filePathResolver)
+			}
+		})
+	}
+}
+
 func TestIORequestCallstack(t *testing.T) {
 	want := stackwalkRecord(t, stackwalkBuf).ReadCallstack(16)
 
@@ -942,6 +1026,36 @@ func TestFileInfoFromFCB(t *testing.T) {
 		assert.Zero(t, p.stats.FileObjectsUnresolved.Load())
 	})
 
+	t.Run("file opened before the trace starts", func(t *testing.T) {
+		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+		pub := &fakePublisher{t: t}
+
+		// the rundown identifies the file by its FCB, so the file object is never seen
+		require.NoError(t, p.ProcessEvent(fileRecord(t, event.FileRundownID, le(key, amcachePath)), pub))
+		require.NoError(t, p.ProcessEvent(read(t, object), pub))
+
+		require.Len(t, pub.events, 1)
+		assert.Equal(t, fs.GetDevMapper().Convert(amcachePath), pub.events[0].GetParamAsString(params.FilePath))
+		assert.Zero(t, p.stats.FileObjectsUnresolved.Load())
+	})
+
+	t.Run("reused FCB of the rundown file", func(t *testing.T) {
+		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+		pub := &fakePublisher{t: t}
+		p.filePathResolver[object] = FileInfo{Path: path, Type: fs.Regular}
+
+		require.NoError(t, p.ProcessEvent(fileRecord(t, event.FileRundownID, le(key, amcachePath)), pub))
+		require.NoError(t, p.ProcessEvent(read(t, object), pub))
+		// forget the recent FCBs, so only the rundown is left
+		p.fcbPathResolver.Purge()
+		require.NoError(t, p.ProcessEvent(read(t, 0x99), pub))
+
+		require.Len(t, pub.events, 2)
+		for _, e := range pub.events {
+			assert.Equal(t, path, e.GetParamAsString(params.FilePath))
+		}
+	})
+
 	t.Run("unresolved", func(t *testing.T) {
 		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
 		pub := &fakePublisher{t: t}
@@ -982,6 +1096,102 @@ func TestFileInfoFromFCB(t *testing.T) {
 	})
 }
 
+func TestFileInfoOfSectionViews(t *testing.T) {
+	const object, key, base = uint64(0x20), uint64(0x30), uint64(0x7ffb313c0000)
+	const path = `C:\Program Files\App\app.dll`
+
+	view := func(t *testing.T, opcode uint8, typ uint32) *etw.EventRecord {
+		// view base, file key, extra info, size, offset, process id
+		return fileRecord(t, opcode, le(base, key, uint64(typ)<<52, uint64(0x20000), uint64(0), uint32(100)))
+	}
+	cleanup := func(t *testing.T, object uint64) *etw.EventRecord {
+		return fileRecord(t, event.CleanupFileID, le(uint64(1), object, key, uint32(1)))
+	}
+	process := func(t *testing.T, p *Probe, recs ...*etw.EventRecord) []string {
+		pub := &fakePublisher{t: t}
+		for _, rec := range recs {
+			require.NoError(t, p.ProcessEvent(rec, pub))
+		}
+		paths := make([]string, 0, len(pub.events))
+		for _, e := range pub.events {
+			paths = append(paths, e.GetParamAsString(params.FilePath))
+		}
+		return paths
+	}
+
+	t.Run("file opened before the trace starts", func(t *testing.T) {
+		for _, typ := range []uint32{va.SectionData, va.SectionImage, va.SectionImageNoExecute} {
+			p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+			p.rundownFiles[key] = FileInfo{Path: path, Type: fs.Regular}
+
+			paths := process(t, p, view(t, event.MapViewOfSectionID, typ), view(t, event.UnmapViewOfSectionID, typ))
+
+			assert.Equal(t, []string{path, path}, paths, "section type %#x", typ)
+			assert.Zero(t, p.stats.FileObjectsUnresolved.Load())
+		}
+	})
+
+	t.Run("image mapped before its file is closed", func(t *testing.T) {
+		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+		p.filePathResolver[object] = FileInfo{Path: path, Type: fs.Regular}
+
+		// the loader opens the file, maps the image, and closes the file handle
+		paths := process(t, p, view(t, event.MapViewOfSectionID, va.SectionImage), cleanup(t, object))
+		assert.Equal(t, []string{""}, paths)
+		assert.Equal(t, uint64(1), p.stats.FileObjectsUnresolved.Load())
+
+		// the files accessed in the meantime don't evict the image
+		for i := uint64(1); i <= 5000; i++ {
+			p.setFileByFCB(key+i, FileInfo{Path: `C:\Temp\data.bin`})
+		}
+		paths = process(t, p, view(t, event.UnmapViewOfSectionID, va.SectionImage), view(t, event.MapViewOfSectionID, va.SectionImage))
+		assert.Equal(t, []string{path, path}, paths)
+	})
+
+	t.Run("reused FCB", func(t *testing.T) {
+		known := map[string]func(*Probe, FileInfo){
+			"rundown": func(p *Probe, f FileInfo) { p.rundownFiles[key] = f },
+			"file":    func(p *Probe, f FileInfo) { p.fcbPathResolver.Add(key, f) },
+			"image":   func(p *Probe, f FileInfo) { p.imagePathResolver.Add(key, f) },
+		}
+		for name, add := range known {
+			p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+			add(p, FileInfo{Path: `C:\Temp\gone.dll`, Type: fs.Regular})
+			p.filePathResolver[object] = FileInfo{Path: path, Type: fs.Regular}
+
+			paths := process(t, p, cleanup(t, object), view(t, event.UnmapViewOfSectionID, va.SectionImage))
+
+			assert.Equal(t, []string{path}, paths, name)
+		}
+	})
+
+	t.Run("view that isn't backed by a file", func(t *testing.T) {
+		for _, typ := range []uint32{va.SectionPagefile, va.SectionPhysical} {
+			p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+			p.rundownFiles[key] = FileInfo{Path: path, Type: fs.Regular}
+
+			paths := process(t, p, view(t, event.MapViewOfSectionID, typ))
+
+			assert.Equal(t, []string{""}, paths, "section type %#x", typ)
+			assert.Zero(t, p.stats.FileObjectsUnresolved.Load())
+		}
+	})
+
+	t.Run("view without the FCB", func(t *testing.T) {
+		p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+		p.filePathResolver[object] = FileInfo{Path: path, Type: fs.Regular}
+		image := le(base, uint64(0), uint64(va.SectionImage)<<52, uint64(0x20000), uint64(0), uint32(100))
+
+		paths := process(t, p,
+			fileRecord(t, event.FileRundownID, le(uint64(0), amcachePath)),
+			fileRecord(t, event.MapViewOfSectionID, image),
+			fileRecord(t, event.CleanupFileID, le(uint64(1), object, uint64(0), uint32(1))),
+			fileRecord(t, event.UnmapViewOfSectionID, image))
+
+		assert.Equal(t, []string{"", ""}, paths)
+	})
+}
+
 // TestProcessEventThroughPipeline exercises the real publisher, pipeline and
 // sink with the CreateFile request lifecycle.
 func TestProcessEventThroughPipeline(t *testing.T) {
@@ -1001,7 +1211,7 @@ func TestProcessEventThroughPipeline(t *testing.T) {
 // would silently lose the attributes. The given parameters replace the slots with
 // the same name or are appended.
 func newEvent(typ event.Type, pid uint32, pars ...event.Param) *event.Event {
-	e := &event.Event{Type: typ, PID: pid, Timestamp: baseTime}
+	e := &event.Event{Type: typ, PID: pid, Timestamp: baseTime.UnixNano()}
 	e.Params = e.Params.Init(typ)
 	for _, par := range pars {
 		if i := e.Params.Index(par.Name()); i >= 0 {
@@ -1065,6 +1275,7 @@ func TestHandleEventDispatch(t *testing.T) {
 		for _, capFile := range []string{"", "events.cap"} {
 			cfg := testConfig()
 			cfg.CapFile = capFile
+			cfg.EventSource.TrackMmaps = true
 			p, h, psnap := newHandlerProbe(t, cfg)
 			psnap.On("AddMmap", mock.Anything, mock.Anything)
 
@@ -1152,7 +1363,7 @@ func TestHandleEventStackEnrichment(t *testing.T) {
 	// ts, pid, tid, return addresses
 	stackwalk := func(e *event.Event) *event.Event {
 		s := &event.Event{}
-		require.NoError(t, s.Parse(stackwalkRecord(t, le(e.RawTimestamp(), e.PID, e.Tid, uint64(0x1000), uint64(0x2000))), &event.ParamDecoder{}))
+		require.NoError(t, s.Parse(stackwalkRecord(t, le(e.SystemTime(), e.PID, e.Tid, uint64(0x1000), uint64(0x2000))), &event.ParamDecoder{}))
 		return s
 	}
 
@@ -1199,7 +1410,7 @@ func TestHandleEventStackEnrichment(t *testing.T) {
 		require.NoError(t, p.handleEvent(newEvent(event.CreateFile, 100)))
 
 		later := newEvent(event.ReadFile, 100)
-		later.Timestamp = baseTime.Add(maxStackWait)
+		later.Timestamp = baseTime.Add(maxStackWait).UnixNano()
 		require.NoError(t, p.handleEvent(later))
 
 		require.Len(t, h.events, 2)
@@ -1288,7 +1499,9 @@ func TestHandleEventProcessState(t *testing.T) {
 	})
 
 	t.Run("view of section", func(t *testing.T) {
-		p, _, psnap := newHandlerProbe(t, testConfig())
+		cfg := testConfig()
+		cfg.EventSource.TrackMmaps = true
+		p, _, psnap := newHandlerProbe(t, cfg)
 		psnap.On("AddMmap", uint32(100), mock.Anything).Once()
 		psnap.On("RemoveMmap", uint32(100), va.Address(0x5000)).Once()
 		view := event.NewParam(params.FileViewBase, params.Address, params.U64(0x5000))
@@ -1296,6 +1509,18 @@ func TestHandleEventProcessState(t *testing.T) {
 		require.NoError(t, p.handleEvent(newEvent(event.MapViewOfSection, 100, view, pidParam(100))))
 		require.NoError(t, p.handleEvent(newEvent(event.UnmapViewOfSection, 100, view)))
 		psnap.AssertExpectations(t)
+
+		// the process that is being created doesn't have an id yet
+		require.NoError(t, p.handleEvent(newEvent(event.MapViewOfSection, 0, view, pidParam(0))))
+		psnap.AssertNumberOfCalls(t, "AddMmap", 1)
+
+		// the events are still delivered if the mappings are not tracked
+		p, h, psnap := newHandlerProbe(t, testConfig())
+		require.NoError(t, p.handleEvent(newEvent(event.MapViewOfSection, 100, view, pidParam(100))))
+		require.NoError(t, p.handleEvent(newEvent(event.UnmapViewOfSection, 100, view)))
+		assert.Len(t, h.events, 2)
+		psnap.AssertNotCalled(t, "AddMmap", mock.Anything, mock.Anything)
+		psnap.AssertNotCalled(t, "RemoveMmap", mock.Anything, mock.Anything)
 	})
 }
 

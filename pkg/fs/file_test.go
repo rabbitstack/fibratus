@@ -29,10 +29,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -440,6 +442,125 @@ func TestDoRequestAsyncIsNoopWhenAlreadyCached(t *testing.T) {
 	}
 }
 
+func TestDoRequestDeferred(t *testing.T) {
+	exe := writeTestFile(t, "app.exe", realPE(t))
+	gone := filepath.Join(t.TempDir(), "gone.tmp")
+
+	var tests = []struct {
+		name   string
+		path   string
+		events func(s *FileMetadataStore)
+		cached bool
+		errs   int64
+	}{
+		{"file stays", exe, func(s *FileMetadataStore) {
+			s.DoRequestDeferred(exe)
+		}, true, 0},
+		{"file is deleted", gone, func(s *FileMetadataStore) {
+			s.DoRequestDeferred(gone)
+			time.Sleep(settleTime / 2)
+			s.RemoveFile(gone)
+		}, false, 0},
+		{"file is created again", exe, func(s *FileMetadataStore) {
+			s.DoRequestDeferred(exe)
+			s.RemoveFile(exe)
+			s.DoRequestDeferred(exe)
+		}, true, 0},
+		{"file vanishes", gone, func(s *FileMetadataStore) {
+			s.DoRequestDeferred(gone)
+		}, false, 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newTestStore()
+				defer s.Close()
+				errs := parseErrorTotal()
+
+				tt.events(s)
+				synctest.Wait()
+				if _, ok := cachedEntry(s, tt.path); ok {
+					t.Error("the request must be held back")
+				}
+
+				time.Sleep(2 * settleTime)
+				synctest.Wait()
+				if _, ok := cachedEntry(s, tt.path); ok != tt.cached {
+					t.Errorf("cached=%t, want %t", ok, tt.cached)
+				}
+				if got := parseErrorTotal() - errs; got != tt.errs {
+					t.Errorf("got %d failed parses, want %d", got, tt.errs)
+				}
+				s.pending.Range(func(path, _ any) bool {
+					t.Errorf("%v is still pending", path)
+					return true
+				})
+			})
+		})
+	}
+}
+
+// The rule that needs the metadata of the created file doesn't wait for the deferred request.
+func TestDoRequestDoesNotWaitForDeferred(t *testing.T) {
+	exe := writeTestFile(t, "app.exe", realPE(t))
+	synctest.Test(t, func(t *testing.T) {
+		s := newTestStore()
+		defer s.Close()
+
+		start := time.Now()
+		s.DoRequestDeferred(exe)
+		if f := s.DoRequest(exe); f == nil || !f.IsExecutable {
+			t.Errorf("unexpected metadata %+v", f)
+		}
+		if d := time.Since(start); d != 0 {
+			t.Errorf("waited for %v", d)
+		}
+	})
+}
+
+// The files created faster than their requests can be held back aren't left out.
+func TestDoRequestDeferredOverflow(t *testing.T) {
+	exe := writeTestFile(t, "app.exe", realPE(t))
+	synctest.Test(t, func(t *testing.T) {
+		s := newTestStore()
+		defer s.Close()
+		drops := fsMetadataAsyncRequestDrops.Value()
+
+		// the request being held back is out of the queue
+		s.DoRequestDeferred("0.tmp")
+		synctest.Wait()
+		for i := range metadataStoreQueueSize {
+			s.DoRequestDeferred(strconv.Itoa(i+1) + ".tmp")
+		}
+		s.DoRequestDeferred(exe)
+		synctest.Wait()
+
+		if _, ok := cachedEntry(s, exe); !ok {
+			t.Error("the workers didn't get the request")
+		}
+		if got := fsMetadataAsyncRequestDrops.Value() - drops; got != 0 {
+			t.Errorf("got %d drops, want 0", got)
+		}
+	})
+}
+
+func TestDoRequestDeferredDropsWhenQueuesFull(t *testing.T) {
+	// nothing takes the requests out of the queues
+	s := &FileMetadataStore{requests: make(chan Request, 1), deferred: make(chan Request, 1)}
+	drops := fsMetadataAsyncRequestDrops.Value()
+
+	for _, path := range []string{"1.tmp", "2.tmp", "3.tmp"} {
+		s.DoRequestDeferred(path)
+	}
+	if got := fsMetadataAsyncRequestDrops.Value() - drops; got != 1 {
+		t.Errorf("got %d drops, want 1", got)
+	}
+	if _, ok := s.pending.Load("3.tmp"); ok {
+		t.Error("the dropped request blocks the next one")
+	}
+}
+
 func TestDoRequestConcurrentSameFileSingleflight(t *testing.T) {
 	path := system32(t, "version.dll")
 
@@ -578,7 +699,7 @@ func TestCloseStopsWorkersAndPurger(t *testing.T) {
 func cachedEntry(s *FileMetadataStore, path string) (*FileInfo, bool) {
 	s.mux.RLock()
 	defer s.mux.RUnlock()
-	f, ok := s.files[s.normalizePath(path)]
+	f, ok := s.files[storeKey(s.normalizePath(path))]
 	return f, ok
 }
 
@@ -781,6 +902,39 @@ func TestDoRequestBadNTSignatureCachedNegative(t *testing.T) {
 	if e, ok := cachedEntry(s, p); !ok || !e.negative {
 		t.Fatalf("expected negative cache entry, got (%+v, %v)", e, ok)
 	}
+}
+
+func TestOutlierPathsAreNotKept(t *testing.T) {
+	dir := t.TempDir()
+	for len(dir) <= maxKeyLen {
+		dir = filepath.Join(dir, strings.Repeat("d", 200))
+	}
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	// the paths differ only past the limit
+	exe, txt := filepath.Join(dir, "app.exe"), filepath.Join(dir, "app.txt")
+	require.NoError(t, os.WriteFile(exe, realPE(t), 0644))
+	require.NoError(t, os.WriteFile(txt, bytes.Repeat([]byte("x"), 4096), 0644))
+
+	s := newTestStore()
+	defer s.Close()
+
+	assert.Nil(t, s.DoRequest(txt))
+	f := s.DoRequest(exe)
+	require.NotNil(t, f)
+	assert.True(t, f.IsExecutable)
+
+	assert.Len(t, s.files, 2)
+	for key := range s.files {
+		assert.LessOrEqual(t, len(key), maxKeyLen)
+	}
+
+	// the metadata is served from the store until the file changes
+	require.NoError(t, os.Remove(exe))
+	assert.Same(t, f, s.DoRequest(exe))
+	s.RemoveFile(exe)
+	assert.Nil(t, s.DoRequest(exe))
+	_, ok := cachedEntry(s, txt)
+	assert.True(t, ok)
 }
 
 func TestNegativeEntryServedUntilInvalidated(t *testing.T) {
@@ -1072,4 +1226,25 @@ func BenchmarkParsePE(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// The files that are deleted right after they were created are never read.
+func BenchmarkDeletedFile(b *testing.B) {
+	path := filepath.Join(b.TempDir(), "gone.tmp")
+	s := newTestStore()
+	defer s.Close()
+
+	b.Run("read", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			s.resolve(Request{Path: path})
+		}
+	})
+	b.Run("withdrawn", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			s.DoRequestDeferred(path)
+			s.RemoveFile(path)
+		}
+	})
 }

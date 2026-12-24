@@ -41,7 +41,9 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/rules"
+	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/util/testutil"
+	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
@@ -175,10 +177,10 @@ func TestEngineWithoutActionImplementations(t *testing.T) {
 	startEngine(t, e)
 
 	proc := &event.Event{
-		Type:     event.CreateProcess,
-		PID:      859,
-		Params:   event.Params{},
-		Metadata: make(map[event.MetadataKey]any),
+		Type:   event.CreateProcess,
+		PID:    859,
+		Params: event.Params{},
+		Tags:   make(map[string]string),
 	}
 	netevt := &event.Event{
 		Type: event.Recv,
@@ -186,7 +188,7 @@ func TestEngineWithoutActionImplementations(t *testing.T) {
 		Params: event.ParamsOf(
 			event.NewParam(params.NetDport, params.Uint16, params.U16(uint16(443))),
 		),
-		Metadata: make(map[event.MetadataKey]any),
+		Tags: make(map[string]string),
 	}
 
 	require.NoError(t, e.HandleEvent(proc))
@@ -371,17 +373,17 @@ func TestEngineRunsSequenceRuleFromFile(t *testing.T) {
 		Name: "firefox.exe",
 		Exe:  "C:\\Program Files\\Mozilla Firefox\\firefox.exe",
 	}
-	e1 := testutil.MakeEvent(event.CreateProcess, testutil.WithSeq(1), testutil.WithPS(firefox),
+	e1 := testutil.MakeEvent(event.CreateProcess, testutil.WithNum(1), testutil.WithPS(firefox),
 		testutil.WithParams(
 			event.NewParam(params.ProcessID, params.PID, params.U32(2243)),
 			event.NewParam(params.ProcessName, params.String, params.Str("firefox.exe")),
 		))
-	e2 := testutil.MakeEvent(event.CreateFile, testutil.WithSeq(2), testutil.WithOffset(250*time.Millisecond), testutil.WithPS(firefox),
+	e2 := testutil.MakeEvent(event.CreateFile, testutil.WithNum(2), testutil.WithOffset(250*time.Millisecond), testutil.WithPS(firefox),
 		testutil.WithParams(
 			event.NewParam(params.FilePath, params.String, params.Str("C:\\Temp\\dropper.exe")),
 			event.NewParam(params.FileOperation, params.Enum, params.U32(2), params.WithEnum(fs.FileCreateDispositions)),
 		))
-	e3 := testutil.MakeEvent(event.Connect, testutil.WithSeq(4), testutil.WithOffset(time.Second), testutil.WithPS(firefox),
+	e3 := testutil.MakeEvent(event.Connect, testutil.WithNum(4), testutil.WithOffset(time.Second), testutil.WithPS(firefox),
 		testutil.WithParams(
 			event.NewParam(params.NetDIP, params.IPv4, params.IPAddr(net.ParseIP("10.0.2.3"))),
 		))
@@ -484,12 +486,12 @@ func TestEngineKillActionOnSequenceRule(t *testing.T) {
 	cmd, started, exited := startVictim(t)
 	pid := uint32(cmd.Process.Pid)
 	ps := testutil.MakePS(pid, "seqvictim.exe")
-	e1 := testutil.MakeEvent(event.CreateProcess, testutil.WithSeq(1), testutil.WithTimestamp(started), testutil.WithPID(pid), testutil.WithPS(ps),
+	e1 := testutil.MakeEvent(event.CreateProcess, testutil.WithNum(1), testutil.WithTimestamp(started), testutil.WithPID(pid), testutil.WithPS(ps),
 		testutil.WithParams(
 			event.NewParam(params.ProcessID, params.PID, params.U32(pid)),
 			event.NewParam(params.ProcessName, params.String, params.Str("seqvictim.exe")),
 		))
-	e2 := testutil.MakeEvent(event.CreateFile, testutil.WithSeq(2), testutil.WithTimestamp(started.Add(100*time.Millisecond)), testutil.WithPID(pid), testutil.WithPS(ps),
+	e2 := testutil.MakeEvent(event.CreateFile, testutil.WithNum(2), testutil.WithTimestamp(started.Add(100*time.Millisecond)), testutil.WithPID(pid), testutil.WithPS(ps),
 		testutil.WithParams(event.NewParam(params.FilePath, params.String, params.Str("C:\\Temp\\dropper.exe"))))
 
 	// the first step alone doesn't complete the sequence
@@ -520,7 +522,7 @@ func TestEngineSimpleAndSequenceRulesTogether(t *testing.T) {
 	sp, qp := uint32(simple.Process.Pid), uint32(seq.Process.Pid)
 
 	createProcess := func(pid uint32, name string, started time.Time, seqNo uint64) *event.Event {
-		return testutil.MakeEvent(event.CreateProcess, testutil.WithSeq(seqNo), testutil.WithTimestamp(started), testutil.WithPID(pid),
+		return testutil.MakeEvent(event.CreateProcess, testutil.WithNum(seqNo), testutil.WithTimestamp(started), testutil.WithPID(pid),
 			testutil.WithPS(testutil.MakePS(pid, name)),
 			testutil.WithParams(
 				event.NewParam(params.ProcessID, params.PID, params.U32(pid)),
@@ -536,7 +538,7 @@ func TestEngineSimpleAndSequenceRulesTogether(t *testing.T) {
 	require.Len(t, fa.alerts, 1)
 	assert.Equal(t, "Kill victim process", fa.alerts[0].Title)
 
-	dropper := testutil.MakeEvent(event.CreateFile, testutil.WithSeq(3), testutil.WithTimestamp(seqStarted.Add(100*time.Millisecond)),
+	dropper := testutil.MakeEvent(event.CreateFile, testutil.WithNum(3), testutil.WithTimestamp(seqStarted.Add(100*time.Millisecond)),
 		testutil.WithPID(qp), testutil.WithPS(testutil.MakePS(qp, "seqvictim.exe")),
 		testutil.WithParams(event.NewParam(params.FilePath, params.String, params.Str("C:\\Temp\\dropper.exe"))))
 	require.NoError(t, e.HandleEvent(dropper))
@@ -628,6 +630,24 @@ func openProcess(ps *types.PS, target string, mask uint32) *event.Event {
 func loadModule(ps *types.PS, path string) *event.Event {
 	return testutil.MakeEvent(event.LoadModule, testutil.WithPS(ps), testutil.WithParams(
 		event.NewParam(params.ModulePath, params.DOSPath, params.Str(path)),
+	))
+}
+
+func loadExecutable(ps *types.PS, path string, base uint64) *event.Event {
+	return testutil.MakeEvent(event.LoadModule, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.ModulePath, params.DOSPath, params.Str(path)),
+		event.NewParam(params.ModuleBase, params.Address, params.U64(base)),
+	))
+}
+
+// unmapImage unmaps the executable view of the image section.
+func unmapImage(ps *types.PS, path string, base uint64) *event.Event {
+	return testutil.MakeEvent(event.UnmapViewOfSection, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.FilePath, params.Path, params.Str(path)),
+		event.NewParam(params.FileViewBase, params.Address, params.U64(base)),
+		event.NewParam(params.FileViewSize, params.Uint64, params.U64(0x100000)),
+		event.NewParam(params.FileViewSectionType, params.Enum, params.U32(va.SectionImage)),
+		event.NewParam(params.MemProtect, params.Uint32, params.U32(uint32(sys.SectionRWX))),
 	))
 }
 
@@ -919,8 +939,8 @@ func bundledEngine(t testing.TB) (*RuleEngine, *fakeAlerts) {
 func feed(t testing.TB, e *RuleEngine, evts []*event.Event) {
 	t.Helper()
 	for i, evt := range evts {
-		evt.Seq = uint64(i + 1)
-		evt.Timestamp = testutil.BaseTime().Add(time.Duration(i) * stepGap)
+		evt.Num = uint64(i + 1)
+		evt.Timestamp = testutil.BaseTime().Add(time.Duration(i) * stepGap).UnixNano()
 		require.NoError(t, e.HandleEvent(evt))
 	}
 }
@@ -996,8 +1016,8 @@ func TestBundledRulesScenarios(t *testing.T) {
 				chain := sc.match()
 				feed(t, e, chain[:len(chain)-1])
 				last := chain[len(chain)-1]
-				last.Seq = uint64(len(chain))
-				last.Timestamp = testutil.BaseTime().Add(span + time.Second)
+				last.Num = uint64(len(chain))
+				last.Timestamp = testutil.BaseTime().Add(span + time.Second).UnixNano()
 				require.NoError(t, e.HandleEvent(last))
 				assert.Zero(t, fa.count(sc.rule))
 			})
@@ -1007,8 +1027,8 @@ func TestBundledRulesScenarios(t *testing.T) {
 				chain := sc.match()
 				feed(t, e, chain[:len(chain)-1])
 				last := chain[len(chain)-1]
-				last.Seq = uint64(len(chain))
-				last.Timestamp = testutil.BaseTime().Add(span - time.Second)
+				last.Num = uint64(len(chain))
+				last.Timestamp = testutil.BaseTime().Add(span - time.Second).UnixNano()
 				require.NoError(t, e.HandleEvent(last))
 				assert.Equal(t, 1, fa.count(sc.rule))
 			})
@@ -1025,6 +1045,26 @@ func TestBundledRulesScenarios(t *testing.T) {
 		}
 	}
 	t.Logf("%d bundled rules have no scenario yet", len(missing))
+}
+
+// The process that loads its executable and exits is not hollowed, even if the module
+// load is delivered after the view of the executable was unmapped by the exit.
+func TestBundledHollowingRuleIgnoresLateModuleLoad(t *testing.T) {
+	const rule = "Process execution from hollowed memory section"
+	ps := proc(10, "git.exe", `C:\Program Files\Git\cmd\git.exe`, testutil.PSParent(proc(1, "explorer.exe", `C:\Windows\explorer.exe`)))
+	load := with(loadExecutable(ps, ps.Exe, 0x7ff6b0a40000), testutil.WithOffset(0))
+	unmap := with(unmapImage(ps, ps.Exe, 0x7ff6b0a40000), testutil.WithOffset(200*time.Millisecond))
+	reload := with(loadExecutable(ps, ps.Exe, 0x7ff6b0a40000), testutil.WithOffset(300*time.Millisecond))
+
+	e, fa := bundledEngine(t)
+	for _, evt := range evts(unmap, load) {
+		require.NoError(t, e.HandleEvent(evt))
+	}
+	assert.Zero(t, fa.count(rule))
+
+	// the executable that is loaded after its view was unmapped is still detected
+	require.NoError(t, e.HandleEvent(reload))
+	assert.Equal(t, 1, fa.count(rule))
 }
 
 // FuzzBundledSequenceMaxspan stretches the distance between the first and the last
@@ -1065,10 +1105,10 @@ func FuzzBundledSequenceMaxspan(f *testing.F) {
 		}
 		before := fa.count(sc.rule)
 		for i, evt := range chain {
-			evt.Seq = uint64(i + 1)
-			evt.Timestamp = testutil.BaseTime()
+			evt.Num = uint64(i + 1)
+			evt.Timestamp = testutil.BaseTime().UnixNano()
 			if i == len(chain)-1 {
-				evt.Timestamp = testutil.BaseTime().Add(gap)
+				evt.Timestamp = testutil.BaseTime().Add(gap).UnixNano()
 			}
 			require.NoError(t, e.HandleEvent(evt))
 		}
@@ -1113,7 +1153,7 @@ func FuzzBundledRulesNoPanic(f *testing.F) {
 			event.NewParam(params.NetDport, params.Uint16, params.U16(uint16(n))),
 			event.NewParam(params.FileViewSize, params.Uint64, params.U64(n)),
 		))
-		evt.Seq = n
+		evt.Num = n
 		assert.NotPanics(t, func() { _ = e.HandleEvent(evt) })
 	})
 }
@@ -1264,6 +1304,29 @@ var callstackScenarios = []scenario{
 				return evts(with(testutil.MakeEvent(event.LoadModule, testutil.WithPS(proc(10, "evil.exe", evilExe)),
 					testutil.WithParams(testutil.ModuleParams(`C:\Windows\System32\evilssp.dll`, false)...)),
 					stack(ntdll("NtMapViewOfSection"), testutil.UserFrame(`C:\Windows\System32\sspisrv.dll`, "SspiSrvLoad"))))
+			},
+		},
+	},
+	{
+		rule: "Process execution from hollowed memory section",
+		match: func() []*event.Event {
+			p := proc(10, "agent.exe", allowExe, testutil.PSParent(proc(1, "evil.exe", evilExe)))
+			return evts(unmapImage(p, p.Exe, 0x7ff6b0a40000), loadExecutable(p, p.Exe, 0x7ff6b0a40000))
+		},
+		variants: map[string]func() []*event.Event{
+			"image without a file": func() []*event.Event {
+				p := proc(10, "agent.exe", allowExe, testutil.PSParent(proc(1, "evil.exe", evilExe)))
+				return evts(unmapImage(p, "", 0x7ff6b0a40000), loadExecutable(p, p.Exe, 0x7ff6b0a40000))
+			},
+		},
+		benign: map[string]func() []*event.Event{
+			"unmapped DLL": func() []*event.Event {
+				p := proc(10, "agent.exe", allowExe, testutil.PSParent(proc(1, "evil.exe", evilExe)))
+				return evts(unmapImage(p, `C:\Program Files\Vendor\plugin.dll`, 0x7ff6b0a40000), loadExecutable(p, p.Exe, 0x7ff6b0a40000))
+			},
+			"other base": func() []*event.Event {
+				p := proc(10, "agent.exe", allowExe, testutil.PSParent(proc(1, "evil.exe", evilExe)))
+				return evts(unmapImage(p, p.Exe, 0x7ff6b0a40000), loadExecutable(p, p.Exe, 0x7ff6c0000000))
 			},
 		},
 	},

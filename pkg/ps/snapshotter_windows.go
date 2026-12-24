@@ -23,7 +23,6 @@ import (
 	"expvar"
 	"maps"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -43,6 +42,9 @@ import (
 // SystemPID designates the pid of the system process that acts as the container for system threads
 const SystemPID uint32 = 4
 
+// maxMmaps bounds the memory mappings retained per process.
+const maxMmaps = 4096
+
 var (
 	// reapPeriod specifies the interval for triggering the housekeeping of dead processes
 	reapPeriod = time.Minute * 2
@@ -56,12 +58,13 @@ var (
 	// by the tracing session, so the two clocks may disagree slightly.
 	startSkew = time.Millisecond * 100
 
-	processLookupFailureCount = expvar.NewMap("process.lookup.failure.count")
+	processLookupFailureCount = expvar.NewInt("process.lookup.failure.count")
 	reapedProcesses           = expvar.NewInt("process.reaped")
 	processCount              = expvar.NewInt("process.count")
 	threadCount               = expvar.NewInt("process.thread.count")
 	moduleCount               = expvar.NewInt("process.module.count")
 	mmapCount                 = expvar.NewInt("process.mmap.count")
+	mmapsDropped              = expvar.NewInt("process.mmap.dropped")
 	pebReadErrors             = expvar.NewInt("process.peb.read.errors")
 	processEnrichments        = expvar.NewInt("process.enrichments")
 )
@@ -122,7 +125,8 @@ type Snapshotter interface {
 	FindAllModules() map[string]pstypes.Module
 
 	// FindAndPut attempts to retrieve process' state for the specified process identifier.
-	// If the process is found, the snapshotter state is updated with the new process.
+	// If the snapshotter doesn't have the process, its state is built from the OS and stored,
+	// unless there is no such process.
 	FindAndPut(pid uint32) *pstypes.PS
 
 	// Put inserts the process state into snapshotter.
@@ -257,6 +261,7 @@ func (s *snapshotter) AddProcess(proc *pstypes.PS) error {
 			// that may have been queried from the OS
 			current.AssignUUID(proc)
 		default:
+			discountMmaps(current)
 			s.procs[proc.PID] = proc
 		}
 		return err
@@ -279,6 +284,9 @@ func (s *snapshotter) AddProcess(proc *pstypes.PS) error {
 	if proc.Ppid != proc.PID {
 		proc.Parent = s.findParentProc(proc)
 	}
+	if current != nil {
+		discountMmaps(current)
+	}
 	s.procs[proc.PID] = proc
 
 	return err
@@ -294,6 +302,7 @@ func (s *snapshotter) RemoveProcess(pid uint32) {
 	}
 	delete(s.procs, pid)
 	processCount.Add(-1)
+	discountMmaps(proc)
 
 	// move the process to the dirty map. This is required
 	// to prevent dropping process state from events when
@@ -318,7 +327,7 @@ func (s *snapshotter) RemoveProcess(pid uint32) {
 	// resets the parent of all child processes
 	for _, child := range s.procs {
 		if child.Ppid == pid && child.PID != pid {
-			child.Parent = nil
+			child.SetParent(nil)
 		}
 	}
 }
@@ -410,9 +419,15 @@ func (s *snapshotter) FindAllModules() map[string]pstypes.Module {
 
 func (s *snapshotter) AddMmap(pid uint32, mmap pstypes.Mmap) {
 	proc := s.findProc(pid)
-	if proc != nil {
+	if proc == nil {
+		return
+	}
+	added, ok := proc.AddMmap(mmap, maxMmaps)
+	switch {
+	case added:
 		mmapCount.Add(1)
-		proc.AddMmap(mmap)
+	case !ok:
+		mmapsDropped.Add(1)
 	}
 }
 
@@ -421,6 +436,14 @@ func (s *snapshotter) RemoveMmap(pid uint32, addr va.Address) {
 	if proc != nil && proc.RemoveMmap(addr) {
 		mmapCount.Add(-1)
 	}
+}
+
+// discountMmaps deducts the memory mappings of the process that is gone. The unmap
+// events of its address space arrive after the process is removed from the snapshot.
+func discountMmaps(proc *pstypes.PS) {
+	proc.RLock()
+	defer proc.RUnlock()
+	mmapCount.Add(-int64(len(proc.Mmaps)))
 }
 
 func (s *snapshotter) Close() error {
@@ -440,8 +463,10 @@ func (s *snapshotter) Put(proc *pstypes.PS) {
 }
 
 func (s *snapshotter) FindAndPut(pid uint32) *pstypes.PS {
-	proc, ok := s.Find(pid)
-	if !ok {
+	proc, ok, err := s.findOrQuery(pid)
+	// Any program can ask for processes that don't exist. Storing
+	// them would let it grow the snapshot without bounds.
+	if !ok && !isMissing(pid, err) {
 		s.Put(proc)
 	}
 	return proc
@@ -455,14 +480,21 @@ func (s *snapshotter) Contains(pid uint32) (*pstypes.PS, bool) {
 }
 
 func (s *snapshotter) Find(pid uint32) (*pstypes.PS, bool) {
+	proc, ok, _ := s.findOrQuery(pid)
+	return proc, ok
+}
+
+// findOrQuery does what Find does, and returns the error if the process
+// that isn't in the snapshotter can't be opened.
+func (s *snapshotter) findOrQuery(pid uint32) (*pstypes.PS, bool, error) {
 	s.RLock()
 	ps, ok := s.procs[pid]
 	s.RUnlock()
 	if ok {
-		return ps, true
+		return ps, true, nil
 	}
 	if s.capture || pid == sys.InvalidProcessID {
-		return nil, false
+		return nil, false, nil
 	}
 
 	// check if the process is in dirty map
@@ -470,13 +502,20 @@ func (s *snapshotter) Find(pid uint32) (*pstypes.PS, bool) {
 	ps = s.dirty[pid]
 	s.dirtyLock.RUnlock()
 	if ps != nil {
-		return ps, true
+		return ps, true, nil
 	}
 
-	processLookupFailureCount.Add(strconv.Itoa(int(pid)), 1)
+	processLookupFailureCount.Add(1)
 
 	// the OS API query is slow, so it must not run with the lock held
-	return s.getProcSnapshot(pid), false
+	ps, err := s.getProcSnapshot(pid)
+	return ps, false, err
+}
+
+// isMissing determines if the process failed to open because it doesn't exist. The
+// idle process reports the same error, although it is always running.
+func isMissing(pid uint32, err error) bool {
+	return pid != 0 && errors.Is(err, windows.ERROR_INVALID_PARAMETER)
 }
 
 // findProc returns the state of the live process. The per-process state
@@ -524,10 +563,10 @@ func isParentOf(parent, proc *pstypes.PS) bool {
 }
 
 // getProcSnapshot builds the process state by querying the OS API. Returns
-// the minimal process state if the process handle can't be opened. Otherwise,
-// the process executable, parent id, start time, token information and PEB are
-// attached to the process state.
-func (s *snapshotter) getProcSnapshot(pid uint32) *pstypes.PS {
+// the minimal process state and the error if the process handle can't be opened.
+// Otherwise, the process executable, parent id, start time, token information and
+// PEB are attached to the process state.
+func (s *snapshotter) getProcSnapshot(pid uint32) (*pstypes.PS, error) {
 	proc := &pstypes.PS{
 		PID:     pid,
 		Ppid:    sys.InvalidProcessID,
@@ -538,7 +577,7 @@ func (s *snapshotter) getProcSnapshot(pid uint32) *pstypes.PS {
 
 	process, err := proc.Open()
 	if err != nil {
-		return proc
+		return proc, err
 	}
 	defer windows.CloseHandle(process) //nolint:errcheck
 
@@ -549,7 +588,7 @@ func (s *snapshotter) getProcSnapshot(pid uint32) *pstypes.PS {
 	_ = proc.ResolveExecutable(process)
 
 	// retrieve Portable Executable data
-	proc.PE, _ = pe.ParseFileWithConfig(proc.Exe, s.config.PE)
+	proc.PE, _ = pe.ParseProcessWithConfig(proc.PID, proc.Exe, s.config.PE)
 
 	// obtain process token user information
 	user, err := pstypes.GetTokenUserInformation(process)
@@ -569,14 +608,14 @@ func (s *snapshotter) getProcSnapshot(pid uint32) *pstypes.PS {
 	peb, err := ReadPEB(process)
 	if err != nil {
 		pebReadErrors.Add(1)
-		return proc
+		return proc, nil
 	}
 	proc.Envs = peb.GetEnvs()
 	proc.Cmdline = peb.GetCommandLine()
 	proc.SessionID = peb.GetSessionID()
 	proc.Cwd = peb.GetCurrentWorkingDirectory()
 
-	return proc
+	return proc, nil
 }
 
 // queryTokenIntegrity queries the process token for the integrity level and the
@@ -616,7 +655,7 @@ func (s *snapshotter) populateProc(proc *pstypes.PS, inspectToken bool) error {
 		errs.Add(err)
 	}
 	// retrieve Portable Executable data
-	proc.PE, err = pe.ParseFileWithConfig(proc.Exe, s.config.PE)
+	proc.PE, err = pe.ParseProcessWithConfig(proc.PID, proc.Exe, s.config.PE)
 	if err != nil {
 		errs.Add(err)
 	}
@@ -631,6 +670,13 @@ func (s *snapshotter) populateProc(proc *pstypes.PS, inspectToken bool) error {
 		return errs.Wrap(err)
 	}
 	defer windows.Close(process)
+
+	// the rundown events of the NT Kernel Logger don't carry the start time
+	if proc.StartTime.IsZero() {
+		if err := proc.ResolveStartTime(process); err != nil {
+			errs.Add(err)
+		}
+	}
 
 	// query token integrity info if not enriched by internal event
 	if inspectToken {
@@ -693,9 +739,7 @@ func (s *snapshotter) reap() {
 	for pid := range snap {
 		proc, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
 		if err != nil {
-			// the pid no longer exists. The idle process reports
-			// the same error, although it is always running
-			if pid != 0 && errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+			if isMissing(pid, err) {
 				dead = append(dead, pid)
 			}
 			continue
@@ -718,6 +762,7 @@ func (s *snapshotter) reap() {
 		// delete the same state we have inspected
 		if proc, ok := s.procs[pid]; ok && proc == snap[pid] {
 			delete(s.procs, pid)
+			discountMmaps(proc)
 			reaped++
 		}
 	}

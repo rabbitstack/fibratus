@@ -19,6 +19,8 @@
 package eval
 
 import (
+	"sync/atomic"
+
 	"github.com/rabbitstack/fibratus/pkg/fs"
 	"github.com/rabbitstack/fibratus/pkg/network"
 	"github.com/rabbitstack/fibratus/pkg/pe"
@@ -40,27 +42,19 @@ type Resolvers struct {
 	// ReverseDNS resolves the domain names of an IP address.
 	ReverseDNS *Resolver[network.Address, DNSNames]
 
-	// PE parses the PE file with the directories selected by the options.
+	// PE parses the parts of the PE file selected by the key.
 	PE *Resolver[PEKey, PEResult]
+	// PEParts are the parts of the PE that some expression reads. The PE is attached
+	// to the process, so it has to satisfy all the expressions and not only the
+	// first one that is evaluated.
+	PEParts atomic.Uint32
 }
 
-// PEOptions is the set of PE directories to parse. The directories are
-// only parsed if some field of the expression needs them.
-type PEOptions uint32
-
-const (
-	PESections PEOptions = 1 << iota
-	PESymbols
-	PEVersionResources
-	PEImphash
-	PECLR
-	PESectionEntropy
-)
-
-// PEKey is the request to parse the PE file.
+// PEKey is the request to parse the executable of the process.
 type PEKey struct {
-	Path string
-	Opts PEOptions
+	PID   uint32
+	Path  string
+	Parts pe.Parts
 }
 
 // PEResult is the outcome of parsing the PE file.
@@ -73,28 +67,4 @@ type PEResult struct {
 type DNSNames struct {
 	Names []string
 	Err   error
-}
-
-// ParserOptions translates the directories to the options of the PE parser.
-func (o PEOptions) ParserOptions() []pe.Option {
-	var opts []pe.Option
-	if o&PESections != 0 {
-		opts = append(opts, pe.WithSections())
-	}
-	if o&PESymbols != 0 {
-		opts = append(opts, pe.WithSymbols())
-	}
-	if o&PEVersionResources != 0 {
-		opts = append(opts, pe.WithVersionResources())
-	}
-	if o&PEImphash != 0 {
-		opts = append(opts, pe.WithImphash())
-	}
-	if o&PECLR != 0 {
-		opts = append(opts, pe.WithCLR())
-	}
-	if o&PESectionEntropy != 0 {
-		opts = append(opts, pe.WithSectionEntropy())
-	}
-	return opts
 }

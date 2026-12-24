@@ -28,7 +28,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/sys"
@@ -55,17 +57,58 @@ var (
 	parserWarnings              = expvar.NewMap("pe.parser.warnings")
 )
 
+const (
+	// maxReadSize is the size up to which the file is read into memory. The parser
+	// touches a fraction of a larger file, so that one is mapped.
+	maxReadSize = 4 * 1024 * 1024
+	// readTimeout bounds the I/O on slow drives and network shares.
+	readTimeout = 500 * time.Millisecond
+)
+
+// readBufs pools the buffers the files are read into. PE doesn't keep any reference
+// to the file data.
+var readBufs = sync.Pool{New: func() any { return new([]byte) }}
+
+// Parts is the set of the PE parts that are only parsed on demand.
+type Parts uint16
+
+const (
+	// Sections are the section headers.
+	Sections Parts = 1 << iota
+	// SectionEntropy is the entropy of the sections.
+	SectionEntropy
+	// SectionMD5 is the MD5 hash of the sections.
+	SectionMD5
+	// Symbols are the imported modules and symbols.
+	Symbols
+	// Imphash is the hash of the imported symbols.
+	Imphash
+	// Exports are the exported symbols.
+	Exports
+	// VersionResources are the version resources.
+	VersionResources
+	// Security is the embedded certificate.
+	Security
+	// CLR is the CLR (Common Language Runtime) header.
+	CLR
+
+	allParts = CLR<<1 - 1
+)
+
 type opts struct {
-	parseSymbols   bool
-	parseSections  bool
-	parseResources bool
-	parseSecurity  bool
-	parseCLR       bool
-	parseExports   bool
-	sectionEntropy bool
-	sectionMD5     bool
-	calcImphash    bool
+	parts          Parts
 	excludedImages []string
+}
+
+// has determines if any of the parts has to be parsed.
+func (o opts) has(parts Parts) bool { return o.parts&parts != 0 }
+
+func newOpts(options []Option) opts {
+	var opts opts
+	for _, opt := range options {
+		opt(&opts)
+	}
+	return opts
 }
 
 func (o opts) isImageExcluded(path string) bool {
@@ -89,79 +132,50 @@ func WithExcludedImages(images []string) Option {
 	}
 }
 
-// WithSymbols indicates import directory is parsed for imported symbols.
-func WithSymbols() Option {
+// WithParts indicates which parts of the PE are parsed.
+func WithParts(parts Parts) Option {
 	return func(o *opts) {
-		o.parseSymbols = true
+		o.parts |= parts
 	}
 }
+
+// WithSymbols indicates import directory is parsed for imported symbols.
+func WithSymbols() Option { return WithParts(Symbols) }
 
 // WithSections indicates section header is parsed.
-func WithSections() Option {
-	return func(o *opts) {
-		o.parseSections = true
-	}
-}
+func WithSections() Option { return WithParts(Sections) }
 
 // WithExports indicates if the export directory is parsed.
-func WithExports() Option {
-	return func(o *opts) {
-		o.parseExports = true
-	}
-}
+func WithExports() Option { return WithParts(Exports) }
 
 // WithSectionEntropy indicates if entropy is calculated for available sections.
-func WithSectionEntropy() Option {
-	return func(o *opts) {
-		o.sectionEntropy = true
-	}
-}
+func WithSectionEntropy() Option { return WithParts(SectionEntropy) }
 
 // WithSectionMD5 indicates if MD5 hash is calculated for available sections.
-func WithSectionMD5() Option {
-	return func(o *opts) {
-		o.sectionMD5 = true
-	}
-}
+func WithSectionMD5() Option { return WithParts(SectionMD5) }
 
 // WithVersionResources indicates if version resources are parsed from the resource directory.
-func WithVersionResources() Option {
-	return func(o *opts) {
-		o.parseResources = true
-	}
-}
+func WithVersionResources() Option { return WithParts(VersionResources) }
 
 // WithSecurity indicates if the security directory is parsed to extract signature information
 // like certificates or Authenticode hashes.
-func WithSecurity() Option {
-	return func(o *opts) {
-		o.parseSecurity = true
-	}
-}
+func WithSecurity() Option { return WithParts(Security) }
 
 // WithImphash indicates if the import hash (imphash) is calculated as part of PE parsing.
-func WithImphash() Option {
-	return func(o *opts) {
-		o.calcImphash = true
-	}
-}
+func WithImphash() Option { return WithParts(Imphash) }
 
 // WithCLR indicates if CLR (Common Language Runtime) header is parsed.
-func WithCLR() Option {
-	return func(o *opts) {
-		o.parseCLR = true
-	}
-}
+func WithCLR() Option { return WithParts(CLR) }
 
 // ParseFile parses the PE given the file system path and parser options.
 func ParseFile(path string, opts ...Option) (*PE, error) {
 	return parse(path, nil, opts...)
 }
 
-// ParseFileWithConfig parses the PE given the file system path and the config
+// ParseProcessWithConfig parses the executable of the process given the config
 // which is usually read from the YAML file. Config flags are converted to parser
-// options.
-func ParseFileWithConfig(path string, config Config) (*PE, error) {
+// options. The PE is shared, see ParseFileCached.
+func ParseProcessWithConfig(pid uint32, path string, config Config) (*PE, error) {
 	if !config.Enabled {
 		return nil, nil
 	}
@@ -178,7 +192,7 @@ func ParseFileWithConfig(path string, config Config) (*PE, error) {
 	if config.ReadResources {
 		opts = append(opts, WithVersionResources())
 	}
-	return ParseFile(path, opts...)
+	return ParseProcess(pid, path, opts...)
 }
 
 // ParseBytes tries to parse the PE from the given byte slice and parser options.
@@ -211,22 +225,22 @@ func newParserOpts(opts opts) *peparser.Options {
 	return &peparser.Options{
 		DisableCertValidation:     true,
 		OmitIATDirectory:          true,
-		OmitSecurityDirectory:     !opts.parseSecurity,
+		OmitSecurityDirectory:     !opts.has(Security),
 		OmitExceptionDirectory:    true,
 		OmitTLSDirectory:          true,
-		OmitCLRHeaderDirectory:    !opts.parseCLR,
+		OmitCLRHeaderDirectory:    !opts.has(CLR),
 		OmitCLRMetadata:           true,
 		OmitDelayImportDirectory:  true,
 		OmitBoundImportDirectory:  true,
 		OmitArchitectureDirectory: true,
 		OmitDebugDirectory:        true,
 		OmitRelocDirectory:        true,
-		OmitResourceDirectory:     !opts.parseResources,
-		OmitImportDirectory:       !opts.parseSymbols && !opts.calcImphash,
-		OmitExportDirectory:       !opts.parseExports,
+		OmitResourceDirectory:     !opts.has(VersionResources),
+		OmitImportDirectory:       !opts.has(Symbols | Imphash),
+		OmitExportDirectory:       !opts.has(Exports),
 		OmitLoadConfigDirectory:   true,
 		OmitGlobalPtrDirectory:    true,
-		SectionEntropy:            opts.sectionEntropy,
+		SectionEntropy:            opts.has(SectionEntropy),
 		Logger:                    &Logger{},
 	}
 }
@@ -250,25 +264,88 @@ func (l Logger) Log(level peparserlog.Level, keyvals ...interface{}) error {
 	return nil
 }
 
-func parse(path string, data []byte, options ...Option) (*PE, error) {
-	var opts opts
-	for _, opt := range options {
-		opt(&opts)
+// openFile reads the file into a pooled buffer or maps it if it is too large. The
+// returned function releases the file, and has to be called once it is parsed.
+func openFile(path string, opts *peparser.Options) (*peparser.File, func(), error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, err
 	}
+	if info.Size() > maxReadSize {
+		return mapFile(path, opts)
+	}
+
+	bp := readBufs.Get().(*[]byte)
+	data, err := sys.ReadFileWithPredicate(path, *bp, maxReadSize, 0, readTimeout, nil)
+	if err != nil {
+		readBufs.Put(bp)
+		// a byte-range lock fails the read, but neither the mapping nor the
+		// execution of the file, so malware could use it to hide the PE data
+		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+			return mapFile(path, opts)
+		}
+		return nil, nil, err
+	}
+	*bp = data[:0]
+	pe, err := peparser.NewBytes(data, opts)
+	return pe, func() { readBufs.Put(bp) }, err
+}
+
+// mapFile maps the file. The other processes can still rename or delete it, which the
+// handle opened by the PE package doesn't allow.
+func mapFile(path string, opts *peparser.Options) (*peparser.File, func(), error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	h, err := windows.CreateFile(
+		p,
+		windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_NO_RECALL,
+		0,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	pe, err := peparser.NewFile(os.NewFile(uintptr(h), path), opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pe, func() { _ = pe.Close() }, nil
+}
+
+func parse(path string, data []byte, options ...Option) (p *PE, err error) {
+	opts := newOpts(options)
 	if opts.isImageExcluded(path) {
 		return nil, nil
 	}
+
+	// A malformed file can make the parser panic. The I/O error on a mapped page
+	// raises a fault that takes down the process unless it is turned into a panic.
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if r := recover(); r != nil {
+			p, err = nil, fmt.Errorf("panic parsing PE %s: %v", path, r)
+		}
+	}()
+
 	var pe *peparser.File
-	var err error
 	if data == nil {
-		pe, err = peparser.New(path, newParserOpts(opts))
+		var release func()
+		pe, release, err = openFile(path, newParserOpts(opts))
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 	} else {
 		pe, err = peparser.NewBytes(data, newParserOpts(opts))
+		if err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	defer pe.Close()
 
 	// parse the DOS header
 	err = pe.ParseDOSHeader()
@@ -284,7 +361,7 @@ func parse(path string, data []byte, options ...Option) (*PE, error) {
 
 	timestamp := pe.NtHeader.FileHeader.TimeDateStamp
 	linkTime := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Second * time.Duration(timestamp))
-	p := &PE{
+	p = &PE{
 		NumberOfSections: pe.NtHeader.FileHeader.NumberOfSections,
 		LinkTime:         linkTime,
 		TimedateStamp:    timestamp,
@@ -295,6 +372,7 @@ func parse(path string, data []byte, options ...Option) (*PE, error) {
 		VersionResources: make(map[string]string),
 		Is64:             pe.Is64,
 		ntHeader:         pe.NtHeader,
+		missing:          allParts &^ opts.parts,
 	}
 
 	switch pe.Is64 {
@@ -313,7 +391,7 @@ func parse(path string, data []byte, options ...Option) (*PE, error) {
 	}
 
 	// parse section header
-	if opts.parseSections || opts.parseResources || opts.parseCLR {
+	if opts.has(Sections | VersionResources | CLR) {
 		err = pe.ParseSectionHeader()
 		if err != nil {
 			return nil, err
@@ -327,15 +405,14 @@ func parse(path string, data []byte, options ...Option) (*PE, error) {
 		if section.Entropy != nil {
 			sec.Entropy = *section.Entropy
 		}
-		if opts.sectionMD5 {
+		if opts.has(SectionMD5) {
 			sum := md5.Sum(section.Data(0, 0, pe))
 			sec.Md5 = hex.EncodeToString(sum[:])
 		}
 		p.Sections = append(p.Sections, sec)
 	}
 
-	if opts.parseSymbols || opts.parseResources || opts.parseSecurity ||
-		opts.calcImphash || opts.parseCLR || opts.parseExports {
+	if opts.has(Symbols | VersionResources | Security | Imphash | CLR | Exports) {
 		// parse data directories
 		err = pe.ParseDataDirectories()
 		if err != nil {
@@ -363,7 +440,7 @@ func parse(path string, data []byte, options ...Option) (*PE, error) {
 		}
 	}
 
-	if opts.parseResources {
+	if opts.has(VersionResources) {
 		// parse version resources
 		p.VersionResources, err = pe.ParseVersionResources()
 		if err != nil {
@@ -372,7 +449,7 @@ func parse(path string, data []byte, options ...Option) (*PE, error) {
 	}
 
 	// parse certificate info
-	if opts.parseSecurity {
+	if opts.has(Security) {
 		p.isSigned = &pe.IsSigned
 		if pe.HasCertificate && len(pe.Certificates.Certificates) > 0 {
 			cert := pe.Certificates.Certificates[0]
@@ -387,7 +464,7 @@ func parse(path string, data []byte, options ...Option) (*PE, error) {
 	}
 
 	// calculate imphash
-	if opts.calcImphash {
+	if opts.has(Imphash) {
 		p.Imphash, err = pe.ImpHash()
 		if err != nil {
 			imphashErrors.Add(1)

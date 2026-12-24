@@ -26,7 +26,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rabbitstack/fibratus/internal/evasion"
 	"github.com/rabbitstack/fibratus/pkg/callstack"
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/eval"
@@ -116,56 +115,76 @@ func framePID(e *event.Event) uint32 {
 }
 
 // moduleSignature resolves the signature of the module that is being loaded.
-// The certificate details are stored in the event parameters, since the
-// certificate fields are read from them. The signature is resolved once per
-// event, no matter how many fields or rules ask for it.
+// The certificate details are stored in the event parameters, if they are known.
+// The signature is resolved once per event, no matter how many fields or rules
+// ask for it.
 func moduleSignature(ctx *eval.Context) *signature.Signature {
-	e := ctx.Evt
 	if ctx.Resolvers == nil {
 		return nil
 	}
-	sign := ctx.Resolvers.Signature.Of(ctx, e.SignatureKey())
-	if sign != nil && sign.HasCertificate() && !e.Params.Contains(params.ModuleCertIssuer) {
-		cert := sign.Cert()
-		e.SetParam(params.ModuleCertIssuer, params.Str(cert.Issuer))
-		e.SetParam(params.ModuleCertSubject, params.Str(cert.Subject))
-		e.SetParam(params.ModuleCertSerial, params.Str(cert.SerialNumber))
-		e.SetParam(params.ModuleCertNotAfter, params.Timestamp(cert.NotAfter))
-		e.SetParam(params.ModuleCertNotBefore, params.Timestamp(cert.NotBefore))
+	sign := ctx.Resolvers.Signature.Of(ctx, ctx.Evt.SignatureKey())
+	if sign != nil {
+		setModuleCert(ctx.Evt, sign.Cert())
 	}
 	return sign
 }
 
+// loadModuleCert makes sure the certificate details of the module that is being
+// loaded are in the event parameters, since the certificate fields are read from
+// them.
+func loadModuleCert(ctx *eval.Context) {
+	if sign := moduleSignature(ctx); sign != nil {
+		setModuleCert(ctx.Evt, sign.LoadCert())
+	}
+}
+
+func setModuleCert(e *event.Event, cert *sys.Cert) {
+	if cert == nil || e.Params.Contains(params.ModuleCertIssuer) {
+		return
+	}
+	e.SetParam(params.ModuleCertIssuer, params.Str(cert.Issuer))
+	e.SetParam(params.ModuleCertSubject, params.Str(cert.Subject))
+	e.SetParam(params.ModuleCertSerial, params.Str(cert.SerialNumber))
+	e.SetParam(params.ModuleCertNotAfter, params.Timestamp(cert.NotAfter))
+	e.SetParam(params.ModuleCertNotBefore, params.Timestamp(cert.NotBefore))
+}
+
 // processPE returns the PE metadata of the process that generated the event.
-// If the PE enrichment is disabled, the metadata is loaded lazily and only the
-// directories the expression refers to are parsed. The parse happens through
+// The metadata is loaded lazily with the parts the expressions of the model read.
+// The PE enrichment may have parsed fewer of them. The parse happens through
 // the PE resolver, outside the critical section since it is slow, once per
 // event for all the fields that read the PE. The process state is shared by all
 // the events of the process, and other goroutines may populate the metadata, so
 // the state is only read and written while holding the process lock.
-func processPE(ctx *eval.Context) (*pe.PE, error) {
+func processPE(ctx *eval.Context) *pe.PE {
 	ps := ctx.Evt.PS
 	if ps == nil {
-		return nil, nil
+		return nil
 	}
 	ps.RLock()
 	p, exe := ps.PE, ps.Exe
 	ps.RUnlock()
-	if p != nil || exe == "" || ctx.Resolvers == nil {
-		return p, nil
+	if exe == "" || ctx.Resolvers == nil {
+		return p
 	}
-	res := ctx.Resolvers.PE.Of(ctx, eval.PEKey{Path: exe})
-	if res.Err != nil {
-		return nil, res.Err
+	parts := pe.Parts(ctx.Resolvers.PEParts.Load())
+	if p != nil {
+		if !p.Lacks(parts) {
+			return p
+		}
+		parts |= p.Parts()
+	}
+	res := ctx.Resolvers.PE.Of(ctx, eval.PEKey{PID: ps.PID, Path: exe, Parts: parts})
+	if res.Err != nil || res.PE == nil {
+		return p
 	}
 	ps.Lock()
-	if ps.PE == nil {
+	defer ps.Unlock()
+	// someone else may have set the PE metadata in the meantime
+	if ps.PE == nil || ps.PE.Lacks(parts) {
 		ps.PE = res.PE
 	}
-	// someone else may have set the PE metadata in the meantime
-	p = ps.PE
-	ps.Unlock()
-	return p, nil
+	return ps.PE
 }
 
 // peOf returns the PE the field is read from. The fields that tell about the
@@ -176,21 +195,38 @@ func peOf(ctx *eval.Context, f fields.Field) *pe.PE {
 	if e.PID == psnap.SystemPID {
 		return nil
 	}
-	p, err := processPE(ctx)
-	if err != nil || p == nil {
+	p := processPE(ctx)
+	if p == nil {
 		return nil
 	}
 	if f.IsPeSignature() && !p.IsSignatureVerified() {
 		if ctx.Resolvers == nil {
 			return nil
 		}
-		sign := ctx.Resolvers.Signature.Of(ctx, e.SignatureKey())
+		// the signature key of the module event belongs to the module.
+		e.PS.RLock()
+		exe := e.PS.Exe
+		e.PS.RUnlock()
+		sign := ctx.Resolvers.Signature.Of(ctx, signature.MakeKey(exe, uint64(p.ImageSize), p.ImageChecksum, p.TimedateStamp))
 		if sign == nil {
 			return nil
 		}
-		p.VerifySignature(func() (bool, bool, *sys.Cert) {
-			return sign.Exists(), sign.IsTrusted(), sign.Cert()
+		cert := sign.Cert()
+		if f.IsPeCert() {
+			cert = sign.LoadCert()
+		}
+		// the PE may be shared with the other processes started from the file
+		signed := *p
+		signed.VerifySignature(func() (bool, bool, *sys.Cert) {
+			return sign.Exists(), sign.IsTrusted(), cert
 		})
+		p = &signed
+		// as long as the certificate isn't parsed, the next field has to look again
+		if cert != nil || !p.IsTrusted() {
+			e.PS.Lock()
+			e.PS.PE = p
+			e.PS.Unlock()
+		}
 	}
 	return p
 }
@@ -226,14 +262,14 @@ var (
 func init() {
 	RegisterEvaluator(&eval.BoolEvaluator{
 		Get: func(ctx *eval.Context) bool {
-			return ctx.Evt.Evasions&uint32(evasion.DirectSyscall) != 0
+			return ctx.Evt.Flags&event.DirectSyscall != 0
 		},
 		Field: fields.EvtIsDirectSyscall,
 	})
 
 	RegisterEvaluator(&eval.BoolEvaluator{
 		Get: func(ctx *eval.Context) bool {
-			return ctx.Evt.Evasions&uint32(evasion.IndirectSyscall) != 0
+			return ctx.Evt.Flags&event.IndirectSyscall != 0
 		},
 		Field: fields.EvtIsIndirectSyscall,
 	})
@@ -866,8 +902,10 @@ func init() {
 
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
-			if sign := finalUserSignature(ctx); sign != nil && sign.HasCertificate() {
-				return sign.Cert().Issuer
+			if sign := finalUserSignature(ctx); sign != nil {
+				if cert := sign.LoadCert(); cert != nil {
+					return cert.Issuer
+				}
 			}
 			return ""
 		},
@@ -876,8 +914,10 @@ func init() {
 
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
-			if sign := finalUserSignature(ctx); sign != nil && sign.HasCertificate() {
-				return sign.Cert().Subject
+			if sign := finalUserSignature(ctx); sign != nil {
+				if cert := sign.LoadCert(); cert != nil {
+					return cert.Subject
+				}
 			}
 			return ""
 		},
@@ -1337,9 +1377,7 @@ func init() {
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
 			if ctx.Evt.IsLoadModule() {
-				moduleSignature(ctx)
-			}
-			if ctx.Evt.IsLoadModule() {
+				loadModuleCert(ctx)
 				return ctx.Evt.Params.Format(moduleCertSubjectIdx)
 			}
 			return ctx.Evt.GetParamAsString(params.ModuleCertSubject)
@@ -1350,9 +1388,7 @@ func init() {
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
 			if ctx.Evt.IsLoadModule() {
-				moduleSignature(ctx)
-			}
-			if ctx.Evt.IsLoadModule() {
+				loadModuleCert(ctx)
 				return ctx.Evt.Params.Format(moduleCertIssuerIdx)
 			}
 			return ctx.Evt.GetParamAsString(params.ModuleCertIssuer)
@@ -1363,9 +1399,7 @@ func init() {
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
 			if ctx.Evt.IsLoadModule() {
-				moduleSignature(ctx)
-			}
-			if ctx.Evt.IsLoadModule() {
+				loadModuleCert(ctx)
 				return ctx.Evt.Params.Format(moduleCertSerialIdx)
 			}
 			return ctx.Evt.GetParamAsString(params.ModuleCertSerial)
@@ -1426,7 +1460,7 @@ func init() {
 	RegisterEvaluator(&eval.TimeEvaluator{
 		Get: func(ctx *eval.Context) time.Time {
 			if ctx.Evt.IsLoadModule() {
-				moduleSignature(ctx)
+				loadModuleCert(ctx)
 			}
 			return ctx.Evt.Params.GetTimeByName(params.ModuleCertNotBefore)
 		},
@@ -1436,7 +1470,7 @@ func init() {
 	RegisterEvaluator(&eval.TimeEvaluator{
 		Get: func(ctx *eval.Context) time.Time {
 			if ctx.Evt.IsLoadModule() {
-				moduleSignature(ctx)
+				loadModuleCert(ctx)
 			}
 			return ctx.Evt.Params.GetTimeByName(params.ModuleCertNotAfter)
 		},

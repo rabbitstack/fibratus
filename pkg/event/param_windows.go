@@ -158,14 +158,13 @@ func (pars Params) GetSID() *windows.SID {
 
 func bytesToSID(param Param) *windows.SID {
 	b := param.Value.Bytes()
+	if param.Type() == params.WbemSID { // the TOKEN_USER structure precedes the SID
+		b = b[min(8*2, len(b)):]
+	}
 	if len(b) < 8 { // minimum SID size: revision + subauth count + 6-byte authority
 		return nil
 	}
-	pointer := uintptr(unsafe.Pointer(&b[0]))
-	if param.Type() == params.WbemSID { // handle WbemSID size
-		pointer += uintptr(8 * 2)
-	}
-	sid := (*windows.SID)(unsafe.Pointer(pointer))
+	sid := (*windows.SID)(unsafe.Pointer(&b[0]))
 	if !sid.IsValid() {
 		return nil
 	}

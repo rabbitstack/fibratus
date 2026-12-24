@@ -20,6 +20,7 @@ package types
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -297,6 +298,14 @@ func (ps *PS) HasTokenIntegrityLevel() bool {
 	return ps.TokenIntegrityLevel != ""
 }
 
+// LoadedPE returns the PE metadata of the process executable, or nil if nothing
+// asked for them yet.
+func (ps *PS) LoadedPE() *pe.PE {
+	ps.RLock()
+	defer ps.RUnlock()
+	return ps.PE
+}
+
 // Merge merges the token properties, sequence numbers and the full executable
 // path carried by the state derived from the internal events into this state.
 // The older versions of the internal events don't report the token properties,
@@ -361,7 +370,9 @@ func querySequenceNumber(pid uint32) uint64 {
 
 // String returns a string representation of the process' state.
 func (ps *PS) String() string {
-	parent := ps.Parent
+	ps.RLock()
+	parent, exe, integrityLevel := ps.Parent, ps.Exe, ps.TokenIntegrityLevel
+	ps.RUnlock()
 	if parent != nil {
 		return fmt.Sprintf(`
 		Pid:  %d
@@ -386,10 +397,10 @@ func (ps *PS) String() string {
 			parent.Name,
 			ps.Cmdline,
 			parent.Cmdline,
-			ps.Exe,
+			exe,
 			ps.Cwd,
 			ps.SID,
-			ps.TokenIntegrityLevel,
+			integrityLevel,
 			ps.Username,
 			ps.Domain,
 			ps.Args,
@@ -416,10 +427,10 @@ func (ps *PS) String() string {
 		ps.Ppid,
 		ps.Name,
 		ps.Cmdline,
-		ps.Exe,
+		exe,
 		ps.Cwd,
 		ps.SID,
-		ps.TokenIntegrityLevel,
+		integrityLevel,
 		ps.Username,
 		ps.Domain,
 		ps.Args,
@@ -431,7 +442,9 @@ func (ps *PS) String() string {
 // StringShort returns a string representation of the process' state
 // by removing some verbose attributes such as the env variables block.
 func (ps *PS) StringShort() string {
-	parent := ps.Parent
+	ps.RLock()
+	parent, exe, integrityLevel := ps.Parent, ps.Exe, ps.TokenIntegrityLevel
+	ps.RUnlock()
 	if parent != nil {
 		return fmt.Sprintf(`
 		Pid:  %d
@@ -456,10 +469,10 @@ func (ps *PS) StringShort() string {
 			parent.Name,
 			ps.Cmdline,
 			parent.Cmdline,
-			ps.Exe,
+			exe,
 			ps.Cwd,
 			ps.SID,
-			ps.TokenIntegrityLevel,
+			integrityLevel,
 			ps.Username,
 			ps.Domain,
 			ps.Args,
@@ -486,13 +499,46 @@ func (ps *PS) StringShort() string {
 		ps.Ppid,
 		ps.Name,
 		ps.Cmdline,
-		ps.Exe,
+		exe,
 		ps.Cwd,
 		ps.SID,
-		ps.TokenIntegrityLevel,
+		integrityLevel,
 		ps.Username,
 		ps.Domain,
 		ps.Args,
+		ps.SessionID,
+		strings.Join(ps.Ancestors(), " > "),
+	)
+}
+
+// LogString returns the representation of the process' state for the log file. It
+// leaves out the command lines and the environment, which often hold secrets.
+func (ps *PS) LogString() string {
+	ps.RLock()
+	exe, integrityLevel := ps.Exe, ps.TokenIntegrityLevel
+	ps.RUnlock()
+	return fmt.Sprintf(`
+		Pid:  %d
+		Ppid: %d
+		Name: %s
+		Exe: %s
+		Cwd: %s
+		SID: %s
+		Integrity level: %s
+		Username: %s
+		Domain: %s
+		Session ID: %d
+		Ancestors: %s
+	`,
+		ps.PID,
+		ps.Ppid,
+		ps.Name,
+		exe,
+		ps.Cwd,
+		ps.SID,
+		integrityLevel,
+		ps.Username,
+		ps.Domain,
 		ps.SessionID,
 		strings.Join(ps.Ancestors(), " > "),
 	)
@@ -718,6 +764,11 @@ func (ps *PS) AddModule(mod Module) bool {
 func (ps *PS) RemoveModule(addr va.Address) bool {
 	ps.Lock()
 	defer ps.Unlock()
+	// The live modules are queried once, so the module has to
+	// leave them too. Otherwise, the next lookup brings it back.
+	ps.modules = slices.DeleteFunc(ps.modules, func(m sys.ProcessModule) bool {
+		return va.Address(m.BaseOfDll) == addr
+	})
 	for i, mod := range ps.Modules {
 		if mod.BaseAddress == addr {
 			ps.Modules = slices.Delete(ps.Modules, i, i+1)
@@ -753,11 +804,24 @@ func (ps *PS) FindModuleByAddr(addr va.Address) *Module {
 	return nil
 }
 
-// AddMmap adds a new memory mapping for this process state.
-func (ps *PS) AddMmap(mmap Mmap) {
+// AddMmap adds a new memory mapping for this process state. It replaces the
+// mapping at the same base address, which was unmapped in the meantime, and
+// reports whether the mapping is new. The mapping is discarded and ok is false
+// if the process already holds limit mappings.
+func (ps *PS) AddMmap(mmap Mmap, limit int) (added, ok bool) {
 	ps.Lock()
 	defer ps.Unlock()
+	for i := range ps.Mmaps {
+		if ps.Mmaps[i].BaseAddress == mmap.BaseAddress {
+			ps.Mmaps[i] = mmap
+			return false, true
+		}
+	}
+	if len(ps.Mmaps) >= limit {
+		return false, false
+	}
 	ps.Mmaps = append(ps.Mmaps, mmap)
+	return true, true
 }
 
 // RemoveMmap removes the memory mapping at the specified address.
@@ -815,8 +879,14 @@ func (ps *PS) FindModuleByVa(addr va.Address) *Module {
 
 	ps.onceMods.Do(func() {
 		// query live process modules
-		ps.modules = queryLiveModules(ps.PID)
+		modules := queryLiveModules(ps.PID)
+		ps.Lock()
+		ps.modules = modules
+		ps.Unlock()
 	})
+
+	ps.Lock()
+	defer ps.Unlock()
 
 	// try to find the module within the VA space
 	// and if found, add it to process modules for
@@ -835,14 +905,12 @@ func (ps *PS) FindModuleByVa(addr va.Address) *Module {
 			DefaultBaseAddress: b,
 		}
 
-		ps.Lock()
 		// another goroutine may have added the module in the meantime
 		if existing := ps.findModuleByAddr(b); existing != nil {
 			mod = *existing
 		} else {
 			ps.Modules = append(ps.Modules, mod)
 		}
-		ps.Unlock()
 
 		return &mod
 	}
@@ -867,6 +935,10 @@ func (ps *PS) Open() (windows.Handle, error) {
 	pid := ps.PID
 	access := uint32(windows.PROCESS_QUERY_INFORMATION | windows.PROCESS_VM_READ)
 	process, err := windows.OpenProcess(access, false, pid)
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		// The process doesn't exist, whatever the access rights.
+		return 0, err
+	}
 	if err != nil {
 		// The access to protected / system process can't be achieved
 		// through `PROCESS_VM_READ` or `PROCESS_QUERY_INFORMATION` flags.

@@ -119,6 +119,34 @@ func TestMapProcessWithoutSID(t *testing.T) {
 	assert.Equal(t, int32(0), calls.Load())
 }
 
+func TestMapProcessStartTime(t *testing.T) {
+	started := time.Unix(1700000000, 42)
+	delivered := started.Add(time.Millisecond)
+
+	for _, tt := range []struct {
+		name     string
+		typ      event.Type
+		reported bool
+		want     time.Time
+	}{
+		{"reported by the event", event.CreateProcess, true, started},
+		{"created at the time of the event", event.CreateProcess, false, delivered},
+		{"unknown for the rundown", event.ProcessRundown, false, time.Time{}},
+		{"unknown for the internal event", event.CreateProcessInternal, false, time.Time{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			evt := processEvent(tt.typ)
+			evt.Timestamp = delivered.UnixNano()
+			if !tt.reported {
+				evt.Params.Remove(params.StartTime)
+			}
+			proc := NewMapper(nil).Proc(evt)
+			assert.True(t, tt.want.Equal(proc.StartTime), "got %v", proc.StartTime)
+			assert.Equal(t, tt.want.IsZero(), proc.StartTime.IsZero())
+		})
+	}
+}
+
 func TestMapProcessInternal(t *testing.T) {
 	m := NewMapper(NewUserResolver())
 

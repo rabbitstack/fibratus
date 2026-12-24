@@ -82,7 +82,7 @@ func (i index) getName(evt *event.Event) string {
 	if !strings.Contains(indexName, "%") {
 		return indexName
 	}
-	return i.replace(evt.Timestamp)
+	return i.replace(evt.Time())
 }
 
 func (i index) replace(timestamp time.Time) string {

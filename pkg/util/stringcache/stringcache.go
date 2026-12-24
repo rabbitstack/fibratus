@@ -26,7 +26,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const CacheSize = 8192 // must be power of two
+const (
+	CacheSize = 8192 // must be power of two
+	// maxKeyLen excludes the outlier strings. CacheSize bounds only their number, so a
+	// program that keeps using long names could inflate the memory of the sensor.
+	maxKeyLen = 1024
+)
 
 type slot struct {
 	key string // owned copy of the raw UTF-16 bytes
@@ -51,7 +56,7 @@ func (c *StringCache) Lookup(k []uint16) (string, bool) {
 		return "", false
 	}
 	k = trimNul(k)
-	if len(k) == 0 {
+	if len(k) == 0 || len(k) > maxKeyLen {
 		return "", false
 	}
 	view := utf16View(k)
@@ -64,12 +69,13 @@ func (c *StringCache) Lookup(k []uint16) (string, bool) {
 // Add maps the raw UTF-16 key to val. val is stored as is, so it can be any
 // string derived from the key (a normalized path, a resolved name, ...).
 // It must not alias the ETW buffer; the key bytes are cloned internally.
+// A key longer than maxKeyLen is not kept.
 func (c *StringCache) Add(k []uint16, val string) {
 	if k == nil {
 		return
 	}
 	k = trimNul(k)
-	if len(k) == 0 {
+	if len(k) == 0 || len(k) > maxKeyLen {
 		return
 	}
 	view := utf16View(k)

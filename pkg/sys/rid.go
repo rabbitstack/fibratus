@@ -22,6 +22,7 @@ package sys
 
 import (
 	"encoding/binary"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -76,10 +77,11 @@ var integrityLevels = []struct {
 func RidToString(sid *windows.SID) string {
 	// the mandatory label RID is the last sub-authority, so the SID
 	// without sub-authorities has no integrity level to report
-	if sid == nil || sid.SubAuthorityCount() == 0 {
+	rid, ok := lastSubAuthority(sid)
+	if !ok {
 		return "UNKNOWN"
 	}
-	switch sid.SubAuthority(uint32(sid.SubAuthorityCount() - 1)) {
+	switch rid {
 	case UntrustedRid:
 		return "UNTRUSTED"
 	case LowRid:
@@ -97,6 +99,21 @@ func RidToString(sid *windows.SID) string {
 	default:
 		return "UNKNOWN"
 	}
+}
+
+// lastSubAuthority returns the last sub-authority of the SID. The revision, the
+// number of sub-authorities and the 6-byte identifier authority come before them.
+// The API returns the addresses of these fields, which the race detector rejects
+// because it can't tell where they come from.
+func lastSubAuthority(sid *windows.SID) (uint32, bool) {
+	if sid == nil {
+		return 0, false
+	}
+	n := *(*uint8)(unsafe.Add(unsafe.Pointer(sid), 1))
+	if n == 0 {
+		return 0, false
+	}
+	return *(*uint32)(unsafe.Add(unsafe.Pointer(sid), 8+4*uintptr(n-1))), true
 }
 
 // StringToRid is the inverse of RidToString. It returns false for

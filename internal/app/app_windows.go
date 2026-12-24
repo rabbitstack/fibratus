@@ -89,7 +89,6 @@ type Sensor struct {
 	*App
 	symbolizer *symbolize.Symbolizer
 	engine     *ruleengine.RuleEngine
-	alerts     *alertsender.Client
 	hsnap      handle.Snapshotter
 	evtlog     debug.Log
 }
@@ -120,19 +119,15 @@ func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
 		return nil, err
 	}
 
-	var (
-		engine *ruleengine.RuleEngine
-		alerts *alertsender.Client
-	)
+	var engine *ruleengine.RuleEngine
 	if cfg.Rules.Enabled {
-		alerts = alertsender.NewClient()
-		alerts.Start()
+		app.alerts = alertsender.NewClient()
 		engine = ruleengine.NewRuleEngine(
 			cfg.Rules,
 			app.probe,
 			ruleengine.WithModel(rulemodel.New(rulemodel.WithProcessSnapshotter(psnap))),
 			ruleengine.WithRuleSetOptions(rules.WithEnabledFields(cfg.EventSource.IsFieldEnabled)),
-			ruleengine.WithAlertSender(alerts),
+			ruleengine.WithAlertSender(app.alerts),
 			ruleengine.WithSupervisor(supervisor))
 		// the engine applies the rule set to the probe, so the trace
 		// sessions are configured for the events the rules need
@@ -147,7 +142,7 @@ func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
 		return nil, err
 	}
 
-	s = &Sensor{App: app, engine: engine, alerts: alerts, hsnap: hsnap}
+	s = &Sensor{App: app, engine: engine, hsnap: hsnap}
 
 	return s, nil
 }
@@ -182,6 +177,9 @@ func (s *Sensor) Run() error {
 	// rule actions emit alerts through the alert senders
 	if err := alertsender.LoadAll(s.config.Alertsenders); err != nil {
 		return err
+	}
+	if s.alerts != nil {
+		s.alerts.Start()
 	}
 
 	s.server.Start()
@@ -259,10 +257,6 @@ func (s *Sensor) Shutdown() error {
 		s.symbolizer.Close()
 	}
 	errs := s.close()
-	// the alerts of the matches flushed by the probe are delivered
-	if s.alerts != nil {
-		s.alerts.Close()
-	}
 	if err := fs.GetDevMapper().Unwatch(); err != nil {
 		errs = append(errs, err)
 	}

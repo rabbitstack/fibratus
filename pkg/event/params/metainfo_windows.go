@@ -279,7 +279,23 @@ var CreateProcessInternalDescriptor = []ParamInfo{
 	{Name: Exe, Type: DOSPath, WireFormat: WireNTUnicode},
 }
 
-var ProcessRundownInternalDescriptor = CreateProcessInternalDescriptor
+// ProcessRundownInternalDescriptor represents the parameters schema for process rundown
+// events emitted by the Windows Kernel Process provider. The fields are the same as those
+// of the process creation event, but the rundown event has its own schema versions. The
+// sequence numbers and the token attributes are reported starting from the version 1.
+var ProcessRundownInternalDescriptor = []ParamInfo{
+	{Name: ProcessID, Type: PID, WireFormat: WireU32},
+	{Name: ProcessSequenceNumber, Type: Uint64, WireFormat: WireU64, MinVersion: 1},
+	{Name: StartTime, Type: Time, WireFormat: WireFileTime},
+	{Name: ProcessParentID, Type: PID, WireFormat: WireU32},
+	{Name: ParentProcessSequenceNumber, Type: Uint64, WireFormat: WireU64, MinVersion: 1},
+	{Name: SessionID, Type: Uint32, WireFormat: WireU32},
+	{Name: ProcessFlags, Type: Flags32, WireFormat: WireU32, Flags: PsCreationFlags},
+	{Name: ProcessTokenElevationType, Type: Enum, WireFormat: WireU32, Enum: PsTokenElevationTypes, MinVersion: 1},
+	{Name: ProcessTokenIsElevated, Type: Bool, WireFormat: WireU32Bool, MinVersion: 1},
+	{Name: ProcessTokenIntegrityLevel, Type: TokenIntegrityLevel, WireFormat: WireSID, MinVersion: 1},
+	{Name: Exe, Type: DOSPath, WireFormat: WireNTUnicode},
+}
 
 // CreateThreadDescriptor represents the parameters schema for thread creation events.
 // Thread termination and rundown events share the same schema. The binary layout is

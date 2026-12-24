@@ -265,6 +265,11 @@ eventsource:
   # Indicates if stack enrichment is enabled for eligible events
   #stack-enrichment: true
 
+  # Indicates if the memory mappings of each process are tracked. None of the shipped rules
+  # needs them. Enable it only if your rules use the ps._mmaps field, because the mappings of
+  # all processes take several megabytes of memory
+  #track-mmaps: false
+
   # Determines which events are dropped either by the event name or the process' image
   # name that triggered the event.
   blacklist:
@@ -324,7 +329,7 @@ output:
 
     # Template that's feed into event formatter. The default event formatter template is:
     #
-    # {{ .Seq }} {{ .Timestamp }} - {{ .CPU }} {{ .Process }} ({{ .Pid }}) - {{ .Type }} ({{ .Params }})
+    # {{ .Num }} {{ .Timestamp }} - {{ .CPU }} {{ .Process }} ({{ .Pid }}) - {{ .Type }} ({{ .Params }})
     #
     #template:
 

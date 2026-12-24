@@ -30,8 +30,10 @@ import (
 	"time"
 	"unicode"
 
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/util/colorizer"
 	"github.com/rabbitstack/fibratus/pkg/util/fasttemplate"
+	"github.com/rabbitstack/fibratus/pkg/util/hostname"
 )
 
 const (
@@ -40,7 +42,7 @@ const (
 	// endTag represents the trailing tag surrounding field name
 	endTag = "}}"
 
-	seq          = ".Seq"
+	num          = ".Num"
 	ts           = ".Timestamp"
 	pid          = ".Pid"
 	ppid         = ".Ppid"
@@ -58,7 +60,7 @@ const (
 	cpu          = ".CPU"
 	typ          = ".Type"
 	parameters   = ".Params"
-	meta         = ".Meta"
+	tags         = ".Tags"
 	host         = ".Host"
 	pe           = ".PE"
 	parsAccessor = ".Params."
@@ -78,7 +80,7 @@ var (
 )
 
 var fields = map[string]bool{
-	seq:        true,
+	num:        true,
 	ts:         true,
 	pid:        true,
 	ppid:       true,
@@ -95,7 +97,7 @@ var fields = map[string]bool{
 	cpu:        true,
 	typ:        true,
 	parameters: true,
-	meta:       true,
+	tags:       true,
 	host:       true,
 	cstack:     true,
 }
@@ -144,7 +146,7 @@ func NewFormatter(template string) (*Formatter, error) {
 		}
 	}
 
-	// user might define the tag such as `{{ .Seq }}` or {{ .Seq}}`.
+	// user might define the tag such as `{{ .Num }}` or {{ .Num}}`.
 	// We have to make sure inner spaces are removed before building
 	// the fast template instance
 	norm := normalizeTemplate(template)
@@ -162,16 +164,16 @@ func NewFormatter(template string) (*Formatter, error) {
 // eventMap returns the map populated with canonical event fields.
 func (f *Formatter) eventMap(evt *Event) map[string]any {
 	return map[string]any{
-		ts:         evt.Timestamp.String(),
+		ts:         evt.Time().String(),
 		pid:        strconv.FormatUint(uint64(evt.PID), 10),
 		tid:        strconv.FormatUint(uint64(evt.Tid), 10),
-		seq:        strconv.FormatUint(evt.Seq, 10),
+		num:        strconv.FormatUint(evt.Num, 10),
 		cpu:        strconv.FormatUint(uint64(evt.CPU), 10),
 		typ:        evt.Name(),
 		cat:        evt.Category(),
 		desc:       evt.Description(),
-		host:       evt.Host,
-		meta:       evt.Metadata.String(),
+		host:       hostname.Get(),
+		tags:       evt.Tags.String(),
 		parameters: evt.Params.String(),
 	}
 }
@@ -191,7 +193,7 @@ type ColorFormatter struct {
 	enabled bool
 
 	mu       sync.Mutex
-	prevTime time.Time // timestamp of the most recently rendered event
+	prevTime int64 // timestamp of the most recently rendered event
 }
 
 // NewColorFormatter constructs a ColorFormatter backed by the given Formatter.
@@ -213,13 +215,21 @@ func (f *ColorFormatter) Format(e *Event) []byte {
 	b.WriteString(e.Type.arrow())
 
 	// fasttemplate.Template.ExecuteFuncString calls tagWriter once per tag in
-	// document order, passing the bare tag name (e.g. ".Seq", ".Type",
+	// document order, passing the bare tag name (e.g. ".Num", ".Type",
 	// ".Params.file_path"). The writer writes the coloured substitution value.
 	_, _ = f.f.t.ExecuteFunc(&b, func(w io.Writer, tag string) (int, error) {
 		return io.WriteString(w, f.colourTag(tag, e))
 	})
 
 	return bytes.TrimRight(b.Bytes(), "\n")
+}
+
+// parentOf returns the parent of the process that generated the event, if any.
+func parentOf(e *Event) *pstypes.PS {
+	if e.PS == nil {
+		return nil
+	}
+	return e.PS.ParentProc()
 }
 
 // colourTimestamp renders the timestamp tag with:
@@ -230,8 +240,8 @@ func (f *ColorFormatter) colourTimestamp(e *Event) string {
 	// compute Δt under the lock, then update prevTime.
 	f.mu.Lock()
 	var delta time.Duration
-	if !f.prevTime.IsZero() {
-		delta = max(e.Timestamp.Sub(f.prevTime), 0)
+	if f.prevTime != 0 {
+		delta = time.Duration(max(e.Timestamp-f.prevTime, 0))
 	}
 	f.prevTime = e.Timestamp
 	f.mu.Unlock()
@@ -239,7 +249,7 @@ func (f *ColorFormatter) colourTimestamp(e *Event) string {
 	// split date and time into two colours so the eye
 	// can parse them independently without any delimiter
 	// change.
-	s := e.Timestamp.String()
+	s := e.Time().String()
 	// split into at most 4 parts: date, time, offset, tz-name
 	parts := strings.SplitN(s, " ", 4)
 	var b strings.Builder

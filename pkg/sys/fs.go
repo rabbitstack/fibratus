@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"runtime"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -112,6 +113,56 @@ func GetMappedFile(process windows.Handle, addr uintptr) string {
 		return windows.UTF16ToString(n)
 	}
 	return ""
+}
+
+// FileStamp tells whether the file has changed. The file system moves the change
+// time forward on every write and rename, even if the write time is set back.
+type FileStamp struct {
+	LastWriteTime int64
+	ChangeTime    int64
+}
+
+// fileBasicInfo mirrors the FILE_BASIC_INFO structure.
+type fileBasicInfo struct {
+	CreationTime   int64
+	LastAccessTime int64
+	LastWriteTime  int64
+	ChangeTime     int64
+	FileAttributes uint32
+}
+
+// GetFileStamp returns the stamp of the file.
+func GetFileStamp(path string) (FileStamp, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return FileStamp{}, err
+	}
+	handle, err := windows.CreateFile(
+		p,
+		windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_NO_RECALL,
+		0,
+	)
+	if err != nil {
+		return FileStamp{}, err
+	}
+	//nolint:errcheck
+	defer windows.CloseHandle(handle)
+
+	var info fileBasicInfo
+	err = windows.GetFileInformationByHandleEx(
+		handle,
+		windows.FileBasicInfo,
+		(*byte)(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)),
+	)
+	if err != nil {
+		return FileStamp{}, err
+	}
+	return FileStamp{LastWriteTime: info.LastWriteTime, ChangeTime: info.ChangeTime}, nil
 }
 
 // WaitTimeout indicates the time-out interval

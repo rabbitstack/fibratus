@@ -40,13 +40,13 @@ func (f *Formatter) Format(evt *Event) []byte {
 		values[proc] = ps.Name
 		values[ppid] = strconv.FormatUint(uint64(ps.Ppid), 10)
 		values[cwd] = ps.Cwd
-		values[exe] = ps.Exe
+		values[exe] = ps.ExePath()
 		values[cmd] = ps.Cmdline
-		parent := ps.Parent
+		parent := ps.ParentProc()
 
 		if parent != nil {
 			values[pproc] = parent.Name
-			values[pexe] = parent.Exe
+			values[pexe] = parent.ExePath()
 			values[pcmd] = parent.Cmdline
 		}
 	}
@@ -63,9 +63,9 @@ func (f *Formatter) Format(evt *Event) []byte {
 // colourTag maps a bare tag name to its coloured string representation.
 func (f *ColorFormatter) colourTag(tag string, e *Event) string {
 	switch tag {
-	case seq:
-		// sequence number is ok to render as dim gray
-		return colorizer.SpanDim(colorizer.Span(colorizer.Gray, strconv.FormatUint(e.Seq, 10)))
+	case num:
+		// event number is ok to render as dim gray
+		return colorizer.SpanDim(colorizer.Span(colorizer.Gray, strconv.FormatUint(e.Num, 10)))
 	case ts:
 		return f.colourTimestamp(e)
 	case cpu:
@@ -93,13 +93,13 @@ func (f *ColorFormatter) colourTag(tag string, e *Event) string {
 		if ps == nil {
 			return colorizer.Span(colorizer.Gray, "N/A")
 		}
-		return colorizer.Span(colorizer.White, ps.Exe)
+		return colorizer.Span(colorizer.White, ps.ExePath())
 	case pexe:
-		ps := e.PS
-		if ps == nil || ps.Parent == nil {
+		parent := parentOf(e)
+		if parent == nil {
 			return colorizer.Span(colorizer.Gray, "N/A")
 		}
-		return colorizer.Span(colorizer.White, ps.Parent.Exe)
+		return colorizer.Span(colorizer.White, parent.ExePath())
 	case cmd:
 		ps := e.PS
 		if ps == nil {
@@ -107,11 +107,11 @@ func (f *ColorFormatter) colourTag(tag string, e *Event) string {
 		}
 		return colorizer.Span(colorizer.White, ps.Cmdline)
 	case pcmd:
-		ps := e.PS
-		if ps == nil || ps.Parent == nil {
+		parent := parentOf(e)
+		if parent == nil {
 			return colorizer.Span(colorizer.Gray, "N/A")
 		}
-		return colorizer.Span(colorizer.White, ps.Parent.Cmdline)
+		return colorizer.Span(colorizer.White, parent.Cmdline)
 	case cwd:
 		ps := e.PS
 		if ps == nil {
@@ -119,11 +119,11 @@ func (f *ColorFormatter) colourTag(tag string, e *Event) string {
 		}
 		return colorizer.Span(colorizer.White, ps.Cwd)
 	case pproc:
-		ps := e.PS
-		if ps == nil || ps.Parent == nil {
+		parent := parentOf(e)
+		if parent == nil {
 			return colorizer.Span(colorizer.Gray, "N/A")
 		}
-		return colorizer.Span(colorizer.Green, ps.Parent.Name)
+		return colorizer.Span(colorizer.Green, parent.Name)
 	case typ:
 		return e.Type.color()
 	case cat:

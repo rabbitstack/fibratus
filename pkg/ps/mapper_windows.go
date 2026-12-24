@@ -21,6 +21,7 @@ package ps
 import (
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
@@ -88,7 +89,7 @@ func (m *Mapper) Proc(e *event.Event) *pstypes.PS {
 			Name:                filepath.Base(exe),
 			SeqNum:              e.Params.GetUint64ByName(params.ProcessSequenceNumber),
 			ParentSeqNum:        e.Params.GetUint64ByName(params.ParentProcessSequenceNumber),
-			StartTime:           e.Params.GetTimeByName(params.StartTime),
+			StartTime:           startTime(e),
 			TokenIntegrityLevel: e.GetParamAsString(params.ProcessTokenIntegrityLevel),
 			TokenElevationType:  e.GetParamAsString(params.ProcessTokenElevationType),
 			IsTokenElevated:     e.Params.GetBoolByName(params.ProcessTokenIsElevated),
@@ -110,7 +111,7 @@ func (m *Mapper) Proc(e *event.Event) *pstypes.PS {
 		Exe:                       e.GetParamAsString(params.Exe),
 		Args:                      cmdline.Split(cmndline),
 		SessionID:                 e.Params.GetUint32ByName(params.SessionID),
-		StartTime:                 e.Params.GetTimeByName(params.StartTime),
+		StartTime:                 startTime(e),
 		IsWOW64:                   flags&params.PsWOW64 != 0,
 		IsPackaged:                flags&params.PsPackaged != 0,
 		IsProtected:               flags&params.PsProtected != 0,
@@ -133,6 +134,20 @@ func (m *Mapper) Proc(e *event.Event) *pstypes.PS {
 	}
 
 	return proc
+}
+
+// startTime returns the start time of the process. The NT kernel logger doesn't report
+// it, but the process is created at the time of the event. The zero time is returned if
+// the start time isn't known, as is the case for the rundown events.
+func startTime(e *event.Event) time.Time {
+	switch {
+	case e.Params.Contains(params.StartTime):
+		return e.Params.GetTimeByName(params.StartTime)
+	case e.IsCreateProcess():
+		return e.Time()
+	default:
+		return time.Time{}
+	}
 }
 
 // Thread maps the thread state from the thread creation or rundown event.

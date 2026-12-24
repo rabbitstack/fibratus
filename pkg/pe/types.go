@@ -110,7 +110,17 @@ type PE struct {
 	isTrusted *bool
 
 	ntHeader peparser.ImageNtHeader
+
+	// missing are the parts that weren't parsed. The PE restored from the
+	// capture misses none, since there is no file to consult.
+	missing Parts
 }
+
+// Parts returns the parts of the PE that were parsed.
+func (pe *PE) Parts() Parts { return allParts &^ pe.missing }
+
+// Lacks determines if some of the parts weren't parsed.
+func (pe *PE) Lacks(parts Parts) bool { return pe.missing&parts != 0 }
 
 func (pe *PE) IsSigned() bool  { return pe.isSigned != nil && *pe.isSigned }
 func (pe *PE) IsTrusted() bool { return pe.isTrusted != nil && *pe.isTrusted }

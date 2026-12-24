@@ -22,7 +22,9 @@
 package fs
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"expvar"
 	"fmt"
@@ -65,8 +67,18 @@ const (
 // metadataStoreQueueSize is the capacity of the async request channel.
 const metadataStoreQueueSize = 1500
 
+// settleTime is how long the request for the created file is held back. The deletion
+// of the short-lived file arrives in the meantime, since that is longer than the
+// pipeline delays the events.
+const settleTime = time.Second
+
 const negativeTTL = time.Minute // cache TTL for negative (non-PE) entries
 const maxEntries = 50000        // negative entries are not added beyond this
+
+// maxKeyLen is the length of the longest path the store keeps. maxEntries bounds only
+// the number of the paths, so a program that creates files with long paths could
+// inflate the memory of the sensor.
+const maxKeyLen = 1024
 
 var fsMetadataAsyncRequestDrops = expvar.NewInt("fs.metadata.async.request.drops")
 
@@ -173,6 +185,8 @@ type Request struct {
 	Path   string
 	IsSeed bool // request originated from the initial rundown
 	Sync   bool // caller is invoking a sync resolution
+
+	due time.Time // when the deferred request is processed
 }
 
 func GetMetadataStore() *FileMetadataStore {
@@ -201,6 +215,7 @@ type FileMetadataStore struct {
 	files map[string]*FileInfo
 
 	requests chan Request
+	deferred chan Request
 
 	stop      chan struct{}
 	closeOnce sync.Once
@@ -210,6 +225,8 @@ type FileMetadataStore struct {
 
 	limiter *rate.Limiter
 
+	// pending are the paths of the queued requests. The request whose path isn't
+	// there anymore is withdrawn.
 	pending sync.Map
 
 	windowsUpdateWildcards windowsUpdateWildcards
@@ -221,6 +238,7 @@ func newFileMetadataStore() *FileMetadataStore {
 	s := &FileMetadataStore{
 		files:    make(map[string]*FileInfo, 1024),
 		requests: make(chan Request, metadataStoreQueueSize),
+		deferred: make(chan Request, metadataStoreQueueSize),
 		stop:     make(chan struct{}),
 		purger:   time.NewTicker(time.Minute),
 		limiter:  rate.NewLimiter(100, 120), // 100 ops/sec, burst 120
@@ -333,6 +351,7 @@ func newFileMetadataStore() *FileMetadataStore {
 		go s.runWorker()
 	}
 
+	go s.runDeferred()
 	go s.runGC()
 
 	return s
@@ -361,8 +380,25 @@ func (s *FileMetadataStore) DoRequest(path string) *FileInfo {
 	return s.resolve(Request{Path: p, Sync: true})
 }
 
+// DoRequestAsync queues the file meta request and returns immediately.
 func (s *FileMetadataStore) DoRequestAsync(path string, isSeed bool) {
-	p := s.normalizePath(path)
+	s.enqueue(s.requests, Request{Path: s.normalizePath(path), IsSeed: isSeed})
+}
+
+// DoRequestDeferred is DoRequestAsync for the file that was just created. Most of the
+// short-lived files are gone before their event is processed. The request waits
+// for the event of the deletion, which withdraws it. If too many requests wait,
+// the workers get it right away.
+func (s *FileMetadataStore) DoRequestDeferred(path string) {
+	queue := s.deferred
+	if len(queue) == cap(queue) {
+		queue = s.requests
+	}
+	s.enqueue(queue, Request{Path: s.normalizePath(path), due: time.Now().Add(settleTime)})
+}
+
+func (s *FileMetadataStore) enqueue(queue chan<- Request, r Request) {
+	p := r.Path
 	if s.contains(p) {
 		return
 	}
@@ -384,10 +420,14 @@ func (s *FileMetadataStore) DoRequestAsync(path string, isSeed bool) {
 		return
 	}
 
+	s.send(queue, r)
+}
+
+func (s *FileMetadataStore) send(queue chan<- Request, r Request) {
 	select {
-	case s.requests <- Request{Path: p, IsSeed: isSeed}:
+	case queue <- r:
 	default:
-		s.pending.Delete(p)
+		s.pending.Delete(r.Path)
 		// queue is full
 		fsMetadataAsyncRequestDrops.Add(1)
 	}
@@ -405,24 +445,28 @@ func (s *FileMetadataStore) AddFile(path string, f *FileInfo) {
 }
 
 func (s *FileMetadataStore) add(path string, f *FileInfo) {
+	key := storeKey(path)
 	f.keepalive()
 	s.mux.Lock()
 	defer s.mux.Unlock()
 	if f.negative && len(s.files) >= maxEntries {
 		return
 	}
-	if _, ok := s.files[path]; !ok {
+	if _, ok := s.files[key]; !ok {
 		fsMetadataCount.Add(1)
 	}
-	s.files[path] = f
+	s.files[key] = f
 }
 
+// RemoveFile invalidates the metadata of the file and withdraws the queued request.
 func (s *FileMetadataStore) RemoveFile(path string) {
 	p := s.normalizePath(path)
+	s.pending.Delete(p)
+	key := storeKey(p)
 	s.mux.Lock()
 	defer s.mux.Unlock()
-	if _, ok := s.files[p]; ok {
-		delete(s.files, p)
+	if _, ok := s.files[key]; ok {
+		delete(s.files, key)
 		fsMetadataCount.Add(-1)
 	}
 }
@@ -436,6 +480,34 @@ func (s *FileMetadataStore) runWorker() {
 			return
 		}
 	}
+}
+
+// runDeferred hands the deferred requests over to the workers once they are due.
+// The requests are due in the order they are queued.
+func (s *FileMetadataStore) runDeferred() {
+	for {
+		select {
+		case r := <-s.deferred:
+			if s.isWithdrawn(r) {
+				continue
+			}
+			if wait := time.Until(r.due); wait > 0 {
+				select {
+				case <-time.After(wait):
+				case <-s.stop:
+					return
+				}
+			}
+			s.send(s.requests, r)
+		case <-s.stop:
+			return
+		}
+	}
+}
+
+func (s *FileMetadataStore) isWithdrawn(r Request) bool {
+	_, ok := s.pending.Load(r.Path)
+	return !ok
 }
 
 // gc removes entries that have not been accessed within sigTTL.
@@ -485,13 +557,18 @@ func (s *FileMetadataStore) gc() {
 }
 
 func (s *FileMetadataStore) processRequest(r Request) {
+	// released before the file is read, so the request made after the file
+	// has changed isn't taken for this one
+	if _, ok := s.pending.LoadAndDelete(r.Path); !ok {
+		return
+	}
 	_ = s.resolve(r)
-	s.pending.Delete(r.Path)
 }
 
 func (s *FileMetadataStore) lookup(path string) (*FileInfo, bool) {
+	key := storeKey(path)
 	s.mux.RLock()
-	f := s.files[path]
+	f := s.files[key]
 	s.mux.RUnlock()
 	if f == nil {
 		return nil, false
@@ -522,8 +599,9 @@ func (s *FileMetadataStore) addExecutable(path string) *FileInfo {
 }
 
 func (s *FileMetadataStore) get(path string) *FileInfo {
+	key := storeKey(path)
 	s.mux.RLock()
-	f := s.files[path]
+	f := s.files[key]
 	s.mux.RUnlock()
 	if f != nil {
 		fsMetadataCacheHits.Add(1)
@@ -626,6 +704,17 @@ func (s *FileMetadataStore) parsePE(path string, noLimit bool) (*pe.PE, error) {
 
 func (s *FileMetadataStore) normalizePath(path string) string {
 	return strings.ToLower(path)
+}
+
+// storeKey returns the key the metadata of the file is stored under. The digest stands
+// in for the outlier path. Programs choose the paths, so with a weaker hash they could
+// make two files share the metadata and hide an executable.
+func storeKey(path string) string {
+	if len(path) <= maxKeyLen {
+		return path
+	}
+	sum := sha256.Sum256([]byte(path))
+	return hex.EncodeToString(sum[:])
 }
 
 // isPE validates the DOS and NT signatures from the first 1KB.

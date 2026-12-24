@@ -108,7 +108,7 @@ func TestDeliveredEventsAreReused(t *testing.T) {
 	p := newTestPipeline(t, 1, c, func(cfg *Config) { cfg.FlushInterval = time.Millisecond })
 	go p.Start()
 	ev := p.Acquire(0)
-	ev.Timestamp = time.Unix(0, 1)
+	ev.Timestamp = 1
 	p.Publish(0, ev)
 	waitFor(t, "the event to be reused", func() bool {
 		got := p.Acquire(0)
@@ -191,5 +191,64 @@ func TestDrainerTrimsFreeLists(t *testing.T) {
 	clock.Add(int64(trimInterval))
 	p.pop(false)
 	assert.Empty(t, p.stages[0].free, "a quiet source kept its free events")
+	p.Close()
+}
+
+// TestBurstsReuseEvents checks that activity that comes and goes every few
+// seconds, as on a desktop, reuses the events of the burst before.
+func TestBurstsReuseEvents(t *testing.T) {
+	const burst = 10_000
+	var clock atomic.Int64
+	clock.Store(testNow)
+	p := newTestPipeline(t, 1, SinkFunc(func(*event.Event) {}), func(cfg *Config) {
+		cfg.Clock = clock.Load
+		cfg.Lag = time.Second
+	})
+	seen := make(map[*event.Event]struct{})
+	for range 4 {
+		for range burst {
+			ev := p.Acquire(0)
+			seen[ev] = struct{}{}
+			ev.Timestamp = clock.Load()
+			p.Publish(0, ev)
+		}
+		for range 3 {
+			clock.Add(int64(time.Second))
+			p.run(false)
+		}
+	}
+	p.Close()
+	assert.Equal(t, burst, len(seen), "events allocated for the bursts")
+}
+
+// BenchmarkBursts delivers bursts of events of all types two seconds apart on
+// a simulated clock. The allocations show how many events a burst can't reuse
+// from the one before.
+func BenchmarkBursts(b *testing.B) {
+	const burst = 10_000
+	var clock atomic.Int64
+	clock.Store(testNow)
+	cfg := DefaultConfig(1)
+	cfg.Sink = SinkFunc(func(*event.Event) {})
+	cfg.Clock = clock.Load
+	cfg.Lag = time.Second
+	p, err := New(cfg)
+	require.NoError(b, err)
+	types := event.AllTypes()
+
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		ev := p.Acquire(0)
+		ev.Timestamp = clock.Load()
+		ev.Params = ev.Params.Init(types[i%len(types)])
+		p.Publish(0, ev)
+		if i++; i%burst == 0 {
+			for range 2 {
+				clock.Add(int64(time.Second))
+				p.run(false)
+			}
+		}
+	}
 	p.Close()
 }

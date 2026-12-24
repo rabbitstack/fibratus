@@ -22,7 +22,6 @@
 package yara
 
 import (
-	"encoding/json"
 	"expvar"
 	"fmt"
 	"os"
@@ -227,7 +226,7 @@ func (s scanner) Scan(e *event.Event) error {
 		}
 
 		filename := e.GetParamAsString(params.FilePath)
-		if s.config.ShouldSkipFile(filename) || (e.PS != nil && s.config.ShouldSkipProcess(e.PS.Exe)) {
+		if s.config.ShouldSkipFile(filename) || (e.PS != nil && s.config.ShouldSkipProcess(e.PS.ExePath())) {
 			return nil
 		}
 
@@ -309,7 +308,7 @@ func (s scanner) Scan(e *event.Event) error {
 		if s.config.SkipRegistry {
 			return nil
 		}
-		if e.PS != nil && s.config.ShouldSkipProcess(e.PS.Exe) {
+		if e.PS != nil && s.config.ShouldSkipProcess(e.PS.ExePath()) {
 			return nil
 		}
 		// scan registry binary values
@@ -352,7 +351,7 @@ func (s scanner) scan(target any) (yara.MatchRules, error) {
 	case uint32: // pid
 		// skip the scan for this process?
 		proc, ok := s.psnap.Find(n)
-		if ok && s.config.ShouldSkipProcess(proc.Exe) {
+		if ok && s.config.ShouldSkipProcess(proc.ExePath()) {
 			return matches, nil
 		}
 		err = sn.SetCallback(&matches).ScanProc(int(n))
@@ -375,10 +374,7 @@ func (s scanner) emit(matches yara.MatchRules, e *event.Event) error {
 		return fmt.Errorf("no alertsenders registered. Alert won't be sent")
 	}
 
-	ymatches := make([]ytypes.MatchRule, 0)
-
 	for _, match := range matches {
-		// encode rule matches as JSON and append to event metadata
 		m := ytypes.MatchRule{
 			Rule:      match.Rule,
 			Namespace: match.Namespace,
@@ -392,13 +388,6 @@ func (s scanner) emit(matches yara.MatchRules, e *event.Event) error {
 		for _, s := range match.Strings {
 			m.Strings = append(m.Strings, ytypes.MatchString{Name: s.Name, Base: s.Base, Data: s.Data, Offset: s.Offset})
 		}
-		ymatches = append(ymatches, m)
-
-		b, err := json.Marshal(ymatches)
-		if err != nil {
-			return err
-		}
-		e.AddMeta(event.YaraMatchesKey, string(b))
 
 		// render alert title and text
 		title := s.config.AlertTitle(e)
@@ -409,7 +398,7 @@ func (s scanner) emit(matches yara.MatchRules, e *event.Event) error {
 
 		// send alert via all registered alert senders
 		for _, sender := range senders {
-			log.Infof("sending alert: [%s]. Text: %s Event: %s", title, text, e.String())
+			log.Infof("sending alert: [%s]. Text: %s Event: %s", title, text, e.LogString())
 
 			alert := alertsender.NewAlert(
 				title,

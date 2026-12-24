@@ -41,6 +41,20 @@ func TestWalkVisitsAncestorsFromParent(t *testing.T) {
 	Walk(func(ps *PS) { t.Error("must not be invoked") }, nil)
 }
 
+func TestWalkParentExits(t *testing.T) {
+	root := &PS{PID: 1, Name: "root"}
+	mid := &PS{PID: 2, Name: "mid", Parent: root}
+	leaf := &PS{PID: 3, Name: "leaf", Parent: mid}
+
+	var names []string
+	Walk(func(ps *PS) {
+		names = append(names, ps.Name)
+		// the parent exits in the middle of the walk
+		leaf.SetParent(nil)
+	}, leaf)
+	assert.Equal(t, []string{"mid", "root"}, names)
+}
+
 func TestWalkStopsOnCycles(t *testing.T) {
 	// a process that is its own parent
 	self := &PS{PID: 1, Name: "self"}

@@ -735,7 +735,7 @@ func (p *Probe) newProcess(evt *event.Event) *pstypes.PS {
 
 // link attaches the parent state to the process.
 func (p *Probe) link(proc *pstypes.PS) {
-	proc.Parent = nil
+	proc.SetParent(nil)
 	if proc.Ppid == 0 || proc.Ppid == proc.PID {
 		return
 	}
@@ -747,14 +747,14 @@ func (p *Probe) link(proc *pstypes.PS) {
 	if proc.StartBootTime != 0 && parent.StartBootTime > proc.StartBootTime {
 		return
 	}
-	proc.Parent = parent
+	proc.SetParent(parent)
 
 	ancestor := proc
 	for i := 0; i < maxAncestors && ancestor != nil; i++ {
-		ancestor = ancestor.Parent
+		ancestor = ancestor.ParentProc()
 	}
 	if ancestor != nil {
-		ancestor.Parent = nil
+		ancestor.SetParent(nil)
 	}
 }
 

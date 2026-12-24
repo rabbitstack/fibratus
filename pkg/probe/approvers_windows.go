@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 
+	"github.com/hashicorp/golang-lru/v2/expirable"
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
@@ -31,6 +32,14 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/rabbitstack/fibratus/pkg/sys"
 	"golang.org/x/sys/windows"
+)
+
+const (
+	// maxPathDecisions is the number of recent paths whose decision is remembered.
+	maxPathDecisions = 8192
+	// maxDecisionPathLen excludes the outlier paths, so a program that keeps opening
+	// long paths can't inflate the memory of the sensor.
+	maxDecisionPathLen = 1024
 )
 
 // ApproverStats tracks approvers runtime activity.
@@ -101,10 +110,11 @@ func (r *ProcessApproverProvider) Resolve(f eval.Field) (string, bool) {
 	// Contains avoids the OS query on a miss. It is too slow for the record
 	// callback and repeats for every event that targets the same untracked process.
 	proc, ok := r.psnap.Contains(r.pid)
-	if !ok || proc == nil || proc.Exe == "" {
+	if !ok || proc == nil {
 		return "", false
 	}
-	return proc.Exe, true
+	exe := proc.ExePath()
+	return exe, exe != ""
 }
 
 var (
@@ -120,17 +130,46 @@ var (
 // approverSet holds the approvers each call site consults. They are looked up
 // once, when the rule set is applied, so approving an event takes no map lookup.
 type approverSet struct {
-	file     rules.ScopeApprovers
-	registry rules.ScopeApprovers
+	file     pathApprovers
+	registry pathApprovers
 	process  rules.ScopeApprovers
 }
 
 func newApproverSet(a rules.Approvers) *approverSet {
 	return &approverSet{
-		file:     a.Lookup(openScope),
-		registry: a.Lookup(registryScope),
+		file:     newPathApprovers(a.Lookup(openScope)),
+		registry: newPathApprovers(a.Lookup(registryScope)),
 		process:  a.Lookup(processScope),
 	}
+}
+
+// pathApprovers remember the decisions on the recent paths. The same files and keys
+// are opened over and over, and looking a decision up is much cheaper than matching
+// the path against the approvers of all the rules. The decision must depend on the
+// path alone. The decisions belong to the approvers, so none outlives the rule set.
+type pathApprovers struct {
+	approvers rules.ScopeApprovers
+	decisions *expirable.LRU[string, bool]
+}
+
+func newPathApprovers(approvers rules.ScopeApprovers) pathApprovers {
+	return pathApprovers{
+		approvers: approvers,
+		decisions: expirable.NewLRU[string, bool](maxPathDecisions, nil, 0),
+	}
+}
+
+// Approve returns the remembered decision, or consults the approvers if the path
+// has none. The provider resolves the attributes of the path.
+func (a *pathApprovers) Approve(path string, provider rules.ApproverProvider) bool {
+	approved, ok := a.decisions.Get(path)
+	if !ok {
+		approved = a.approvers.Approve(provider)
+		if len(path) <= maxDecisionPathLen {
+			a.decisions.Add(path, approved)
+		}
+	}
+	return approved
 }
 
 // isFileApproved determines if the file open can be relevant to the rule set.
@@ -141,7 +180,7 @@ func (p *Probe) isFileApproved(path string) bool {
 	}
 	provider := &p.fileApproverProvider
 	provider.path = path
-	if approvers.file.Approve(provider) {
+	if approvers.file.Approve(path, provider) {
 		p.stats.Approver.FileApprovals.Add(1)
 		return true
 	}
@@ -158,7 +197,7 @@ func (p *Probe) isRegistryPathApproved(path string) bool {
 	}
 	provider := &p.registryApproverProvider
 	provider.path = path
-	if approvers.registry.Approve(provider) {
+	if approvers.registry.Approve(path, provider) {
 		p.stats.Approver.RegistryApprovals.Add(1)
 		return true
 	}

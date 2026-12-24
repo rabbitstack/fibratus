@@ -21,12 +21,20 @@
 package probe
 
 import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
+	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/rabbitstack/fibratus/pkg/sys"
+	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -93,6 +101,85 @@ func TestIsRegistryPathApproved(t *testing.T) {
 	assert.True(t, probe(`evt.name = 'RegSetValue' and registry.path imatches 'hkey_local_machine\\software\\*'`).isRegistryPathApproved(path), "the writes aren't narrowed down")
 }
 
+func TestPathApprovers(t *testing.T) {
+	p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+	applyRules(t, p, openFile+" and file.extension in ('.exe')")
+	approvers := p.approvers.Load().file
+
+	var consulted int
+	approve := func(path string) bool {
+		return approvers.Approve(path, rules.ApproverProviderFunc(func(eval.Field) (string, bool) {
+			consulted++
+			return filepath.Ext(path), true
+		}))
+	}
+
+	tests := []struct {
+		name      string
+		path      string
+		want      bool
+		consulted int
+	}{
+		{"approved path", `C:\Windows\cmd.exe`, true, 1},
+		{"rejected path", `C:\Windows\cmd.txt`, false, 1},
+		{"empty path", "", false, 1},
+		{"longest remembered path", strings.Repeat("p", maxDecisionPathLen), false, 1},
+		{"outlier path", strings.Repeat("p", maxDecisionPathLen+1), false, 3},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			consulted = 0
+			for range 3 {
+				assert.Equal(t, tt.want, approve(tt.path))
+			}
+			assert.Equal(t, tt.consulted, consulted)
+		})
+	}
+
+	t.Run("oldest path is forgotten", func(t *testing.T) {
+		for i := range maxPathDecisions {
+			approve(fmt.Sprintf(`C:\%d.exe`, i))
+		}
+		assert.Equal(t, maxPathDecisions, approvers.decisions.Len())
+
+		consulted = 0
+		assert.True(t, approve(`C:\Windows\cmd.exe`))
+		assert.Equal(t, 1, consulted)
+		assert.Equal(t, maxPathDecisions, approvers.decisions.Len())
+	})
+}
+
+// The next rule set can decide differently on the paths the previous one saw.
+func TestApplyRuleSetForgetsPathDecisions(t *testing.T) {
+	p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+
+	for _, tt := range []struct {
+		extension string
+		hive      string
+		want      bool
+	}{
+		{".exe", "system", true},
+		{".dll", "software", false},
+		{".exe", "system", true},
+	} {
+		applyRules(t, p,
+			openFile+" and file.extension in ('"+tt.extension+"')",
+			`evt.name = 'RegOpenKey' and registry.path imatches 'hkey_local_machine\\`+tt.hive+`\\*'`)
+		for range 2 {
+			assert.Equal(t, tt.want, p.isFileApproved(`C:\Windows\cmd.exe`))
+			assert.Equal(t, tt.want, p.isRegistryPathApproved(`HKEY_LOCAL_MACHINE\SYSTEM\Setup`))
+		}
+	}
+
+	// the remembered decisions are accounted too
+	stats := &p.stats.Approver
+	assert.EqualValues(t, 4, stats.FileApprovals.Load())
+	assert.EqualValues(t, 2, stats.FileRejections.Load())
+	assert.EqualValues(t, 4, stats.RegistryApprovals.Load())
+	assert.EqualValues(t, 2, stats.RegistryRejections.Load())
+}
+
 func TestIsExecutablePathApproved(t *testing.T) {
 	const pid = uint32(1234)
 	system32 := []string{`evt.name = 'OpenProcess' and evt.arg[exe] imatches 'c:\\windows\\system32\\*'`}
@@ -145,6 +232,30 @@ func TestIsExecutablePathApproved(t *testing.T) {
 	}
 }
 
+// The approver runs on the record callback, while the event thread completes the
+// path of the same process once its executable module is loaded.
+func TestIsExecutablePathApprovedConcurrentAccess(t *testing.T) {
+	proc := &pstypes.PS{PID: 1234, Name: "cmd.exe", Exe: "cmd.exe"}
+	psnap := new(ps.SnapshotterMock)
+	psnap.On("Contains", mock.Anything).Return(proc, true)
+	p := newTestProbe(t, testConfig(), psnap)
+	applyRules(t, p, "evt.name = 'OpenProcess' and evt.arg[exe] imatches '*\\\\cmd.exe'")
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 200 {
+			p.isExecutablePathApproved(1234, false)
+		}
+	})
+	wg.Go(func() {
+		for i := range 200 {
+			proc.AddModule(pstypes.Module{Name: `C:\` + strings.Repeat("d", i) + `\cmd.exe`, BaseAddress: va.Address(i + 1)})
+		}
+	})
+	wg.Wait()
+	assert.True(t, p.isExecutablePathApproved(1234, false))
+}
+
 // isEnabled determines if the event type passes the probe. The table is nil
 // in the forward mode, where the configuration drops the types instead.
 func isEnabled(p *Probe, t event.Type) bool {
@@ -182,15 +293,40 @@ func TestApplyRuleSetEnablesEventTypes(t *testing.T) {
 }
 
 func BenchmarkIsFileApproved(b *testing.B) {
-	p := newTestProbe(&testing.T{}, testConfig(), new(ps.SnapshotterMock))
-	applyRules(b, p,
-		openFile+" and file.extension in ('.exe', '.dll', '.sys')",
-		openFile+" and file.path imatches '?:\\\\windows\\\\system32\\\\config\\\\*'",
-	)
-	const path = `C:\Users\admin\AppData\Local\Temp\notes.txt`
-	b.ReportAllocs()
-	for b.Loop() {
-		p.isFileApproved(path)
+	benchmarkApprovers(b, `C:\Users\admin\AppData\Local\Temp\notes%d.txt`, (*Probe).isFileApproved)
+}
+
+func BenchmarkIsRegistryPathApproved(b *testing.B) {
+	benchmarkApprovers(b, `HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{%08d-1C4B-11D1-9B8C-0000F8757FCC}`, (*Probe).isRegistryPathApproved)
+}
+
+// benchmarkApprovers runs the approvers of the shipped rules on the paths that repeat,
+// which is by far the most common case on a live host, and on the paths that are
+// always new.
+func benchmarkApprovers(b *testing.B, format string, approve func(*Probe, string) bool) {
+	loader := policy.NewLoader(policy.NewDirProvider([]string{"../../rules/*.yml"}, []string{"../../rules/macros/macros.yml"}))
+	rs := rules.NewRuleSet(nil)
+	require.NoError(b, rs.LoadPolicies(loader, policy.LoadOptions{}))
+	p := newTestProbe(b, testConfig(), new(ps.SnapshotterMock))
+	require.NoError(b, p.ApplyRuleSet(rs))
+
+	for _, bb := range []struct {
+		name  string
+		paths int
+	}{
+		{"recent", 1000},
+		{"new", 2 * maxPathDecisions},
+	} {
+		b.Run(bb.name, func(b *testing.B) {
+			paths := make([]string, bb.paths)
+			for i := range paths {
+				paths[i] = fmt.Sprintf(format, i)
+			}
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				approve(p, paths[i%len(paths)])
+			}
+		})
 	}
 }
 

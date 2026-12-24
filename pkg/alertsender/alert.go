@@ -32,7 +32,32 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
-	"github.com/yuin/goldmark/renderer/html"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/util"
+)
+
+// md converts the alert text to HTML. The text contains values the attacker picks,
+// such as the command line. The parsers of the HTML, links and images are left out,
+// so they show up as plain text and don't turn into live elements.
+var md = goldmark.New(
+	goldmark.WithParser(parser.NewParser(
+		parser.WithBlockParsers(
+			util.Prioritized(parser.NewSetextHeadingParser(), 100),
+			util.Prioritized(parser.NewThematicBreakParser(), 200),
+			util.Prioritized(parser.NewListParser(), 300),
+			util.Prioritized(parser.NewListItemParser(), 400),
+			util.Prioritized(parser.NewCodeBlockParser(), 500),
+			util.Prioritized(parser.NewATXHeadingParser(), 600),
+			util.Prioritized(parser.NewFencedCodeBlockParser(), 700),
+			util.Prioritized(parser.NewBlockquoteParser(), 800),
+			util.Prioritized(parser.NewParagraphParser(), 1000),
+		),
+		parser.WithInlineParsers(
+			util.Prioritized(parser.NewCodeSpanParser(), 100),
+			util.Prioritized(parser.NewEmphasisParser(), 500),
+		),
+	)),
+	goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.TaskList),
 )
 
 // Severity is the type alias for alert's severity level.
@@ -152,11 +177,8 @@ func (a Alert) String(verbose bool) string {
 }
 
 // MDToHTML converts alert's text Markdown elements to HTML blocks.
+// The result is safe to embed in the HTML document.
 func (a *Alert) MDToHTML() error {
-	md := goldmark.New(
-		goldmark.WithExtensions(extension.GFM),
-		goldmark.WithRendererOptions(html.WithUnsafe()),
-	)
 	var w bytes.Buffer
 	err := md.Convert([]byte(a.Text), &w)
 	if err != nil {
@@ -201,7 +223,7 @@ func (a Alert) MarshalJSON() ([]byte, error) {
 		evt := alertJSONEvent{
 			Name:      e.Name(),
 			Category:  e.Category().String(),
-			Timestamp: e.Timestamp,
+			Timestamp: e.Time(),
 			Params:    make(map[string]any),
 			Callstack: alertCallstack(e),
 			Proc:      newAlertProcess(e),

@@ -24,12 +24,13 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
-	"github.com/rabbitstack/fibratus/internal/evasion"
 	"github.com/rabbitstack/fibratus/pkg/callstack"
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/eval"
@@ -40,6 +41,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/util/signature"
+	"github.com/rabbitstack/fibratus/pkg/util/testutil"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -557,12 +559,11 @@ func TestFsctlFieldEvaluators(t *testing.T) {
 
 func TestEventFieldEvaluatorsWindows(t *testing.T) {
 	evt := &event.Event{
-		Type:     event.CreateFile,
-		Tid:      2484,
-		PID:      859,
-		Host:     "archrabbit",
-		Evasions: uint32(evasion.IndirectSyscall),
-		Params:   event.NewParams(event.CreateFile),
+		Type:   event.CreateFile,
+		Tid:    2484,
+		PID:    859,
+		Flags:  event.IndirectSyscall,
+		Params: event.NewParams(event.CreateFile),
 	}
 	evt.Params.Append(params.ProcessID, params.PID, params.U32(uint32(3434)))
 	evt.SetParam(params.FileObject, params.U64(uint64(12456738026482168384)))
@@ -578,8 +579,8 @@ func TestEventFieldEvaluatorsWindows(t *testing.T) {
 		{`evt.is_indirect_syscall`, true},
 		{`evt.desc contains 'Creates or opens a new file'`, true},
 
-		{`concat(evt.name, evt.host, evt.nparams) = 'CreateFilearchrabbit5'`, true},
-		{`concat(ltrim(evt.name, 'Create'), evt.host) = 'Filearchrabbit'`, true},
+		{`concat(evt.name, evt.category, evt.nparams) = 'CreateFilefile5'`, true},
+		{`concat(ltrim(evt.name, 'Create'), evt.category) = 'Filefile'`, true},
 		{`lower(rtrim(evt.name, 'File')) = 'create'`, true},
 		{`upper(rtrim(evt.name, 'File')) = 'CREATE'`, true},
 		{`split(file.path, '\\') in ('windows', 'system32')`, true},
@@ -735,6 +736,28 @@ func TestModuleFieldEvaluators(t *testing.T) {
 	})
 }
 
+// The program that opens its own file exclusively can't hide what it was renamed from.
+func TestPEFieldsOfLockedExecutable(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(os.Getenv("windir"), "System32", "PING.EXE"))
+	require.NoError(t, err)
+	exe := filepath.Join(t.TempDir(), "renamed.exe")
+	require.NoError(t, os.WriteFile(exe, data, 0o600))
+	cmd := exec.Command(exe)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW}
+	require.NoError(t, cmd.Start())
+	defer cmd.Wait() //nolint:errcheck
+	defer cmd.Process.Kill()
+	h, err := windows.CreateFile(windows.StringToUTF16Ptr(exe), windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
+	require.NoError(t, err)
+	defer windows.CloseHandle(h)
+
+	pid := uint32(cmd.Process.Pid)
+	runFieldTests(t, &event.Event{Type: event.CreateProcess, PID: pid, PS: &pstypes.PS{PID: pid, Exe: exe}}, []fieldTest{
+		{`ps.pe.file.name ~= 'ping.exe'`, true},
+		{`ps.signature.exists`, false},
+	})
+}
+
 func TestPEFieldEvaluators(t *testing.T) {
 	evt := &event.Event{
 		Type: event.CreateProcess,
@@ -813,6 +836,168 @@ func TestLazyPEFieldEvaluators(t *testing.T) {
 			assert.NotNil(t, evt.PS.PE)
 		})
 	}
+}
+
+// The PE is attached to the process, so what the rule sees must not depend on
+// who has parsed it before.
+func TestProcessPESatisfiesAllExpressions(t *testing.T) {
+	enrich := func(config pe.Config) func(t *testing.T, exe string) *pe.PE {
+		return func(t *testing.T, exe string) *pe.PE {
+			config.Enabled = true
+			p, err := pe.ParseProcessWithConfig(0, exe, config)
+			require.NoError(t, err)
+			return p
+		}
+	}
+	attach := func(p *pe.PE) func(t *testing.T, exe string) *pe.PE {
+		return func(*testing.T, string) *pe.PE { return p }
+	}
+
+	var tests = []struct {
+		name    string
+		pe      func(t *testing.T, exe string) *pe.PE
+		exprs   []fieldTest
+		parsed  int
+		symbols bool
+	}{
+		{"no PE", attach(nil), []fieldTest{
+			{`ps.pe.file.name ~= 'mscorlib.dll'`, true},
+			{`ps.pe.is_dotnet`, true},
+			{`foreach(ps.pe._sections, $s, $s.entropy > 1)`, true},
+		}, 1, false},
+		{"PE enrichment", enrich(pe.Config{ReadSymbols: true}), []fieldTest{
+			{`ps.pe.is_dotnet`, true},
+			{`ps.pe.file.name ~= 'mscorlib.dll'`, true},
+			{`length(ps.pe.imphash) > 0`, true},
+		}, 1, true},
+		{"PE enrichment that reads what the rules need", enrich(pe.Config{ReadSymbols: true, ReadResources: true}), []fieldTest{
+			{`ps.pe.symbols in ('_CorDllMain')`, true},
+			{`ps.pe.file.name ~= 'mscorlib.dll'`, true},
+		}, 0, true},
+		{"PE of the capture", attach(&pe.PE{VersionResources: map[string]string{pe.OriginalFilename: "captured.exe"}}), []fieldTest{
+			{`ps.pe.file.name = 'captured.exe'`, true},
+			{`ps.pe.is_dotnet`, false},
+		}, 0, false},
+	}
+
+	fixture, err := os.ReadFile(`..\pe\_fixtures\mscorlib.dll`)
+	require.NoError(t, err)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var parsed int
+			resolvers := DefaultResolvers()
+			parse := resolvers.PE.Resolve
+			resolvers.PE = eval.NewResolver("pe", func(k eval.PEKey) eval.PEResult {
+				parsed++
+				return parse(k)
+			})
+			model := New(WithResolvers(resolvers))
+
+			progs := make([]*eval.Program, len(tt.exprs))
+			for i, e := range tt.exprs {
+				prog, err := eval.NewProgram(e.expr, e.expr, eval.WithModel(model))
+				require.NoError(t, err)
+				progs[i] = prog
+			}
+
+			// the parts requested for one case must not end up in the PE of another
+			exe := filepath.Join(t.TempDir(), "mscorlib.dll")
+			require.NoError(t, os.WriteFile(exe, fixture, 0o600))
+
+			evt := &event.Event{Type: event.CreateProcess, PS: &pstypes.PS{PID: 2312, Exe: exe, PE: tt.pe(t, exe)}}
+			for i, prog := range progs {
+				ctx := eval.AcquireCtx()
+				assert.Equal(t, tt.exprs[i].matches, prog.GetPredicate().Eval(evt, ctx), prog.ID)
+				ctx.Release()
+			}
+			assert.Equal(t, tt.parsed, parsed)
+			assert.Equal(t, tt.symbols, len(evt.PS.PE.Symbols) > 0)
+		})
+	}
+}
+
+// The processes started from the same file share the parsed PE, but the signature
+// is verified for each of them.
+func TestProcessesShareParsedPE(t *testing.T) {
+	exe := filepath.Join(os.Getenv("windir"), "notepad.exe")
+	newEvent := func(pid uint32) *event.Event {
+		return &event.Event{Type: event.CreateProcess, PID: pid, PS: &pstypes.PS{PID: pid, Exe: exe}}
+	}
+	first, second := newEvent(2312), newEvent(2316)
+
+	assert.True(t, evalExpr(t, `ps.pe.file.name ~= 'notepad.exe'`, first))
+	assert.True(t, evalExpr(t, `ps.pe.file.name ~= 'notepad.exe'`, second))
+	require.NotNil(t, first.PS.PE)
+	assert.Same(t, first.PS.PE, second.PS.PE)
+
+	assert.True(t, evalExpr(t, `ps.signature.exists`, first))
+	assert.True(t, first.PS.PE.IsSignatureVerified())
+	assert.False(t, second.PS.PE.IsSignatureVerified())
+}
+
+// The certificate of the signature the kernel has checked is parsed in the background,
+// so it may not be there yet when the rule asks for it.
+func TestCertificateFieldsOfPendingCertificate(t *testing.T) {
+	const path = `C:\Windows\System32\shell32.dll`
+
+	var tests = []struct {
+		name  string
+		exprs []string
+	}{
+		{"process", []string{`ps.signature.subject icontains 'microsoft'`}},
+		{"process verified by another field", []string{`ps.signature.trusted`, `ps.signature.issuer icontains 'microsoft'`}},
+		{"loaded module", []string{`dll.signature.subject icontains 'microsoft'`}},
+		{"loaded module verified by another field", []string{`dll.signature.trusted`, `dll.signature.issuer icontains 'microsoft'`}},
+		{"callstack module", []string{`thread.callstack.final_user_module.signature.subject icontains 'microsoft'`}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			signature.GetSignatures().RemoveSignature(path)
+			defer signature.GetSignatures().RemoveSignature(path)
+
+			frame := testutil.UserFrame(path, "ShellExecuteW")
+			evt := testutil.MakeEvent(event.LoadModule,
+				testutil.WithPS(testutil.MakePS(2312, "shell32.dll", testutil.PSExe(path), testutil.PSFrameModule(frame, true))),
+				testutil.WithParams(testutil.ModuleParams(path, true)...),
+				testutil.WithCallstack(testutil.UserFrame(`C:\Windows\System32\ntdll.dll`, "NtMapViewOfSection"), frame),
+			)
+			mod := evt.PS.Modules[0]
+			evt.PS.PE = &pe.PE{ImageSize: uint32(mod.Size), ImageChecksum: mod.Checksum, TimedateStamp: mod.TimedateStamp}
+
+			for _, expr := range tt.exprs {
+				assert.True(t, evalExpr(t, expr, evt), expr)
+			}
+		})
+	}
+}
+
+func TestProcessSignatureOnModuleEvent(t *testing.T) {
+	const exe, dll = `C:\Program Files\Vendor\vendor.exe`, `C:\ProgramData\Vendor\evil.dll`
+
+	signatures := signature.GetSignatures()
+	signatures.PutSignature(signature.MakeKey(exe, 0x1000, 1, 1), signature.TypeEmbedded, signature.LevelWindows)
+	signatures.PutSignature(signature.MakeKey(dll, 0x2000, 2, 2), signature.TypeNone, signature.LevelUnsigned)
+	defer signatures.RemoveSignature(exe)
+	defer signatures.RemoveSignature(dll)
+
+	evt := &event.Event{
+		Type: event.LoadModule,
+		PID:  2312,
+		PS:   &pstypes.PS{PID: 2312, Exe: exe, PE: &pe.PE{ImageSize: 0x1000, ImageChecksum: 1, TimedateStamp: 1}},
+		Params: event.ParamsOf(
+			event.NewParam(params.ModulePath, params.Path, params.Str(dll)),
+			event.NewParam(params.ModuleSize, params.Uint64, params.U64(0x2000)),
+			event.NewParam(params.ModuleCheckSum, params.Uint32, params.U32(2)),
+			event.NewParam(params.ModuleTimeDateStamp, params.Uint32, params.U32(2)),
+		),
+	}
+
+	runFieldTests(t, evt, []fieldTest{
+		{`ps.signature.trusted and dll.signature.trusted = false`, true},
+		{`ps.signature.exists and dll.signature.exists = false`, true},
+	})
 }
 
 func TestMemFieldEvaluators(t *testing.T) {
@@ -915,7 +1100,8 @@ func newDeepStackEvent() *event.Event {
 	mods := []string{`C:\Windows\System32\ntdll.dll`, `C:\Windows\System32\KernelBase.dll`, `C:\Program Files\Mozilla Firefox\xul.dll`}
 	evt := &event.Event{Type: event.CreateProcess, PID: 1024, PS: &pstypes.PS{PID: 1024, Name: "firefox.exe"}}
 	for i := range 45 {
-		evt.Callstack.PushFrame(callstack.Frame{Addr: va.Address(0x7ffb5c1d0000 + i*0x10), Module: mods[i%len(mods)], Symbol: fmt.Sprintf("Function%d", i)})
+		mod, sym := mods[i%len(mods)], fmt.Sprintf("Function%d", i)
+		evt.Callstack.PushFrame(callstack.Frame{Addr: va.Address(0x7ffb5c1d0000 + i*0x10), Module: mod, Symbol: sym, QualifiedSymbol: callstack.QualifySymbol(mod, sym)})
 	}
 	return evt
 }

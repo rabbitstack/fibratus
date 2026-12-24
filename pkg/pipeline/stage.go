@@ -31,11 +31,13 @@ const (
 	// reuse.
 	maxSpare = 1 << 13
 	// freeCap bounds the recycled events a stage keeps for its source. It
-	// covers what a source acquires when it resumes after back-pressure.
-	freeCap = 1 << 13
+	// covers how far the number of events in flight swings on a busy host.
+	freeCap = 1 << 14
 	// trimInterval is the period over which a stage measures how many events
-	// its source acquires, and so how many it keeps.
-	trimInterval = time.Second
+	// its source acquires, and so how many it keeps. Activity on a quiet host
+	// comes in bursts a few seconds apart. A shorter interval drops the events
+	// of a burst before the next one can reuse them.
+	trimInterval = 5 * time.Second
 )
 
 // staged is a published event with its timestamp and the time it arrived.

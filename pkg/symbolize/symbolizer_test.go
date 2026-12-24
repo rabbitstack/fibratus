@@ -100,6 +100,15 @@ func TestLoadKernelModuleSymbolTables(t *testing.T) {
 	r.AssertNumberOfCalls(t, "LoadModule", len(sys.EnumDevices()))
 }
 
+// assertQualified checks that the symbolizer has built the symbols of the frames.
+// Otherwise, they are built every time the rules ask for them.
+func assertQualified(t *testing.T, s callstack.Callstack) {
+	t.Helper()
+	for _, f := range s {
+		assert.Equal(t, callstack.QualifySymbol(f.Module, f.Symbol), f.QualifiedSymbol)
+	}
+}
+
 func TestProcessCallstackPeExports(t *testing.T) {
 	r := new(MockResolver)
 	c := &config.Config{}
@@ -148,9 +157,8 @@ func TestProcessCallstackPeExports(t *testing.T) {
 		Tid:       2484,
 		PID:       uint32(os.Getpid()),
 		CPU:       1,
-		Seq:       2,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params: event.ParamsOf(
 			event.NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 			event.NewParam(params.FilePath, params.String, params.Str("C:\\Windows\\system32\\mimi.dll")),
@@ -179,6 +187,7 @@ func TestProcessCallstackPeExports(t *testing.T) {
 	assert.Len(t, e.Callstack, 5)
 	assert.Len(t, e.Callstack.Symbols(), 5)
 	assert.Len(t, e.Callstack.Modules(), 5)
+	assertQualified(t, e.Callstack)
 
 	assert.Equal(t, "unbacked!?", e.Callstack.Symbols()[0])
 	assert.Equal(t, "ntdll.dll!RtlSetSearchPathMode", e.Callstack.Symbols()[1])
@@ -195,15 +204,26 @@ func TestProcessCallstackPeExports(t *testing.T) {
 
 	// should have populated the symbols cache
 	assert.Len(t, s.symbols, 1)
-	assert.Equal(t, syminfo{module: "unbacked", symbol: "?"}, s.symbols[e.PID][0x2638e59e0a5])
+	assert.Equal(t, syminfo{module: "unbacked", symbol: "?", qualified: "unbacked!?"}, s.symbols[e.PID][0x2638e59e0a5])
+
+	// the frames of the next event come from the cache
+	hits := symCacheHits.Value()
+	next := e.Clone()
+	next.Params = event.ParamsOf(
+		event.NewParam(params.Callstack, params.Slice, params.Addresses([]va.Address{0x7ffb5c1d0396, 0x7ffb5d8e61f4, 0x2638e59e0a5})),
+	)
+	require.NoError(t, s.HandleEvent(next))
+	assert.Equal(t, int64(3), symCacheHits.Value()-hits)
+	assert.Equal(t, []string{"unbacked!?", "user32.dll!LoadKeyboardLayoutW", "kernel32.dll!?"}, next.Callstack.Symbols())
+	assertQualified(t, next.Callstack)
 
 	e3 := &event.Event{
 		Type:      event.UnloadModule,
 		Tid:       2484,
 		PID:       uint32(os.Getpid()),
 		CPU:       1,
-		Seq:       2,
-		Timestamp: time.Now(),
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params: event.ParamsOf(
 			event.NewParam(params.ModuleBase, params.Address, params.U64(uint64(0x7ffb5d8e11c4))),
 			event.NewParam(params.FilePath, params.String, params.Str(`C:\Windows\System32\user32.dll`)),
@@ -215,6 +235,65 @@ func TestProcessCallstackPeExports(t *testing.T) {
 	err = s.HandleEvent(e3)
 	require.NoError(t, err)
 	assert.Len(t, s.mods[e.PID], 2)
+}
+
+func TestUnloadModulePrunesSymbols(t *testing.T) {
+	const pid, child = uint32(3412), uint32(9012)
+	const base, size = va.Address(0x7ffb5c1d0000), uint64(0x10000)
+
+	parse := parsePeFile
+	defer func() { parsePeFile = parse }()
+	parsePeFile = func(string, ...pe.Option) (*pe.PE, error) {
+		return &pe.PE{Exports: map[uint32]string{0x1000: "AmsiScanBuffer"}}, nil
+	}
+	r := new(MockResolver)
+	r.On("GetModuleName", mock.Anything, mock.Anything).Return("?")
+	r.On("GetSymbolNameAndOffset", mock.Anything, mock.Anything).Return("?", 0)
+	r.On("Cleanup", mock.Anything)
+
+	addrs := []va.Address{base.Inc(size + 0x1010), base.Inc(size), base.Inc(size - 1), base.Inc(0x1010)}
+	stack := event.NewParam(params.Callstack, params.Slice, params.Addresses(addrs))
+
+	var tests = []struct {
+		name string
+		evt  event.Event
+	}{
+		{"own callstack", event.Event{Type: event.CreateFile, PID: pid, Params: event.ParamsOf(stack)}},
+		{"callstack of the child creation", event.Event{Type: event.CreateProcess, PID: child, Params: event.ParamsOf(stack,
+			event.NewParam(params.ProcessID, params.PID, params.U32(child)),
+			event.NewParam(params.ProcessParentID, params.PID, params.U32(pid)),
+			event.NewParam(params.ProcessRealParentID, params.PID, params.U32(pid)),
+		)}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewSymbolizer(r, new(ps.SnapshotterMock), &config.Config{})
+			defer s.Close()
+			s.procs[pid] = &process{pid: pid, accessed: time.Now().Add(time.Hour)}
+
+			proc := &pstypes.PS{PID: pid, Name: "powershell.exe", Modules: []pstypes.Module{
+				{Name: `C:\Windows\System32\amsi.dll`, Size: size, BaseAddress: base},
+				{Name: `C:\Windows\System32\version.dll`, Size: size, BaseAddress: base.Inc(size)},
+			}}
+			symbols := func() []string {
+				e := tt.evt.Clone()
+				e.PS = proc
+				require.NoError(t, s.HandleEvent(e))
+				return e.Callstack.Symbols()
+			}
+			require.Equal(t, []string{"amsi.dll!AmsiScanBuffer", "amsi.dll!AmsiScanBuffer", "version.dll!?", "version.dll!AmsiScanBuffer"}, symbols())
+
+			proc.Modules = proc.Modules[1:]
+			require.NoError(t, s.HandleEvent(&event.Event{Type: event.UnloadModule, PID: pid, PS: proc, Params: event.ParamsOf(
+				event.NewParam(params.ModuleBase, params.Address, params.U64(base.Uint64())),
+				event.NewParam(params.ModuleSize, params.Uint64, params.U64(size)),
+			)}))
+
+			// the code placed in the freed region doesn't belong to the module
+			assert.Equal(t, []string{"unbacked!?", "unbacked!?", "version.dll!?", "version.dll!AmsiScanBuffer"}, symbols())
+		})
+	}
 }
 
 func TestProcessCallstack(t *testing.T) {
@@ -261,9 +340,8 @@ func TestProcessCallstack(t *testing.T) {
 		Tid:       2484,
 		PID:       2232,
 		CPU:       1,
-		Seq:       2,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params: event.ParamsOf(
 			event.NewParam(params.ProcessParentID, params.PID, params.U32((uint32(os.Getpid())))),
 			event.NewParam(params.ProcessRealParentID, params.PID, params.U32((uint32(os.Getpid())))),
@@ -282,9 +360,8 @@ func TestProcessCallstack(t *testing.T) {
 		Tid:       2484,
 		PID:       12345,
 		CPU:       1,
-		Seq:       3,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       3,
+		Timestamp: time.Now().UnixNano(),
 		Params: event.ParamsOf(
 			event.NewParam(params.ProcessID, params.PID, params.U32(uint32(os.Getpid()))),
 		),
@@ -349,9 +426,8 @@ func TestKernelCallstackSymbolizationFromDriverStore(t *testing.T) {
 		Tid:       2484,
 		PID:       2232,
 		CPU:       1,
-		Seq:       2,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params: event.ParamsOf(
 			event.NewParam(params.ProcessParentID, params.PID, params.U32(uint32(os.Getpid()))),
 			event.NewParam(params.ProcessRealParentID, params.PID, params.U32(uint32(os.Getpid()))),
@@ -381,6 +457,7 @@ func TestKernelCallstackSymbolizationFromDriverStore(t *testing.T) {
 	// verify each frame individually for clearer failure messages
 	frames := e.Callstack
 	require.Len(t, frames, 4)
+	assertQualified(t, frames)
 
 	assert.Equal(t, `\SystemRoot\system32\ntoskrnl.exe`, frames[3].Module)
 	assert.Equal(t, `\SystemRoot\system32\hal.dll`, frames[2].Module)
@@ -449,9 +526,8 @@ func TestSymbolizeEventParamAddress(t *testing.T) {
 		Tid:       2484,
 		PID:       uint32(os.Getpid()),
 		CPU:       1,
-		Seq:       2,
-		Timestamp: time.Now(),
-		Host:      "archrabbit",
+		Num:       2,
+		Timestamp: time.Now().UnixNano(),
 		Params: event.ParamsOf(
 			event.NewParam(params.Callstack, params.Slice, params.Addresses([]va.Address{0x7ffb5c1d0396, 0x7ffb5d8e61f4, 0x7ffb3138592e, 0x7ffb313853b2, 0x2638e59e0a5})),
 			event.NewParam(params.StartAddress, params.Address, params.U64(uint64(0x7ffb3138592e))),
@@ -498,9 +574,8 @@ func TestProcessCallstackProcsTTL(t *testing.T) {
 			Tid:       2484,
 			PID:       1232,
 			CPU:       1,
-			Seq:       2,
-			Timestamp: time.Now().Add(time.Millisecond * time.Duration(n)),
-			Host:      "archrabbit",
+			Num:       2,
+			Timestamp: time.Now().Add(time.Millisecond * time.Duration(n)).UnixNano(),
 			Params: event.ParamsOf(
 				event.NewParam(params.ProcessParentID, params.PID, params.U32((uint32(os.Getpid())))),
 				event.NewParam(params.ProcessRealParentID, params.PID, params.U32((uint32(os.Getpid())))),

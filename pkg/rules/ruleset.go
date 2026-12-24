@@ -429,13 +429,13 @@ func (rs *RuleSet) bookkeepSequences(evt *event.Event) {
 			seq.Expire(evt)
 		}
 	}
-	ts := evt.Timestamp.UnixNano()
+	ts := evt.Timestamp
 	if ts-rs.swept.Load() < int64(sweepInterval) {
 		return
 	}
 	rs.swept.Store(ts)
 	for _, seq := range rs.sequences {
-		seq.Sweep(evt.Timestamp)
+		seq.Sweep(ts)
 	}
 }
 

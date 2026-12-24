@@ -38,6 +38,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/windows"
 )
 
 var mapper = NewMapper(Users())
@@ -118,6 +119,33 @@ func TestRemoveProcessResetsParent(t *testing.T) {
 	// the child shouldn't keep the stale parent alive
 	assert.Nil(t, child.Parent)
 	assert.Equal(t, uint32(1), psnap.Size())
+}
+
+// The state of the child is shared with other goroutines when the parent exits.
+func TestRemoveProcessConcurrentAccess(t *testing.T) {
+	psnap := newSnapshotter()
+	defer psnap.Close()
+
+	child := newPS(200, 100, "cmd.exe")
+	child.IsCreatedFromSystemLogger = true
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 200 {
+			child.Ancestors()
+		}
+	})
+	wg.Go(func() {
+		for range 200 {
+			parent := newPS(100, 4, "explorer.exe")
+			psnap.Put(parent)
+			psnap.Put(child)
+			child.SetParent(parent)
+			psnap.RemoveProcess(100)
+		}
+	})
+	wg.Wait()
+	assert.Nil(t, child.ParentProc())
 }
 
 func TestAddProcessNil(t *testing.T) {
@@ -284,6 +312,59 @@ func TestAddRemoveMmap(t *testing.T) {
 	assert.Equal(t, before, mmapCount.Value())
 }
 
+func TestMmapsAreBounded(t *testing.T) {
+	psnap := newSnapshotter()
+	defer psnap.Close()
+
+	proc := newPS(800, 4, "a.exe")
+	require.NoError(t, psnap.AddProcess(proc))
+
+	before, dropped := mmapCount.Value(), mmapsDropped.Value()
+	for i := range maxMmaps + 10 {
+		psnap.AddMmap(800, pstypes.Mmap{BaseAddress: va.Address((i + 1) << 16)})
+	}
+	assert.Len(t, proc.Mmaps, maxMmaps)
+	assert.Equal(t, before+maxMmaps, mmapCount.Value())
+	assert.Equal(t, dropped+10, mmapsDropped.Value())
+
+	// the view at the known address isn't counted twice
+	psnap.AddMmap(800, pstypes.Mmap{BaseAddress: va.Address(1 << 16)})
+	assert.Equal(t, before+maxMmaps, mmapCount.Value())
+	assert.Equal(t, dropped+10, mmapsDropped.Value())
+}
+
+func TestMmapCountWithoutProcess(t *testing.T) {
+	const pid uint32 = 0x7ffffff0
+
+	var tests = []struct {
+		name   string
+		remove func(*testing.T, Snapshotter)
+	}{
+		{"terminated", func(t *testing.T, psnap Snapshotter) { psnap.RemoveProcess(pid) }},
+		{"reaped", func(t *testing.T, psnap Snapshotter) { psnap.(*snapshotter).reap() }},
+		{"pid reused", func(t *testing.T, psnap Snapshotter) { require.NoError(t, psnap.AddProcess(newPS(pid, 4, "b.exe"))) }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			psnap := newSnapshotter()
+			defer psnap.Close()
+			require.NoError(t, psnap.AddProcess(newPS(pid, 4, "a.exe")))
+
+			before := mmapCount.Value()
+			for i := range 38 {
+				psnap.AddMmap(pid, pstypes.Mmap{BaseAddress: va.Address((i + 1) << 16)})
+			}
+			require.Equal(t, before+38, mmapCount.Value())
+
+			tt.remove(t, psnap)
+			// the views are unmapped once the process is gone
+			psnap.RemoveMmap(pid, va.Address(1<<16))
+			assert.Equal(t, before, mmapCount.Value())
+		})
+	}
+}
+
 func TestFindParent(t *testing.T) {
 	// pids that are unlikely to exist, so nothing can be served by the OS
 	const ppid, pid uint32 = 0x7ffffff0, 0x7ffffff4
@@ -357,6 +438,66 @@ func TestReapRemovesNonexistentProcesses(t *testing.T) {
 	_, ok = psnap.Contains(uint32(os.Getpid()))
 	assert.True(t, ok)
 	assert.Equal(t, before+2, processCount.Value())
+}
+
+func TestFindAndPut(t *testing.T) {
+	psnap := newSnapshotter()
+	defer psnap.Close()
+
+	var tests = []struct {
+		name   string
+		pid    uint32
+		stored bool
+	}{
+		{"running process", uint32(os.Getpid()), true},
+		{"process that denies access", SystemPID, true},
+		{"idle process", 0, true},
+		{"process that doesn't exist", testPid, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			count, misses := processCount.Value(), processLookupFailureCount.Value()
+
+			proc := psnap.FindAndPut(tt.pid)
+			require.NotNil(t, proc)
+			assert.Equal(t, tt.pid, proc.PID)
+			assert.Equal(t, misses+1, processLookupFailureCount.Value())
+
+			stored, ok := psnap.Contains(tt.pid)
+			require.Equal(t, tt.stored, ok)
+			if !tt.stored {
+				assert.Equal(t, count, processCount.Value())
+				return
+			}
+			assert.Same(t, proc, stored)
+			assert.Equal(t, count+1, processCount.Value())
+			assert.Same(t, proc, psnap.FindAndPut(tt.pid))
+		})
+	}
+}
+
+func BenchmarkFindAndPut(b *testing.B) {
+	b.Run("running process", func(b *testing.B) {
+		psnap := newSnapshotter()
+		defer psnap.Close()
+		b.ReportAllocs()
+		for b.Loop() {
+			psnap.FindAndPut(uint32(os.Getpid()))
+		}
+	})
+
+	// A program can ask for any number of processes that don't exist.
+	b.Run("missing processes", func(b *testing.B) {
+		psnap := newSnapshotter()
+		defer psnap.Close()
+		b.ReportAllocs()
+		pid := testPid
+		for b.Loop() {
+			psnap.FindAndPut(pid)
+			pid -= 4
+		}
+	})
 }
 
 func TestCloseIsIdempotent(t *testing.T) {
@@ -1214,13 +1355,14 @@ func TestConcurrentModuleAndThreadUpdates(t *testing.T) {
 	assert.Equal(t, `C:\Spotify\Spotify.exe`, proc.Exe)
 }
 
-// sysEvt builds the process creation event with the given identifiers and start time.
+// sysEvt builds the process creation event with the given identifiers. The kernel
+// logger doesn't report the start time, so only the event has the timestamp.
 func sysEvt(pid, ppid uint32, start time.Time) *event.Event {
 	e := processEvent(event.CreateProcess)
 	e.Params.SetByName(params.ProcessID, params.U32(pid))
 	e.Params.SetByName(params.ProcessParentID, params.U32(ppid))
-	e.Params.SetByName(params.StartTime, params.Timestamp(start))
-	e.Timestamp = start
+	e.Params.Remove(params.StartTime)
+	e.Timestamp = start.UnixNano()
 	return e
 }
 
@@ -1283,4 +1425,37 @@ func TestParentLinkedBySequenceNumber(t *testing.T) {
 	grandchild := mapper.Proc(sysEvt(testPid3, testPid, t0.Add(2*time.Second)))
 	require.NoError(t, psnap.AddProcess(grandchild))
 	assert.Nil(t, grandchild.Parent)
+}
+
+// The short-lived process is gone by the time its creation is handled, so the UUID is
+// derived from the start time, which has to tell apart the processes that share the pid.
+func TestReusedPidGetsDistinctUUID(t *testing.T) {
+	psnap := newSnapshotter()
+	defer psnap.Close()
+
+	first := mapper.Proc(sysEvt(testPid, 4, t0))
+	require.NoError(t, psnap.AddProcess(first))
+	require.False(t, first.IsUUIDExact())
+	psnap.RemoveProcess(testPid)
+
+	second := mapper.Proc(sysEvt(testPid, 4, t0.Add(5*time.Second)))
+	require.NoError(t, psnap.AddProcess(second))
+	assert.NotEqual(t, first.UUID(), second.UUID())
+}
+
+func TestAddProcessQueriesStartTimeOfRundownProcess(t *testing.T) {
+	var ct, xt, kt, ut windows.Filetime
+	require.NoError(t, windows.GetProcessTimes(windows.CurrentProcess(), &ct, &xt, &kt, &ut))
+
+	psnap := newSnapshotter()
+	defer psnap.Close()
+
+	evt := processEvent(event.ProcessRundown)
+	evt.Params.SetByName(params.ProcessID, params.U32(uint32(os.Getpid())))
+	evt.Params.Remove(params.StartTime)
+	require.NoError(t, psnap.AddProcess(mapper.Proc(evt)))
+
+	proc, ok := psnap.Find(uint32(os.Getpid()))
+	require.True(t, ok)
+	assert.Equal(t, ct.Nanoseconds(), proc.StartTime.UnixNano())
 }

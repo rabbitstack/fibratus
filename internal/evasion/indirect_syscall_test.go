@@ -44,8 +44,8 @@ func TestIndirectSyscall(t *testing.T) {
 			Tid:       2484,
 			PID:       859,
 			CPU:       1,
-			Seq:       2,
-			Timestamp: time.Now(),
+			Num:       2,
+			Timestamp: time.Now().UnixNano(),
 			Params: event.ParamsOf(
 				event.NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 				event.NewParam(params.FilePath, params.String, params.Str("C:\\Windows\\system32\\user32.dll")),
@@ -70,8 +70,8 @@ func TestIndirectSyscall(t *testing.T) {
 			Tid:       2484,
 			PID:       859,
 			CPU:       1,
-			Seq:       2,
-			Timestamp: time.Now(),
+			Num:       2,
+			Timestamp: time.Now().UnixNano(),
 			PS: &pstypes.PS{
 				Modules: []pstypes.Module{
 					{Name: "C:\\Windows\\System32\\ntdll.dll", Size: 32358, Checksum: 23123343, BaseAddress: getNtdllAddress(), DefaultBaseAddress: getNtdllAddress()},
@@ -91,8 +91,8 @@ func TestIndirectSyscall(t *testing.T) {
 			Tid:       2484,
 			PID:       859,
 			CPU:       1,
-			Seq:       2,
-			Timestamp: time.Now(),
+			Num:       2,
+			Timestamp: time.Now().UnixNano(),
 			Params: event.ParamsOf(
 				event.NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 				event.NewParam(params.FilePath, params.String, params.Str("C:\\Windows\\system32\\user32.dll")),

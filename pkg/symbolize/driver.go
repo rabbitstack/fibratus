@@ -21,29 +21,47 @@ package symbolize
 import (
 	"sync"
 
+	"github.com/rabbitstack/fibratus/pkg/callstack"
 	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 )
 
+// driver is the kernel driver. The kernel addresses are resolved to the driver
+// only, so all of its frames have the same symbol.
+type driver struct {
+	sys.Driver
+	qualifiedSymbol string
+}
+
+func newDriver(drv sys.Driver) driver {
+	return driver{Driver: drv, qualifiedSymbol: callstack.QualifySymbol(drv.Path, "")}
+}
+
 type driverStore struct {
-	devs []sys.Driver
+	devs []driver
 	// drivers maps resolved kernel addresses to the driver objects
-	drivers map[va.Address]*sys.Driver
+	drivers map[va.Address]*driver
 	mux     sync.RWMutex
 }
 
-func initDriverStore() *driverStore {
-	return &driverStore{
-		devs:    sys.EnumDevices(),
-		drivers: make(map[va.Address]*sys.Driver),
+func initDriverStore() *driverStore { return newDriverStore(sys.EnumDevices()) }
+
+func newDriverStore(devs []sys.Driver) *driverStore {
+	d := &driverStore{
+		devs:    make([]driver, 0, len(devs)),
+		drivers: make(map[va.Address]*driver),
 	}
+	for _, dev := range devs {
+		d.devs = append(d.devs, newDriver(dev))
+	}
+	return d
 }
 
 // resolve maps a kernel return address to a driver.
 // If the kernel address is already resolved, then
 // then the driver object is recovered from the cache.
 // Returns nil if no module contains the address.
-func (d *driverStore) resolve(addr va.Address) *sys.Driver {
+func (d *driverStore) resolve(addr va.Address) *driver {
 	// driver already cached?
 	d.mux.RLock()
 	dev, isCached := d.drivers[addr]
@@ -146,6 +164,6 @@ func (d *driverStore) addDev(drv sys.Driver) {
 	}
 
 	if !exists {
-		d.devs = append(d.devs, drv)
+		d.devs = append(d.devs, newDriver(drv))
 	}
 }

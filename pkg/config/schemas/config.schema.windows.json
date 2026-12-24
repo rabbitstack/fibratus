@@ -344,6 +344,9 @@
         "stack-enrichment": {
           "type": "boolean"
         },
+        "track-mmaps": {
+          "type": "boolean"
+        },
         "min-buffers": {
           "type": "integer",
           "minimum": 1

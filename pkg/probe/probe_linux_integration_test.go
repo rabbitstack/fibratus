@@ -165,11 +165,11 @@ func TestProbeProcessLifecycle(t *testing.T) {
 
 	// events are timestamped with the wall clock and strictly ordered
 	for _, evt := range []*event.Event{clone, execve, exit} {
-		assert.WithinDuration(t, time.Now(), evt.Timestamp, 30*time.Second)
+		assert.WithinDuration(t, time.Now(), evt.Time(), 30*time.Second)
 	}
-	assert.Less(t, clone.Seq, execve.Seq)
-	assert.Less(t, execve.Seq, exit.Seq)
-	assert.False(t, execve.Timestamp.Before(clone.Timestamp))
+	assert.Less(t, clone.Num, execve.Num)
+	assert.Less(t, execve.Num, exit.Num)
+	assert.GreaterOrEqual(t, execve.Timestamp, clone.Timestamp)
 }
 
 // The process is gone from the state as soon as it exits.

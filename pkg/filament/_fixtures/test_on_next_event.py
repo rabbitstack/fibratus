@@ -22,13 +22,13 @@ events = []
 
 def on_init():
     interval(1)
-    columns(['Key', '#Seq'])
-    sort_by('#Seq')
+    columns(['Key', '#Num'])
+    sort_by('#Num')
 
 def on_next_event(event):
-    events.append({'key_name': event['params']['key_name'], 'seq': event['seq'], 'dip': event['params']['dip']})
+    events.append({'key_name': event['params']['key_name'], 'num': event['num'], 'dip': event['params']['dip']})
 
 def on_interval():
     for key in events:
-        add_row([key['key_name'], key['seq']])
+        add_row([key['key_name'], key['num']])
     render_table()

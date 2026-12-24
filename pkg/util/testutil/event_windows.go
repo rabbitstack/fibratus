@@ -48,8 +48,7 @@ type EventOption func(*event.Event)
 func MakeEvent(t event.Type, opts ...EventOption) *event.Event {
 	e := &event.Event{
 		Type:      t,
-		Timestamp: ts,
-		Metadata:  make(event.Metadata),
+		Timestamp: ts.UnixNano(),
 	}
 	for _, opt := range opts {
 		opt(e)
@@ -63,15 +62,17 @@ func WithPID(pid uint32) EventOption { return func(e *event.Event) { e.PID = pid
 // WithTID sets the identifier of the thread that generated the event.
 func WithTID(tid uint32) EventOption { return func(e *event.Event) { e.Tid = tid } }
 
-// WithSeq sets the event sequence number.
-func WithSeq(seq uint64) EventOption { return func(e *event.Event) { e.Seq = seq } }
+// WithNum sets the event number.
+func WithNum(num uint64) EventOption { return func(e *event.Event) { e.Num = num } }
 
 // WithTimestamp sets the event timestamp.
-func WithTimestamp(ts time.Time) EventOption { return func(e *event.Event) { e.Timestamp = ts } }
+func WithTimestamp(ts time.Time) EventOption {
+	return func(e *event.Event) { e.Timestamp = ts.UnixNano() }
+}
 
 // WithOffset sets the event timestamp relative to BaseTime.
 func WithOffset(d time.Duration) EventOption {
-	return func(e *event.Event) { e.Timestamp = ts.Add(d) }
+	return func(e *event.Event) { e.Timestamp = ts.Add(d).UnixNano() }
 }
 
 // WithParams sets the event parameters. The parameters declared by the event schema are
@@ -87,11 +88,6 @@ func WithParams(params ...event.Param) EventOption {
 			e.Params.Append(p.Name(), p.Type(), p.Value)
 		}
 	}
-}
-
-// WithMetadata attaches the metadata tag to the event.
-func WithMetadata(key event.MetadataKey, value any) EventOption {
-	return func(e *event.Event) { e.Metadata[key] = value }
 }
 
 // WithPS sets the process state of the event. If the event
@@ -175,6 +171,8 @@ func UserFrame(module, symbol string) callstack.Frame {
 		ModuleAddress: va.Address(base),
 		Module:        module,
 		Symbol:        symbol,
+
+		QualifiedSymbol: callstack.QualifySymbol(module, symbol),
 	}
 }
 
@@ -187,6 +185,8 @@ func KernelFrame(module, symbol string) callstack.Frame {
 		ModuleAddress: va.Address(base),
 		Module:        module,
 		Symbol:        symbol,
+
+		QualifiedSymbol: callstack.QualifySymbol(module, symbol),
 	}
 }
 

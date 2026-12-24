@@ -35,8 +35,7 @@ func TestTransform(t *testing.T) {
 		Tid:  2484,
 		PID:  859,
 		CPU:  1,
-		Seq:  2,
-		Host: "archrabbit",
+		Num:  2,
 		Params: event.ParamsOf(
 			event.NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 			event.NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
@@ -48,7 +47,7 @@ func TestTransform(t *testing.T) {
 			event.NewParam(params.StartTime, params.Time, params.Timestamp(time.Now())),
 			event.NewParam(params.ProcessID, params.PID, params.U32(uint32(1204))),
 		),
-		Metadata: map[event.MetadataKey]any{"foo": "bar", "fooz": "barz"},
+		Tags: map[string]string{"foo": "bar", "fooz": "barz"},
 	}
 
 	transf, err := transformers.Load(transformers.Config{Type: transformers.Trim, Transformer: Config{Prefixes: []Trim{{Name: "file_path", Trim: "\\Device"}}, Suffixes: []Trim{{Name: "create_disposition", Trim: "if"}}}})
