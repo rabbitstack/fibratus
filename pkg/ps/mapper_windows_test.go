@@ -279,6 +279,7 @@ func TestMapMmap(t *testing.T) {
 		PID:  10233,
 		Type: event.MapViewOfSection,
 		Params: event.ParamsOf(
+			event.NewParam(params.ProcessID, params.PID, params.U32(uint32(455))),
 			event.NewParam(params.FilePath, params.String, params.Str(`C:\Windows\System32\kernel32.dll`)),
 			event.NewParam(params.FileViewBase, params.Address, params.U64(uint64(0xffff23433))),
 			event.NewParam(params.FileViewSize, params.Uint64, params.U64(uint64(3098))),
@@ -288,7 +289,7 @@ func TestMapMmap(t *testing.T) {
 	}
 
 	pid, mmap := m.Mmap(evt)
-	assert.Equal(t, uint32(10233), pid)
+	assert.Equal(t, uint32(455), pid, "the view belongs to the process it is mapped to")
 	assert.Equal(t, `C:\Windows\System32\kernel32.dll`, mmap.File)
 	assert.Equal(t, va.Address(0xffff23433), mmap.BaseAddress)
 	assert.Equal(t, uint64(3098), mmap.Size)

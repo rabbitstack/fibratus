@@ -190,7 +190,7 @@ func (*Mapper) Module(e *event.Event) (uint32, pstypes.Module) {
 // Mmap creates the memory mapping state from the map view of section event. It also
 // returns the identifier of the process in whose address space the view is mapped.
 func (*Mapper) Mmap(e *event.Event) (uint32, pstypes.Mmap) {
-	return e.PID, pstypes.Mmap{
+	return e.Params.GetPid(), pstypes.Mmap{
 		File:        e.GetParamAsString(params.FilePath),
 		BaseAddress: e.Params.GetAddressByName(params.FileViewBase),
 		Size:        e.Params.GetUint64ByName(params.FileViewSize),

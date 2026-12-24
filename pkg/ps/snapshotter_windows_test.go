@@ -208,6 +208,83 @@ func TestAddRemoveThreadByPid(t *testing.T) {
 	assert.Equal(t, before, threadCount.Value())
 }
 
+func TestFindThreadOwner(t *testing.T) {
+	const tid = uint32(7)
+	thread := func(pid uint32) pstypes.Thread { return pstypes.Thread{Pid: pid, Tid: tid} }
+
+	var tests = []struct {
+		name  string
+		setup func(t *testing.T, psnap Snapshotter)
+		want  uint32
+		ok    bool
+	}{
+		{"unknown thread", func(*testing.T, Snapshotter) {}, 0, false},
+		{"running thread", func(_ *testing.T, psnap Snapshotter) { psnap.AddThread(thread(600)) }, 600, true},
+		{"thread of the unknown process", func(_ *testing.T, psnap Snapshotter) { psnap.AddThread(thread(601)) }, 601, true},
+		{"terminated thread", func(_ *testing.T, psnap Snapshotter) {
+			psnap.AddThread(thread(600))
+			psnap.RemoveThread(600, tid)
+		}, 0, false},
+		{"reused thread id", func(_ *testing.T, psnap Snapshotter) {
+			psnap.AddThread(thread(601))
+			psnap.AddThread(thread(600))
+			psnap.RemoveThread(601, tid)
+		}, 600, true},
+		{"terminated process", func(_ *testing.T, psnap Snapshotter) {
+			psnap.AddThread(thread(600))
+			psnap.RemoveProcess(600)
+		}, 0, false},
+		{"thread id reused after the lost exit", func(_ *testing.T, psnap Snapshotter) {
+			psnap.AddThread(thread(600))
+			psnap.AddThread(thread(601))
+			psnap.RemoveProcess(600)
+		}, 601, true},
+		{"reaped process", func(t *testing.T, psnap Snapshotter) {
+			require.NoError(t, psnap.AddProcess(newPS(testPid, 4, "gone.exe")))
+			psnap.AddThread(thread(testPid))
+			psnap.(*snapshotter).reap()
+		}, 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			psnap := newSnapshotter()
+			defer psnap.Close()
+			require.NoError(t, psnap.AddProcess(newPS(600, 4, "a.exe")))
+
+			tt.setup(t, psnap)
+
+			pid, ok := psnap.FindThreadOwner(tid)
+			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.want, pid)
+		})
+	}
+}
+
+func BenchmarkFindThreadOwner(b *testing.B) {
+	psnap := newSnapshotter()
+	defer psnap.Close()
+	for tid := range uint32(5000) {
+		psnap.AddThread(pstypes.Thread{Pid: 600, Tid: tid * 4})
+	}
+	b.ReportAllocs()
+	var tid uint32
+	for b.Loop() {
+		psnap.FindThreadOwner(tid)
+		tid = (tid + 4) % 20000
+	}
+}
+
+func BenchmarkAddRemoveThread(b *testing.B) {
+	psnap := newSnapshotter()
+	defer psnap.Close()
+	require.NoError(b, psnap.AddProcess(newPS(600, 4, "a.exe")))
+	b.ReportAllocs()
+	for b.Loop() {
+		psnap.AddThread(pstypes.Thread{Pid: 600, Tid: 8})
+		psnap.RemoveThread(600, 8)
+	}
+}
+
 func TestAddRemoveModule(t *testing.T) {
 	psnap := newSnapshotter()
 	defer psnap.Close()

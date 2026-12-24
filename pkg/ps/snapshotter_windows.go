@@ -92,6 +92,10 @@ type Snapshotter interface {
 	// RemoveThread removes the thread from the given process.
 	RemoveThread(pid uint32, tid uint32)
 
+	// FindThreadOwner returns the id of the process the thread belongs to. The OS is
+	// never queried, since the thread may have already exited.
+	FindThreadOwner(tid uint32) (uint32, bool)
+
 	// AddModule adds the module to the specified process.
 	AddModule(pid uint32, mod pstypes.Module)
 
@@ -143,6 +147,9 @@ type snapshotter struct {
 	sync.RWMutex
 	procs map[uint32]*pstypes.PS
 
+	// threads maps the thread id to the id of its process.
+	threads map[uint32]uint32
+
 	dirty     map[uint32]*pstypes.PS
 	dirtyLock sync.RWMutex
 
@@ -160,12 +167,13 @@ type snapshotter struct {
 // NewSnapshotter returns a new instance of the process snapshotter.
 func NewSnapshotter(hsnap handle.Snapshotter, config *config.Config) Snapshotter {
 	s := &snapshotter{
-		procs:  make(map[uint32]*pstypes.PS),
-		dirty:  make(map[uint32]*pstypes.PS),
-		quit:   make(chan struct{}),
-		config: config,
-		hsnap:  hsnap,
-		users:  Users(),
+		procs:   make(map[uint32]*pstypes.PS),
+		threads: make(map[uint32]uint32),
+		dirty:   make(map[uint32]*pstypes.PS),
+		quit:    make(chan struct{}),
+		config:  config,
+		hsnap:   hsnap,
+		users:   Users(),
 	}
 
 	go s.gcDeadProcesses()
@@ -177,6 +185,7 @@ func NewSnapshotter(hsnap handle.Snapshotter, config *config.Config) Snapshotter
 func NewSnapshotterFromCapture(hsnap handle.Snapshotter, config *config.Config) Snapshotter {
 	s := &snapshotter{
 		procs:   make(map[uint32]*pstypes.PS),
+		threads: make(map[uint32]uint32),
 		dirty:   make(map[uint32]*pstypes.PS),
 		quit:    make(chan struct{}),
 		config:  config,
@@ -303,6 +312,7 @@ func (s *snapshotter) RemoveProcess(pid uint32) {
 	delete(s.procs, pid)
 	processCount.Add(-1)
 	discountMmaps(proc)
+	s.removeThreadOwners(proc)
 
 	// move the process to the dirty map. This is required
 	// to prevent dropping process state from events when
@@ -333,7 +343,11 @@ func (s *snapshotter) RemoveProcess(pid uint32) {
 }
 
 func (s *snapshotter) AddThread(thread pstypes.Thread) {
-	proc := s.findProc(thread.Pid)
+	s.Lock()
+	// the process may not be known yet
+	s.threads[thread.Tid] = thread.Pid
+	proc := s.procs[thread.Pid]
+	s.Unlock()
 	// the thread rundown events can be delivered for the thread that
 	// was previously added, so count only the threads that are new
 	if proc != nil && proc.AddThread(thread) {
@@ -342,9 +356,37 @@ func (s *snapshotter) AddThread(thread pstypes.Thread) {
 }
 
 func (s *snapshotter) RemoveThread(pid uint32, tid uint32) {
-	proc := s.findProc(pid)
+	s.Lock()
+	s.removeThreadOwner(pid, tid)
+	proc := s.procs[pid]
+	s.Unlock()
 	if proc != nil && proc.RemoveThread(tid) {
 		threadCount.Add(-1)
+	}
+}
+
+func (s *snapshotter) FindThreadOwner(tid uint32) (uint32, bool) {
+	s.RLock()
+	defer s.RUnlock()
+	pid, ok := s.threads[tid]
+	return pid, ok
+}
+
+// removeThreadOwner drops the owner of the thread, unless another process already
+// got the same thread id. The lock must be held.
+func (s *snapshotter) removeThreadOwner(pid, tid uint32) {
+	if s.threads[tid] == pid {
+		delete(s.threads, tid)
+	}
+}
+
+// removeThreadOwners drops the threads whose exit was never reported before their
+// process is gone. The lock must be held.
+func (s *snapshotter) removeThreadOwners(proc *pstypes.PS) {
+	proc.RLock()
+	defer proc.RUnlock()
+	for tid := range proc.Threads {
+		s.removeThreadOwner(proc.PID, tid)
 	}
 }
 
@@ -763,6 +805,7 @@ func (s *snapshotter) reap() {
 		if proc, ok := s.procs[pid]; ok && proc == snap[pid] {
 			delete(s.procs, pid)
 			discountMmaps(proc)
+			s.removeThreadOwners(proc)
 			reaped++
 		}
 	}

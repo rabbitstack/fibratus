@@ -282,7 +282,7 @@ func (s scanner) Scan(e *event.Event) error {
 		pid := e.Params.GetPid()
 		prot := e.Params.GetUint32ByName(params.MemProtect)
 		size := e.Params.GetUint64ByName(params.FileViewSize)
-		if e.PID != 4 && size >= 4096 && ((prot&sys.SectionRX) != 0 && (prot&sys.SectionRWX) != 0) && !s.isMmapMatched(pid) {
+		if pid != 4 && size >= 4096 && ((prot&sys.SectionRX) != 0 && (prot&sys.SectionRWX) != 0) && !s.isMmapMatched(pid) {
 			filename := e.GetParamAsString(params.FilePath)
 			addr := e.Params.GetUint64ByName(params.FileViewBase)
 			// data/module file was mapped?

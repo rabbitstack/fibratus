@@ -614,6 +614,8 @@ func TestProbeAllEvents(t *testing.T) {
 		sparseFile  = uniqueName("fibratus-sparse", ".tmp")
 		serverPort  uint16
 		imageView   uintptr
+		remotePid   uint32
+		remoteView  uintptr
 		dataView    uintptr
 		allocAddr   uintptr
 		allocMask   string
@@ -747,6 +749,44 @@ func TestProbeAllEvents(t *testing.T) {
 				return currentProcess(e, event.UnmapViewOfSection) &&
 					e.Params.GetUint64ByName(params.FileViewBase) == uint64(dataView) &&
 					e.GetParamAsString(params.MemProtect) == "READONLY"
+			},
+		},
+		{
+			name: "map view of section into another process",
+			gen: func(t *testing.T) {
+				target := exec.Command("cmd.exe")
+				// the open pipe keeps the process waiting for the input
+				_, err := target.StdinPipe()
+				require.NoError(t, err)
+				require.NoError(t, target.Start())
+				t.Cleanup(func() {
+					_ = target.Process.Kill()
+					_ = target.Wait()
+				})
+				remotePid = uint32(target.Process.Pid)
+				proc, err := windows.OpenProcess(windows.PROCESS_VM_OPERATION, false, remotePid)
+				require.NoError(t, err)
+				defer func() { _ = windows.CloseHandle(proc) }()
+
+				sec, err := windows.CreateFileMapping(windows.InvalidHandle, nil, windows.PAGE_EXECUTE_READWRITE, 0, 4096, nil)
+				require.NoError(t, err)
+				defer func() { _ = windows.CloseHandle(sec) }()
+				var offset, size uintptr
+				require.NoError(t, sys.NtMapViewOfSection(sec, proc,
+					uintptr(unsafe.Pointer(&remoteView)), 0, 0, uintptr(unsafe.Pointer(&offset)),
+					uintptr(unsafe.Pointer(&size)), windows.SUB_CONTAINERS_ONLY_INHERIT, 0, windows.PAGE_EXECUTE_READ))
+				require.NoError(t, sys.NtUnmapViewOfSection(proc, remoteView))
+			},
+			match: func(e *event.Event) bool {
+				return currentProcess(e, event.MapViewOfSection) && e.Params.GetPid() == remotePid &&
+					e.Params.GetUint64ByName(params.FileViewBase) == uint64(remoteView)
+			},
+		},
+		{
+			name: "unmap view of section from another process",
+			match: func(e *event.Event) bool {
+				return currentProcess(e, event.UnmapViewOfSection) && e.Params.GetPid() == remotePid &&
+					e.Params.GetUint64ByName(params.FileViewBase) == uint64(remoteView)
 			},
 		},
 		{

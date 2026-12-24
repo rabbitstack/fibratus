@@ -1227,6 +1227,52 @@ func TestProcessEventThroughPipeline(t *testing.T) {
 // parser does. The probe only fills in slots that exist, so an event missing them
 // would silently lose the attributes. The given parameters replace the slots with
 // the same name or are appended.
+// The kernel reports the views under the process they are mapped to.
+func TestHandleEventAttributesViewsToCaller(t *testing.T) {
+	const tid = uint32(7)
+	view := event.NewParam(params.FileViewBase, params.Address, params.U64(0x5000))
+
+	var tests = []struct {
+		name   string
+		owner  uint32
+		known  bool
+		target uint32
+		want   uint32
+	}{
+		{"remote", 100, true, 200, 100},
+		{"local", 200, true, 200, 200},
+		{"unknown thread", 0, false, 200, 200},
+		{"process without an id", 100, true, 0, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.EventSource.TrackMmaps = true
+			p, h, psnap := newHandlerProbe(t, cfg)
+			psnap.On("FindThreadOwner", tid).Return(tt.owner, tt.known)
+			psnap.On("AddMmap", tt.target, mock.Anything)
+			psnap.On("RemoveMmap", tt.target, mock.Anything)
+
+			for _, typ := range []event.Type{event.MapViewOfSection, event.UnmapViewOfSection} {
+				e := newEvent(typ, tt.target, view, pidParam(tt.target))
+				e.Tid = tid
+				require.NoError(t, p.handleEvent(e))
+			}
+
+			require.Len(t, h.events, 2)
+			for _, e := range h.events {
+				assert.Equal(t, tt.want, e.PID)
+				assert.Equal(t, tt.target, e.Params.GetPid())
+			}
+			psnap.AssertCalled(t, "Find", tt.want)
+			if tt.target != 0 {
+				psnap.AssertCalled(t, "AddMmap", tt.target, mock.Anything)
+			}
+			psnap.AssertCalled(t, "RemoveMmap", tt.target, mock.Anything)
+		})
+	}
+}
+
 func newEvent(typ event.Type, pid uint32, pars ...event.Param) *event.Event {
 	e := &event.Event{Type: typ, PID: pid, Timestamp: baseTime.UnixNano()}
 	e.Params = e.Params.Init(typ)
@@ -1296,7 +1342,7 @@ func TestHandleEventDispatch(t *testing.T) {
 			p, h, psnap := newHandlerProbe(t, cfg)
 			psnap.On("AddMmap", mock.Anything, mock.Anything)
 
-			require.NoError(t, p.handleEvent(newEvent(event.MapViewSectionRundown, 100)))
+			require.NoError(t, p.handleEvent(newEvent(event.MapViewSectionRundown, 100, pidParam(100))))
 
 			assert.Equal(t, capFile != "", len(h.events) == 1, "capture file %q", capFile)
 			psnap.AssertNumberOfCalls(t, "AddMmap", 1)
@@ -1520,11 +1566,12 @@ func TestHandleEventProcessState(t *testing.T) {
 		cfg.EventSource.TrackMmaps = true
 		p, _, psnap := newHandlerProbe(t, cfg)
 		psnap.On("AddMmap", uint32(100), mock.Anything).Once()
+		psnap.On("FindThreadOwner", mock.Anything).Return(uint32(0), false)
 		psnap.On("RemoveMmap", uint32(100), va.Address(0x5000)).Once()
 		view := event.NewParam(params.FileViewBase, params.Address, params.U64(0x5000))
 
 		require.NoError(t, p.handleEvent(newEvent(event.MapViewOfSection, 100, view, pidParam(100))))
-		require.NoError(t, p.handleEvent(newEvent(event.UnmapViewOfSection, 100, view)))
+		require.NoError(t, p.handleEvent(newEvent(event.UnmapViewOfSection, 100, view, pidParam(100))))
 		psnap.AssertExpectations(t)
 
 		// the process that is being created doesn't have an id yet
@@ -1533,8 +1580,9 @@ func TestHandleEventProcessState(t *testing.T) {
 
 		// the events are still delivered if the mappings are not tracked
 		p, h, psnap := newHandlerProbe(t, testConfig())
+		psnap.On("FindThreadOwner", mock.Anything).Return(uint32(0), false)
 		require.NoError(t, p.handleEvent(newEvent(event.MapViewOfSection, 100, view, pidParam(100))))
-		require.NoError(t, p.handleEvent(newEvent(event.UnmapViewOfSection, 100, view)))
+		require.NoError(t, p.handleEvent(newEvent(event.UnmapViewOfSection, 100, view, pidParam(100))))
 		assert.Len(t, h.events, 2)
 		psnap.AssertNotCalled(t, "AddMmap", mock.Anything, mock.Anything)
 		psnap.AssertNotCalled(t, "RemoveMmap", mock.Anything, mock.Anything)
