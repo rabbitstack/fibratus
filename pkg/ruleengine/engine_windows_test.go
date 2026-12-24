@@ -633,21 +633,39 @@ func loadModule(ps *types.PS, path string) *event.Event {
 	))
 }
 
-func loadExecutable(ps *types.PS, path string, base uint64) *event.Event {
+// loadExecutable loads the executable into the target process.
+func loadExecutable(ps *types.PS, target uint32, path string, base uint64) *event.Event {
 	return testutil.MakeEvent(event.LoadModule, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.ProcessID, params.PID, params.U32(target)),
 		event.NewParam(params.ModulePath, params.DOSPath, params.Str(path)),
 		event.NewParam(params.ModuleBase, params.Address, params.U64(base)),
 	))
 }
 
-// unmapImage unmaps the executable view of the image section.
-func unmapImage(ps *types.PS, path string, base uint64) *event.Event {
+func loadUnsignedDLL(ps *types.PS) *event.Event {
+	return testutil.MakeEvent(event.LoadModule, testutil.WithPS(ps), testutil.WithParams(
+		append(testutil.ModuleParams(`C:\Users\bob\evil.dll`, false), event.NewParam(params.ProcessID, params.PID, params.U32(ps.PID)))...))
+}
+
+// unmapImage unmaps the executable view of the image section from the target process.
+func unmapImage(ps *types.PS, target uint32, path string, base uint64) *event.Event {
 	return testutil.MakeEvent(event.UnmapViewOfSection, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.ProcessID, params.PID, params.U32(target)),
 		event.NewParam(params.FilePath, params.Path, params.Str(path)),
 		event.NewParam(params.FileViewBase, params.Address, params.U64(base)),
 		event.NewParam(params.FileViewSize, params.Uint64, params.U64(0x100000)),
 		event.NewParam(params.FileViewSectionType, params.Enum, params.U32(va.SectionImage)),
 		event.NewParam(params.MemProtect, params.Uint32, params.U32(uint32(sys.SectionRWX))),
+	))
+}
+
+// mapView maps the view of the pagefile section into the target process.
+func mapView(ps *types.PS, target, prot uint32) *event.Event {
+	return testutil.MakeEvent(event.MapViewOfSection, testutil.WithPS(ps), testutil.WithParams(
+		event.NewParam(params.ProcessID, params.PID, params.U32(target)),
+		event.NewParam(params.FileViewSize, params.Uint64, params.U64(0x5000)),
+		event.NewParam(params.FileViewSectionType, params.Enum, params.U32(va.SectionPagefile)),
+		event.NewParam(params.MemProtect, params.Flags32, params.U32(prot), params.WithFlags(params.ViewProtectionFlags)),
 	))
 }
 
@@ -1047,14 +1065,14 @@ func TestBundledRulesScenarios(t *testing.T) {
 	t.Logf("%d bundled rules have no scenario yet", len(missing))
 }
 
-// The process that loads its executable and exits is not hollowed, even if the module
-// load is delivered after the view of the executable was unmapped by the exit.
+// The executable that is loaded before the view was unmapped doesn't run from the
+// hollowed section, even if the module load is delivered after the unmap.
 func TestBundledHollowingRuleIgnoresLateModuleLoad(t *testing.T) {
 	const rule = "Process execution from hollowed memory section"
-	ps := proc(10, "git.exe", `C:\Program Files\Git\cmd\git.exe`, testutil.PSParent(proc(1, "explorer.exe", `C:\Windows\explorer.exe`)))
-	load := with(loadExecutable(ps, ps.Exe, 0x7ff6b0a40000), testutil.WithOffset(0))
-	unmap := with(unmapImage(ps, ps.Exe, 0x7ff6b0a40000), testutil.WithOffset(200*time.Millisecond))
-	reload := with(loadExecutable(ps, ps.Exe, 0x7ff6b0a40000), testutil.WithOffset(300*time.Millisecond))
+	ps := proc(10, "evil.exe", evilExe)
+	load := with(loadExecutable(ps, 20, allowExe, 0x7ff6b0a40000), testutil.WithOffset(0))
+	unmap := with(unmapImage(ps, 20, allowExe, 0x7ff6b0a40000), testutil.WithOffset(200*time.Millisecond))
+	reload := with(loadExecutable(ps, 20, allowExe, 0x7ff6b0a40000), testutil.WithOffset(300*time.Millisecond))
 
 	e, fa := bundledEngine(t)
 	for _, evt := range evts(unmap, load) {
@@ -1308,25 +1326,94 @@ var callstackScenarios = []scenario{
 		},
 	},
 	{
-		rule: "Process execution from hollowed memory section",
+		rule: "Potential process injection via tainted memory section",
 		match: func() []*event.Event {
-			p := proc(10, "agent.exe", allowExe, testutil.PSParent(proc(1, "evil.exe", evilExe)))
-			return evts(unmapImage(p, p.Exe, 0x7ff6b0a40000), loadExecutable(p, p.Exe, 0x7ff6b0a40000))
+			p := proc(10, "evil.exe", evilExe)
+			return evts(mapView(p, 10, sys.SectionRW), mapView(p, 20, sys.SectionRX))
+		},
+		benign: map[string]func() []*event.Event{
+			"both views are local": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(mapView(p, 10, sys.SectionRW), mapView(p, 10, sys.SectionRX))
+			},
+			"remote view is not executable": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(mapView(p, 10, sys.SectionRW), mapView(p, 20, sys.SectionRW))
+			},
+			"remote view of another process": func() []*event.Event {
+				return evts(mapView(proc(10, "evil.exe", evilExe), 10, sys.SectionRW), mapView(proc(11, "other.exe", evilExe), 20, sys.SectionRX))
+			},
+		},
+	},
+	{
+		rule: "Potential shellcode injection via Windows Debugging API",
+		match: func() []*event.Event {
+			p := proc(10, "evil.exe", evilExe)
+			return evts(with(createThread(p, 20, allowExe), stack(ntdll("NtCreateThreadEx"), ntdll("DbgUiIssueRemoteBreakin"))),
+				mapView(p, 20, sys.SectionRX))
+		},
+		benign: map[string]func() []*event.Event{
+			"view of another process": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(with(createThread(p, 20, allowExe), stack(ntdll("NtCreateThreadEx"), ntdll("DbgUiIssueRemoteBreakin"))),
+					mapView(p, 10, sys.SectionRX))
+			},
+		},
+	},
+	{
+		rule: "Suspicious DLL loaded via memory section mapping",
+		match: func() []*event.Event {
+			return evts(mapView(proc(10, "evil.exe", evilExe), 20, sys.SectionRX), loadUnsignedDLL(proc(20, "agent.exe", allowExe)))
 		},
 		variants: map[string]func() []*event.Event{
-			"image without a file": func() []*event.Event {
-				p := proc(10, "agent.exe", allowExe, testutil.PSParent(proc(1, "evil.exe", evilExe)))
-				return evts(unmapImage(p, "", 0x7ff6b0a40000), loadExecutable(p, p.Exe, 0x7ff6b0a40000))
+			"local view": func() []*event.Event {
+				p := proc(20, "agent.exe", allowExe)
+				return evts(mapView(p, 20, sys.SectionRX), loadUnsignedDLL(p))
 			},
 		},
 		benign: map[string]func() []*event.Event{
+			"loaded by the process that maps the view": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(mapView(p, 20, sys.SectionRX), loadUnsignedDLL(p))
+			},
+		},
+	},
+	{
+		rule: "Process execution from hollowed memory section",
+		match: func() []*event.Event {
+			p := proc(10, "evil.exe", evilExe)
+			return evts(unmapImage(p, 20, allowExe, 0x7ff6b0a40000), loadExecutable(p, 20, evilExe, 0x7ff6b0a40000))
+		},
+		variants: map[string]func() []*event.Event{
+			"image without a file": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(unmapImage(p, 20, "", 0x7ff6b0a40000), loadExecutable(p, 20, evilExe, 0x7ff6b0a40000))
+			},
+			"injector started by the scheduled task": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe, testutil.PSParent(proc(1, "svchost.exe", `C:\Windows\System32\svchost.exe`)))
+				return evts(unmapImage(p, 20, allowExe, 0x7ff6b0a40000), loadExecutable(p, 20, evilExe, 0x7ff6b0a40000))
+			},
+		},
+		benign: map[string]func() []*event.Event{
+			"services host": func() []*event.Event {
+				p := proc(10, "svchost.exe", `C:\Windows\System32\svchost.exe`)
+				return evts(unmapImage(p, 20, allowExe, 0x7ff6b0a40000), loadExecutable(p, 20, allowExe, 0x7ff6b0a40000))
+			},
+			"unmapped by the process itself": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(unmapImage(p, 10, p.Exe, 0x7ff6b0a40000), loadExecutable(p, 10, p.Exe, 0x7ff6b0a40000))
+			},
+			"loaded into another process": func() []*event.Event {
+				p := proc(10, "evil.exe", evilExe)
+				return evts(unmapImage(p, 20, allowExe, 0x7ff6b0a40000), loadExecutable(p, 30, evilExe, 0x7ff6b0a40000))
+			},
 			"unmapped DLL": func() []*event.Event {
-				p := proc(10, "agent.exe", allowExe, testutil.PSParent(proc(1, "evil.exe", evilExe)))
-				return evts(unmapImage(p, `C:\Program Files\Vendor\plugin.dll`, 0x7ff6b0a40000), loadExecutable(p, p.Exe, 0x7ff6b0a40000))
+				p := proc(10, "evil.exe", evilExe)
+				return evts(unmapImage(p, 20, `C:\Program Files\Vendor\plugin.dll`, 0x7ff6b0a40000), loadExecutable(p, 20, evilExe, 0x7ff6b0a40000))
 			},
 			"other base": func() []*event.Event {
-				p := proc(10, "agent.exe", allowExe, testutil.PSParent(proc(1, "evil.exe", evilExe)))
-				return evts(unmapImage(p, p.Exe, 0x7ff6b0a40000), loadExecutable(p, p.Exe, 0x7ff6c0000000))
+				p := proc(10, "evil.exe", evilExe)
+				return evts(unmapImage(p, 20, allowExe, 0x7ff6b0a40000), loadExecutable(p, 20, evilExe, 0x7ff6c0000000))
 			},
 		},
 	},

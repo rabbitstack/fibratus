@@ -1,10 +1,10 @@
 name: Potential process injection via tainted memory section
 id: 8e4182f3-02e7-4e95-afc3-93d18c9a9c09
-version: 1.0.9
+version: 1.0.10
 description: |
   Identifies potential process injection when the adversary creates and maps a memory
-  section with RW protection rights followed by mapping of the same memory section in
-  the remote process with RX protection.
+  section with RW protection rights followed by mapping of a memory section in the
+  remote process with RX protection.
   By definition, the mapped view in the target process mirrors the content of the local
   process address space. The attacker can poison the local section memory with shellcode
   and execute it in the context of the remote process.
@@ -23,6 +23,7 @@ references:
 condition: >
   sequence
   maxspan 1m
+  by ps.uuid
     |map_view_of_section and
      file.view.protection = 'READWRITE' and evt.pid != 4 and file.view.size >= 4096 and
      file.view.type in ('IMAGE', 'IMAGE_NO_EXECUTE', 'PAGEFILE') and
@@ -48,8 +49,8 @@ condition: >
                   '?:\\Windows\\ImmersiveControlPanel\\SystemSettings.exe'
                 ) and
      not (ps.parent.exe imatches '?:\\WINDOWS\\Explorer.exe' and ps.signature.exists = true and ps.signature.trusted = true)
-    | as e1
-    |map_view_of_section and file.view.protection = 'READONLY|EXECUTE' and file.key = $e1.file.key and evt.pid != $e1.evt.pid|
+    |
+    |map_view_of_section and file.view.protection = 'READONLY|EXECUTE' and evt.pid != evt.arg[pid]|
 action:
   - name: kill
 
