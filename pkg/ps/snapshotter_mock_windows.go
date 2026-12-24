@@ -110,6 +110,12 @@ func (s *SnapshotterMock) RemoveThread(pid uint32, tid uint32) {
 	s.Called(pid, tid)
 }
 
+// FindThreadOwner method
+func (s *SnapshotterMock) FindThreadOwner(tid uint32) (uint32, bool) {
+	args := s.Called(tid)
+	return args.Get(0).(uint32), args.Bool(1)
+}
+
 // RemoveModule method
 func (s *SnapshotterMock) RemoveModule(pid uint32, addr va.Address) {
 	s.Called(pid, addr)

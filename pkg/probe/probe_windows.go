@@ -918,10 +918,14 @@ func (p *Probe) handleEvent(evt *event.Event) error {
 	case event.StackWalk:
 		p.linkCallstack(evt)
 		return nil
-	case event.MapViewSectionRundown, event.MapViewOfSection:
+	case event.MapViewSectionRundown:
 		p.addMmap(evt)
+	case event.MapViewOfSection:
+		p.addMmap(evt)
+		p.resolveVAMapPID(evt)
 	case event.UnmapViewOfSection:
 		p.removeMmap(evt)
+		p.resolveVAMapPID(evt)
 	case event.CreateProcess, event.CreateProcessInternal, event.ProcessRundown, event.ProcessRundownInternal:
 		err = p.addProcess(evt)
 	case event.TerminateProcess:
@@ -1107,6 +1111,20 @@ func (p *Probe) removeThread(evt *event.Event) {
 	p.psnap.RemoveThread(pid, tid)
 }
 
+// resolveVAMapPID assigns the event to the process that maps or unmaps the view. The
+// kernel logs it from the address space of the target process, so the event header
+// has the pid of the target, but the thread of the caller. The process id parameter
+// always identifies the target.
+func (p *Probe) resolveVAMapPID(evt *event.Event) {
+	// the kernel populates the new process before it has an id
+	if evt.PID == 0 {
+		return
+	}
+	if pid, ok := p.psnap.FindThreadOwner(evt.Tid); ok {
+		evt.PID = pid
+	}
+}
+
 // addModule adds the module to the process state. For events other than the
 // internal module load, it also records or requests the verification of the
 // module signature and queues the resolution of the module file metadata.
@@ -1161,7 +1179,7 @@ func (p *Probe) addMmap(evt *event.Event) {
 	}
 	// the kernel maps ntdll into the new process before the process has
 	// an id. Such views would pile up in the state of the idle process
-	if !p.config.EventSource.TrackMmaps || evt.PID == 0 {
+	if !p.config.EventSource.TrackMmaps || evt.Params.GetPid() == 0 {
 		return
 	}
 	p.psnap.AddMmap(ps.DefaultMapper().Mmap(evt))
@@ -1173,7 +1191,7 @@ func (p *Probe) removeMmap(evt *event.Event) {
 		return
 	}
 	addr := evt.Params.GetAddress(0)
-	p.psnap.RemoveMmap(evt.PID, addr)
+	p.psnap.RemoveMmap(evt.Params.GetPid(), addr)
 }
 
 // handleCreateFile invalidates the cached metadata and signature of files being
