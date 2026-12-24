@@ -182,7 +182,7 @@ func TestApplyRuleSetForgetsPathDecisions(t *testing.T) {
 
 func TestIsExecutablePathApproved(t *testing.T) {
 	const pid = uint32(1234)
-	system32 := []string{`evt.name = 'OpenProcess' and evt.arg[exe] imatches 'c:\\windows\\system32\\*'`}
+	system32 := []string{`evt.name = 'OpenProcess' and ps.target.exe imatches 'c:\\windows\\system32\\*'`}
 
 	tests := []struct {
 		name       string
@@ -239,7 +239,7 @@ func TestIsExecutablePathApprovedConcurrentAccess(t *testing.T) {
 	psnap := new(ps.SnapshotterMock)
 	psnap.On("Contains", mock.Anything).Return(proc, true)
 	p := newTestProbe(t, testConfig(), psnap)
-	applyRules(t, p, "evt.name = 'OpenProcess' and evt.arg[exe] imatches '*\\\\cmd.exe'")
+	applyRules(t, p, "evt.name = 'OpenProcess' and ps.target.exe imatches '*\\\\cmd.exe'")
 
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -411,7 +411,7 @@ func TestProcessEventApprovers(t *testing.T) {
 				psnap := new(ps.SnapshotterMock)
 				psnap.On("Contains", mock.Anything).Return(&pstypes.PS{Exe: `C:\Users\cmd.exe`}, true)
 				p := newTestProbe(t, testConfig(), psnap)
-				applyRules(t, p, "evt.name in ('OpenProcess', 'OpenThread') and evt.arg[exe] imatches 'c:\\\\windows\\\\*'")
+				applyRules(t, p, "evt.name in ('OpenProcess', 'OpenThread') and ps.target.exe imatches 'c:\\\\windows\\\\*'")
 				pub := &fakePublisher{t: t, skipParse: true}
 
 				rec := newRecord(t, event.AuditAPIEventGUID, 0, tt.id, le(tt.target, uint32(0), uint32(0), uint32(0)))

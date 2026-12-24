@@ -26,7 +26,6 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
-	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/fs"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/rules"
@@ -104,7 +103,7 @@ type ProcessApproverProvider struct {
 }
 
 func (r *ProcessApproverProvider) Resolve(f eval.Field) (string, bool) {
-	if f.Name != fields.EvtArg || f.Arg != params.Exe || r.psnap == nil {
+	if f.Name != fields.PsTargetExe || r.psnap == nil {
 		return "", false
 	}
 	// Contains avoids the OS query on a miss. It is too slow for the record

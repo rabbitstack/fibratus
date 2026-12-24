@@ -38,7 +38,8 @@ var (
 	opKey   = field(fields.FileOperation, "") // the selector of the CreateFile events
 	regKey  = field(fields.RegistryPath, "")
 	psKey   = field(fields.PsName, "")
-	exeKey  = field(fields.EvtArg, params.Exe)
+	exeKey  = field(fields.PsTargetExe, "")
+	argKey  = field(fields.EvtArg, params.Cmdline)
 
 	// the scope of the CreateFile events with the OPEN disposition
 	openScope   = Scope{Type: event.CreateFile, Selector: "OPEN"}
@@ -121,12 +122,12 @@ func approverOf(t *testing.T, key eval.Field, op lexer.Token, vals ...string) Ap
 
 func TestField(t *testing.T) {
 	assert.Equal(t, string(fields.FilePath), pathKey.String())
-	assert.Equal(t, string(fields.EvtArg)+"["+params.Exe+"]", exeKey.String())
+	assert.Equal(t, string(fields.EvtArg)+"["+params.Cmdline+"]", argKey.String())
 
 	assert.True(t, sameField(pathKey, pathKey))
-	assert.True(t, sameField(exeKey, eval.Field{Name: fields.EvtArg, Arg: params.Exe}), "the literal text doesn't tell the fields apart")
+	assert.True(t, sameField(argKey, eval.Field{Name: fields.EvtArg, Arg: params.Cmdline}), "the literal text doesn't tell the fields apart")
 	assert.False(t, sameField(pathKey, extKey))
-	assert.False(t, sameField(exeKey, field(fields.EvtArg, "pid")))
+	assert.False(t, sameField(argKey, field(fields.EvtArg, "pid")))
 }
 
 func TestApproverApprove(t *testing.T) {
@@ -427,15 +428,14 @@ func TestApprover(t *testing.T) {
 		assert.Empty(t, ap.Matchers)
 	})
 
-	t.Run("event argument keys match the argument name", func(t *testing.T) {
+	t.Run("process keys match the executable of the target", func(t *testing.T) {
 		keys := DefaultApproverCaps().Events[event.OpenProcess].Keys[""]
 
 		ap := b.approver([]*ast.BinaryExpr{leaf(lexer.IEndswith, exeKey, `\lsass.exe`)}, keys)
 		require.Len(t, ap.Matchers, 1)
 		assert.Equal(t, exeKey, ap.Matchers[0].Field)
 
-		other := field(fields.EvtArg, "pid")
-		ap = b.approver([]*ast.BinaryExpr{leaf(lexer.Eq, other, "1")}, keys)
+		ap = b.approver([]*ast.BinaryExpr{leaf(lexer.IMatches, field(fields.PsExe, ""), `C:\*`)}, keys)
 		assert.Empty(t, ap.Matchers)
 	})
 }
@@ -952,7 +952,7 @@ func TestAddExprRemoteThreadOpenIsExempt(t *testing.T) {
 	remote := &ast.BinaryExpr{
 		Op:  lexer.Neq,
 		LHS: &ast.FieldLiteral{Value: string(fields.EvtPID), Field: fields.EvtPID},
-		RHS: &ast.FieldLiteral{Value: "evt.arg[pid]", Field: fields.EvtArg, Arg: params.ProcessID},
+		RHS: &ast.FieldLiteral{Value: string(fields.PsTargetPID), Field: fields.PsTargetPID},
 	}
 	procScope := Scope{Type: event.OpenProcess}
 

@@ -95,7 +95,7 @@ type ScopeApprovers struct {
 }
 
 // field returns the event attribute an approver matches against, e.g.
-// file.path or evt.arg[exe].
+// file.path or evt.arg[cmdline].
 func field(name fields.Field, arg string) eval.Field {
 	return eval.NewField(name, string(name), arg)
 }
