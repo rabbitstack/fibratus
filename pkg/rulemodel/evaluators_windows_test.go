@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -44,6 +45,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/util/testutil"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
 )
@@ -174,6 +176,85 @@ func TestProcessFieldEvaluatorsWindows(t *testing.T) {
 		{`ps.access.mask.names in ('QUERY_INFORMATION', 'QUERY_LIMITED_INFORMATION')`, true},
 		{`ps.access.mask.names in ('ALL_ACCESS')`, false},
 	})
+}
+
+func TestTargetProcessFieldEvaluators(t *testing.T) {
+	target := &pstypes.PS{
+		PID:                 716,
+		Name:                "lsass.exe",
+		Exe:                 `C:\Windows\System32\lsass.exe`,
+		Cmdline:             `C:\Windows\System32\lsass.exe -k`,
+		Args:                []string{"-k"},
+		Username:            "SYSTEM",
+		Domain:              "NT AUTHORITY",
+		SID:                 "S-1-5-18",
+		SessionID:           3,
+		IsProtected:         true,
+		TokenIntegrityLevel: "SYSTEM",
+		IsTokenElevated:     true,
+		StartTime:           time.Now(),
+	}
+	evt := testutil.MakeEvent(event.OpenProcess, testutil.WithPS(testutil.MakePS(1234, "evil.exe")),
+		testutil.WithParams(event.NewParam(params.ProcessID, params.PID, params.U32(716))))
+
+	psnap := new(ps.SnapshotterMock)
+	psnap.On("FindAndPut", uint32(716)).Return(target)
+	psnap.On("FindAndPut", uint32(717)).Return((*pstypes.PS)(nil))
+
+	runFieldTests(t, evt, []fieldTest{
+		{`ps.target.pid = 716`, true},
+		{`evt.pid != ps.target.pid`, true},
+		{`ps.target.name = 'lsass.exe'`, true},
+		{`ps.target.uuid = ` + strconv.FormatUint(target.UUID(), 10), true},
+		{`ps.target.uuid != ps.uuid`, true},
+		{`ps.target.exe imatches '?:\\Windows\\System32\\lsass.exe'`, true},
+		{`ps.target.cmdline endswith '-k'`, true},
+		{`ps.target.args in ('-k')`, true},
+		{`ps.target.username = 'SYSTEM'`, true},
+		{`ps.target.domain = 'NT AUTHORITY'`, true},
+		{`ps.target.sid = 'S-1-5-18'`, true},
+		{`ps.target.sessionid = 3`, true},
+		{`ps.target.is_protected`, true},
+		{`ps.target.token.integrity_level = 'SYSTEM'`, true},
+		{`ps.target.token.is_elevated`, true},
+	}, WithProcessSnapshotter(psnap))
+
+	// the pid is known even if the state of the process isn't
+	evt = testutil.MakeEvent(event.OpenProcess, testutil.WithPS(testutil.MakePS(1234, "evil.exe")),
+		testutil.WithParams(event.NewParam(params.ProcessID, params.PID, params.U32(717))))
+	runFieldTests(t, evt, []fieldTest{
+		{`ps.target.pid = 717`, true},
+		{`ps.target.name = ''`, true},
+		{`ps.target.uuid = 0`, true},
+		{`ps.target.is_protected`, false},
+	}, WithProcessSnapshotter(psnap))
+
+	// the process that acts on itself needs no lookup, and neither does the
+	// process creation, whose process id isn't a target
+	self := new(ps.SnapshotterMock)
+	runFieldTests(t, testutil.MakeEvent(event.VirtualAlloc, testutil.WithPS(target), testutil.WithParams(
+		event.NewParam(params.ProcessID, params.PID, params.U32(716)))), []fieldTest{
+		{`ps.target.name = 'lsass.exe'`, true},
+	}, WithProcessSnapshotter(self))
+
+	// the process id of the new process isn't a target
+	runFieldTests(t, testutil.MakeEvent(event.CreateProcess, testutil.WithPS(target), testutil.WithParams(
+		event.NewParam(params.ProcessID, params.PID, params.U32(716)))), []fieldTest{
+		{`ps.target.pid = 0`, true},
+		{`ps.target.name = ''`, true},
+	}, WithProcessSnapshotter(self))
+	self.AssertNotCalled(t, "FindAndPut", mock.Anything)
+}
+
+func TestTargetProcessIsResolvedOncePerEvent(t *testing.T) {
+	psnap := new(ps.SnapshotterMock)
+	psnap.On("FindAndPut", uint32(716)).Return(&pstypes.PS{Name: "lsass.exe", SID: "S-1-5-18"}).Once()
+
+	runFieldTests(t, testutil.MakeEvent(event.OpenProcess, testutil.WithParams(
+		event.NewParam(params.ProcessID, params.PID, params.U32(716)))), []fieldTest{
+		{`ps.target.name = 'lsass.exe' and ps.target.sid = 'S-1-5-18'`, true},
+	}, WithProcessSnapshotter(psnap))
+	psnap.AssertExpectations(t)
 }
 
 // TestAncestorFields checks the fields of the ancestors, which only

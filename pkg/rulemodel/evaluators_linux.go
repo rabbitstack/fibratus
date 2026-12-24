@@ -25,8 +25,19 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/eval"
+	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 )
+
+// hasTargetProc tells if the event acts on the process identified by the target
+// process id parameter.
+func hasTargetProc(e *event.Event) bool {
+	switch e.Type {
+	case event.Kill, event.Ptrace, event.ProcessVMRead, event.ProcessVMWrite:
+		return true
+	}
+	return false
+}
 
 func init() {
 	RegisterEvaluator(&eval.Int64Evaluator{

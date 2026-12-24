@@ -51,6 +51,22 @@ func TestFieldWarningsFileFieldsOfSectionViews(t *testing.T) {
 	assert.Equal(t, []string{"file.path"}, warnedFields(FieldWarnings(p, nil)))
 }
 
+func TestFieldWarningsTargetProcess(t *testing.T) {
+	for evt, want := range map[string][]string{
+		"OpenProcess":      nil,
+		"MapViewOfSection": nil,
+		"LoadModule":       nil,
+		"CreateProcess":    {"ps.target.name"},
+		"CreateFile":       {"ps.target.name"},
+	} {
+		t.Run(evt, func(t *testing.T) {
+			p, err := eval.NewProgram("t", `evt.name = '`+evt+`' and ps.target.name = 'lsass.exe'`, eval.WithModel(New()))
+			require.NoError(t, err)
+			assert.Equal(t, want, warnedFields(FieldWarnings(p, nil)))
+		})
+	}
+}
+
 func TestFieldWarningsMmaps(t *testing.T) {
 	p, err := eval.NewProgram("t", `evt.name = 'MapViewOfSection' and foreach(ps._mmaps, $mmap, $mmap.protection = 'RWX')`, eval.WithModel(New()))
 	require.NoError(t, err)
