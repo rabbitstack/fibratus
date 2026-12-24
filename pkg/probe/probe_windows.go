@@ -1391,7 +1391,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, super
 		fileMetaStore:  fs.GetMetadataStore(),
 		devMapper:      fs.GetDevMapper(),
 	}
-	p.processKiller = NewProcessKiller(NewProcessKillerOS())
+	p.processKiller = NewProcessKiller(NewProcessKillerOS(psnap))
 	p.firewall = NewNetworkFirewall()
 
 	pipeConfig := pipeline.DefaultConfig(2)
