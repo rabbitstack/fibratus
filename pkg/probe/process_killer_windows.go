@@ -26,6 +26,7 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	"github.com/rabbitstack/fibratus/pkg/ps"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/windows"
 )
@@ -78,14 +79,16 @@ func (kc killContext) isProtected() bool {
 
 // processKiller terminates the processes from userspace.
 type processKiller struct {
+	// psnap provides the state of the processes the events refer to
+	psnap ps.Snapshotter
 	// terminate terminates the process. It returns errPIDReused if the
 	// start time doesn't match, and nil if the process doesn't exist anymore
 	terminate func(pid uint32, createdAt uint64) error
 }
 
 // NewProcessKillerOS returns the Windows process killer.
-func NewProcessKillerOS() ProcessKillerOS {
-	return &processKiller{terminate: terminateProcess}
+func NewProcessKillerOS(psnap ps.Snapshotter) ProcessKillerOS {
+	return &processKiller{psnap: psnap, terminate: terminateProcess}
 }
 
 // Kill terminates the processes one by one.
@@ -103,7 +106,8 @@ func (p *processKiller) Kill(kcs []killContext) ([]uint32, []uint32) {
 }
 
 // getProcesses selects the unique processes from the matched events. For the
-// process creation, the target is the created process rather than the parent.
+// process creation, the target is the created process rather than the parent. The
+// process hollowed by the remote unmap is selected along with its injector.
 func (p *processKiller) getProcesses(events []*event.Event) []killContext {
 	kcs := make([]killContext, 0, len(events))
 	for _, e := range events {
@@ -125,12 +129,32 @@ func (p *processKiller) getProcesses(events []*event.Event) []killContext {
 				kc.name, kc.exe, kc.createdAt = e.PS.Name, e.PS.Exe, uint64(e.PS.StartTime.UnixNano())
 			}
 		}
-		if containsPid(kcs, kc.pid) {
-			continue
+		if !containsPid(kcs, kc.pid) {
+			kcs = append(kcs, kc)
 		}
-		kcs = append(kcs, kc)
+		if kc, ok := p.unmappedProcess(e); ok && !containsPid(kcs, kc.pid) {
+			kcs = append(kcs, kc)
+		}
 	}
 	return kcs
+}
+
+// unmappedProcess returns the process whose view was unmapped by another process.
+// Unlike the event originators, the process that can't be identified is spared.
+func (p *processKiller) unmappedProcess(e *event.Event) (killContext, bool) {
+	if !e.IsUnmapViewOfSection() {
+		return killContext{}, false
+	}
+	pid := e.Params.GetPid()
+	if pid == 0 || pid == e.PID {
+		return killContext{}, false
+	}
+	proc, ok := p.psnap.Contains(pid)
+	// the process that started after the unmap reused the pid
+	if !ok || proc.StartTime.IsZero() || proc.StartTime.After(e.Time()) {
+		return killContext{}, false
+	}
+	return killContext{pid: pid, name: proc.Name, exe: proc.Exe, createdAt: uint64(proc.StartTime.UnixNano())}, true
 }
 
 // terminateProcess terminates the process, provided that the creation time of the

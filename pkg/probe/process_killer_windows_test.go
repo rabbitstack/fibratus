@@ -22,13 +22,17 @@ package probe
 
 import (
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	"github.com/rabbitstack/fibratus/pkg/ps"
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/util/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,6 +59,69 @@ func TestGetProcessesWindows(t *testing.T) {
 	assert.Equal(t, killContext{pid: 300, name: "x.exe", createdAt: uint64(file.PS.StartTime.UnixNano())}, kcs[1])
 	// the unknown start time is not verified
 	assert.Equal(t, killContext{pid: 400}, kcs[2])
+}
+
+func TestGetProcessesOfRemoteUnmap(t *testing.T) {
+	const caller, target = uint32(100), uint32(200)
+	hollowed := testutil.MakePS(target, "victim.exe")
+	hollowed.Exe = `C:\Program Files\Vendor\victim.exe`
+	unmappedAt := hollowed.StartTime.Add(time.Second)
+
+	var tests = []struct {
+		name   string
+		typ    event.Type
+		target uint32
+		at     time.Time
+		state  *pstypes.PS
+		known  bool
+		want   []uint32
+	}{
+		{"remote unmap", event.UnmapViewOfSection, target, unmappedAt, hollowed, true, []uint32{caller, target}},
+		{"local unmap", event.UnmapViewOfSection, caller, unmappedAt, hollowed, true, []uint32{caller}},
+		{"unknown target", event.UnmapViewOfSection, target, unmappedAt, &pstypes.PS{}, false, []uint32{caller}},
+		{"target without start time", event.UnmapViewOfSection, target, unmappedAt, &pstypes.PS{Name: "victim.exe"}, true, []uint32{caller}},
+		{"reused pid", event.UnmapViewOfSection, target, hollowed.StartTime.Add(-time.Second), hollowed, true, []uint32{caller}},
+		{"process without an id", event.UnmapViewOfSection, 0, unmappedAt, hollowed, true, []uint32{caller}},
+		{"remote map", event.MapViewOfSection, target, unmappedAt, hollowed, true, []uint32{caller}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			psnap := new(ps.SnapshotterMock)
+			psnap.On("Contains", target).Return(tt.state, tt.known)
+			e := testutil.MakeEvent(tt.typ, testutil.WithPS(testutil.MakePS(caller, "evil.exe")),
+				testutil.WithParams(event.NewParam(params.ProcessID, params.PID, params.U32(tt.target))))
+			e.Timestamp = tt.at.UnixNano()
+
+			// the same match can have many events of the process
+			kcs := (&processKiller{psnap: psnap}).getProcesses([]*event.Event{e, e})
+
+			pids := make([]uint32, 0, len(kcs))
+			for _, kc := range kcs {
+				pids = append(pids, kc.pid)
+			}
+			assert.Equal(t, tt.want, pids)
+			if len(kcs) > 1 {
+				assert.Equal(t, killContext{pid: target, name: "victim.exe", exe: hollowed.Exe, createdAt: uint64(hollowed.StartTime.UnixNano())}, kcs[1])
+			}
+		})
+	}
+}
+
+// The hollowed copy of the critical process is spared, but not its injector.
+func TestKillRemoteUnmapSparesProtectedTarget(t *testing.T) {
+	victim := testutil.MakePS(200, "lsass.exe")
+	victim.Exe = filepath.Join(os.Getenv("windir"), "System32", "lsass.exe")
+	psnap := new(ps.SnapshotterMock)
+	psnap.On("Contains", uint32(200)).Return(victim, true)
+	e := testutil.MakeEvent(event.UnmapViewOfSection, testutil.WithPS(testutil.MakePS(100, "evil.exe")),
+		testutil.WithParams(event.NewParam(params.ProcessID, params.PID, params.U32(200))))
+	e.Timestamp = victim.StartTime.Add(time.Second).UnixNano()
+
+	k := NewProcessKiller(&processKiller{psnap: psnap, terminate: func(uint32, uint64) error { return nil }})
+	report := k.KillAndReport(testRule(), []*event.Event{e})
+
+	require.NotNil(t, report)
+	assert.Equal(t, []uint32{100}, report.KilledPids)
 }
 
 func TestIsProtectedProcessWindows(t *testing.T) {
