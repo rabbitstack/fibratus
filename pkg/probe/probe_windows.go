@@ -583,7 +583,13 @@ func (p *Probe) completeIORequest(rec *etw.EventRecord, pub TracePublisher) erro
 		IsReparseGlobal: isReparseGlobal,
 		ReparseTag:      reparseTag,
 	}
-	p.filePathResolver[object] = f
+	// A failed open leaves no file object behind. No later event refers to it, and no
+	// close event would remove its entry.
+	if ntstatus.IsSuccess(status) {
+		p.filePathResolver[object] = f
+	} else {
+		delete(p.filePathResolver, object)
+	}
 
 	// the approvers only narrow down the file opens
 	if disposition == windows.FILE_OPEN && !p.isFileApproved(path) {

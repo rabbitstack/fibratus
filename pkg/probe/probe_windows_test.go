@@ -831,6 +831,43 @@ func TestCompleteIORequestReparse(t *testing.T) {
 	}
 }
 
+func TestCompleteIORequestTracksOpenedFiles(t *testing.T) {
+	const irp, object = uint64(0x10), uint64(0x20)
+	path := fs.GetDevMapper().Convert(amcachePath)
+
+	tests := []struct {
+		name    string
+		status  windows.NTStatus
+		tracked bool
+	}{
+		{"opened", windows.STATUS_SUCCESS, true},
+		{"opened with informational status", windows.STATUS_OPLOCK_BREAK_IN_PROGRESS, true},
+		{"missing file", windows.STATUS_OBJECT_NAME_NOT_FOUND, false},
+		{"access denied", windows.STATUS_ACCESS_DENIED, false},
+		{"stopped on symlink", windows.STATUS_STOPPED_ON_SYMLINK, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+			pub := &fakePublisher{t: t}
+			// the address belonged to another file whose close event was lost
+			p.filePathResolver[object] = FileInfo{Path: `C:\Temp\stale.txt`, Type: fs.Regular}
+
+			require.NoError(t, p.ProcessEvent(createFileRecord(t, createFileBuf(irp, object, 0, amcachePath)), pub))
+			require.NoError(t, p.ProcessEvent(fileOpEndRecord(t, irp, windows.FILE_OPEN, uint32(tt.status)), pub))
+
+			require.Len(t, pub.events, 1, "the failed opens are published too")
+			assert.Equal(t, path, pub.events[0].GetParamAsString(params.FilePath))
+			if tt.tracked {
+				assert.Equal(t, path, p.filePathResolver[object].Path)
+			} else {
+				assert.Empty(t, p.filePathResolver)
+			}
+		})
+	}
+}
+
 func TestIORequestCallstack(t *testing.T) {
 	want := stackwalkRecord(t, stackwalkBuf).ReadCallstack(16)
 
