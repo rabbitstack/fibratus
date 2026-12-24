@@ -140,9 +140,9 @@ condition: >
 
 #### Key concepts
 
-* **Event predicates** are expressions like `open_file` that match specific event types. To be more precise, `open_file` is a [macro](macros.md) that expands into `evt.name = 'OpenProcess'` event condition
-* **Field accessors** populate [fields](fields.md) such as `file.path` or `ps.exe` from event attributes or process context
-* **Operators**  include `and`, `or`, `not` logical composition [operators](operators.md) or `imatches` operator for case-insensitive pattern matching with wildcards
+* **Event predicates** are expressions like `open_file` that match specific event types. To be more precise, `open_file` is a [macro](rules/macros.md) that expands into `evt.name = 'OpenProcess'` event condition
+* **Field accessors** populate [fields](rules/fields.md) such as `file.path` or `ps.exe` from event attributes or process context
+* **Operators**  include `and`, `or`, `not` logical composition [operators](rules/operators.md) or `imatches` operator for case-insensitive pattern matching with wildcards
 * **Grouping** allows combining multiple expressions with parentheses
 
 ## Output and severity
