@@ -44,6 +44,10 @@ const vmsmbDevice = `\Device\vmsmb`
 // conversion allocates the new path. Must be a power of two.
 const convCacheSize = 1024
 
+// maxConvPathLen excludes the outlier paths from the converted paths the mapper keeps,
+// so a program that keeps using long paths can't inflate the memory of the sensor.
+const maxConvPathLen = 1024
+
 // removalGrace is how long the mapping of a removed device is kept. Events
 // queued or rendered after the removal still reference the device.
 const removalGrace = time.Minute
@@ -328,6 +332,9 @@ func indexDevice(devs []dosDevice, name string) int {
 // result is served from the direct-mapped cache when the path was converted
 // from the same device table generation before.
 func (m *DevMapper) replacePrefix(gen uint64, path string, n int, prefix string) string {
+	if len(path) > maxConvPathLen {
+		return prefix + path[n:]
+	}
 	slot := &m.conv[maphash.String(m.seed, path)&(convCacheSize-1)]
 	m.mu.Lock()
 	if slot.gen == gen && slot.dev == path {
