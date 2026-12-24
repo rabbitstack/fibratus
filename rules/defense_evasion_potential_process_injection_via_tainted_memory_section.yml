@@ -1,6 +1,6 @@
 name: Potential process injection via tainted memory section
 id: 8e4182f3-02e7-4e95-afc3-93d18c9a9c09
-version: 1.0.10
+version: 1.0.11
 description: |
   Identifies potential process injection when the adversary creates and maps a memory
   section with RW protection rights followed by mapping of a memory section in the
@@ -50,7 +50,7 @@ condition: >
                 ) and
      not (ps.parent.exe imatches '?:\\WINDOWS\\Explorer.exe' and ps.signature.exists = true and ps.signature.trusted = true)
     |
-    |map_view_of_section and file.view.protection = 'READONLY|EXECUTE' and evt.pid != evt.arg[pid]|
+    |map_view_of_section and file.view.protection = 'READONLY|EXECUTE' and evt.pid != ps.target.pid|
 action:
   - name: kill
 

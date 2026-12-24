@@ -32,6 +32,7 @@ import (
 	semver "github.com/hashicorp/go-version"
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
 	"github.com/rabbitstack/fibratus/pkg/callstack"
+	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
@@ -40,6 +41,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/ps/types"
+	"github.com/rabbitstack/fibratus/pkg/rulemodel"
 	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/util/testutil"
@@ -619,9 +621,29 @@ func setValue(ps *types.PS, path string) *event.Event {
 	return registryEvent(event.RegSetValue, ps, path)
 }
 
+// targets are the processes the events act on, by their pid.
+var targets sync.Map
+
+// trackTarget makes the process the event acts on known to the engine,
+// unless the process acts on itself.
+func trackTarget(ps *types.PS, pid uint32, exe string) {
+	if pid != ps.PID {
+		targets.Store(pid, proc(pid, filepath.Base(exe), exe))
+	}
+}
+
+func findTarget(pid uint32) *types.PS {
+	v, ok := targets.Load(pid)
+	if !ok {
+		return nil
+	}
+	return v.(*types.PS)
+}
+
 func openProcess(ps *types.PS, target string, mask uint32) *event.Event {
+	trackTarget(ps, 500, target)
 	return testutil.MakeEvent(event.OpenProcess, testutil.WithPS(ps), testutil.WithParams(
-		event.NewParam(params.Exe, params.String, params.Str(target)),
+		event.NewParam(params.ProcessID, params.PID, params.U32(500)),
 		event.NewParam(params.DesiredAccess, params.Flags32, params.U32(mask), params.WithFlags(params.PsAccessRightFlags)),
 		event.NewParam(params.NTStatus, params.Status, params.U32(0)),
 	))
@@ -635,6 +657,7 @@ func loadModule(ps *types.PS, path string) *event.Event {
 
 // loadExecutable loads the executable into the target process.
 func loadExecutable(ps *types.PS, target uint32, path string, base uint64) *event.Event {
+	trackTarget(ps, target, allowExe)
 	return testutil.MakeEvent(event.LoadModule, testutil.WithPS(ps), testutil.WithParams(
 		event.NewParam(params.ProcessID, params.PID, params.U32(target)),
 		event.NewParam(params.ModulePath, params.DOSPath, params.Str(path)),
@@ -649,6 +672,7 @@ func loadUnsignedDLL(ps *types.PS) *event.Event {
 
 // unmapImage unmaps the executable view of the image section from the target process.
 func unmapImage(ps *types.PS, target uint32, path string, base uint64) *event.Event {
+	trackTarget(ps, target, allowExe)
 	return testutil.MakeEvent(event.UnmapViewOfSection, testutil.WithPS(ps), testutil.WithParams(
 		event.NewParam(params.ProcessID, params.PID, params.U32(target)),
 		event.NewParam(params.FilePath, params.Path, params.Str(path)),
@@ -661,6 +685,7 @@ func unmapImage(ps *types.PS, target uint32, path string, base uint64) *event.Ev
 
 // mapView maps the view of the pagefile section into the target process.
 func mapView(ps *types.PS, target, prot uint32) *event.Event {
+	trackTarget(ps, target, allowExe)
 	return testutil.MakeEvent(event.MapViewOfSection, testutil.WithPS(ps), testutil.WithParams(
 		event.NewParam(params.ProcessID, params.PID, params.U32(target)),
 		event.NewParam(params.FileViewSize, params.Uint64, params.U64(0x5000)),
@@ -946,7 +971,10 @@ func bundledEngine(t testing.TB) (*RuleEngine, *fakeAlerts) {
 	fa := &fakeAlerts{}
 	// the provider doesn't watch the directory, so stopping the engine is cheap and deterministic
 	p := &fakeProvider{policies: bundledPolicies(t)}
-	e := NewRuleEngine(config.RulesConfig{Enabled: true, MatchAll: true}, nil, WithProviders(p), WithAlertSender(fa))
+	resolvers := rulemodel.DefaultResolvers()
+	resolvers.Process = eval.NewResolver("process", findTarget)
+	e := NewRuleEngine(config.RulesConfig{Enabled: true, MatchAll: true}, nil, WithProviders(p), WithAlertSender(fa),
+		WithModel(rulemodel.New(rulemodel.WithResolvers(resolvers))))
 	t.Cleanup(e.Stop)
 	require.NoError(t, e.Start(context.Background(), make(chan struct{})))
 	return e, fa
@@ -1083,6 +1111,22 @@ func TestBundledHollowingRuleIgnoresLateModuleLoad(t *testing.T) {
 	// the executable that is loaded after its view was unmapped is still detected
 	require.NoError(t, e.HandleEvent(reload))
 	assert.Equal(t, 1, fa.count(rule))
+	assert.Contains(t, fa.alerts[len(fa.alerts)-1].Text, "into the hollowed memory section of "+allowExe)
+}
+
+// A single rule the approvers can't evaluate makes the event source deliver every
+// process and thread open.
+func TestBundledRulesNarrowProcessOpens(t *testing.T) {
+	e, _ := bundledEngine(t)
+	approvers := e.GetRuleSet().GetApprovers()
+	scope := rules.Scope{Type: event.OpenProcess}
+	require.True(t, approvers.Narrows(scope), "accept-all rule: %v", approvers.AcceptAllRule(scope))
+
+	target := func(exe string) rules.ApproverProviderFunc {
+		return func(f eval.Field) (string, bool) { return exe, f.Name == fields.PsTargetExe }
+	}
+	assert.True(t, approvers.Approve(scope, target(lsass)))
+	assert.False(t, approvers.Approve(scope, target(allowExe)))
 }
 
 // FuzzBundledSequenceMaxspan stretches the distance between the first and the last
@@ -1117,8 +1161,10 @@ func FuzzBundledSequenceMaxspan(f *testing.F) {
 		// distinct processes per iteration, so the pending chains of the shared
 		// engine don't interfere with each other
 		for _, evt := range chain {
-			if evt.PS != nil {
-				evt.PS.StartTime = testutil.BaseTime().Add(time.Duration(gapMs) * time.Nanosecond)
+			for _, ps := range []*types.PS{evt.PS, findTarget(evt.Params.GetPid())} {
+				if ps != nil {
+					ps.StartTime = testutil.BaseTime().Add(time.Duration(gapMs) * time.Nanosecond)
+				}
 			}
 		}
 		before := fa.count(sc.rule)
@@ -1201,9 +1247,9 @@ func stack(top ...callstack.Frame) testutil.EventOption {
 }
 
 func createThread(ps *types.PS, targetPID uint32, target string) *event.Event {
+	trackTarget(ps, targetPID, target)
 	return testutil.MakeEvent(event.CreateThread, testutil.WithPS(ps), testutil.WithParams(
 		event.NewParam(params.ProcessID, params.PID, params.U32(targetPID)),
-		event.NewParam(params.Exe, params.Path, params.Str(target)),
 	))
 }
 

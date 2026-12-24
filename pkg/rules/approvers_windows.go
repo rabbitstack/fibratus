@@ -25,17 +25,16 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/compiler/lexer"
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
-	"github.com/rabbitstack/fibratus/pkg/event/params"
 )
 
 var (
 	regCaps  = unscoped(field(fields.RegistryPath, ""))
-	procCaps = unscoped(field(fields.EvtArg, params.Exe))
+	procCaps = unscoped(field(fields.PsTargetExe, ""))
 )
 
 // remoteExempt exempts the rules that only consume the remote thread opens. The event
 // source approves them without consulting the approvers, since the thread belongs
-// to another process (evt.pid != evt.arg[pid]).
+// to another process (evt.pid != ps.target.pid).
 func remoteExempt(c EventCaps) EventCaps {
 	c.Exempt = func(leaves []*ast.BinaryExpr) bool {
 		return slices.ContainsFunc(leaves, isRemoteOpen)
@@ -43,7 +42,7 @@ func remoteExempt(c EventCaps) EventCaps {
 	return c
 }
 
-// isRemoteOpen tells if the comparison is evt.pid != evt.arg[pid].
+// isRemoteOpen tells if the comparison is evt.pid != ps.target.pid.
 func isRemoteOpen(l *ast.BinaryExpr) bool {
 	if l.Op != lexer.Neq {
 		return false
@@ -53,7 +52,7 @@ func isRemoteOpen(l *ast.BinaryExpr) bool {
 		return false
 	}
 	rhs, ok := l.RHS.(*ast.FieldLiteral)
-	return ok && rhs.Field == fields.EvtArg && rhs.Arg == params.ProcessID
+	return ok && rhs.Field == fields.PsTargetPID
 }
 
 // DefaultApproverCaps returns the capabilities of the event source.
@@ -61,7 +60,7 @@ func DefaultApproverCaps() ApproverCaps {
 	return ApproverCaps{
 		Events: map[event.Type]EventCaps{
 			// The registry reads share the approvers, and so do OpenProcess and
-			// OpenThread. The evt.arg[exe] conditions of the OpenThread rules are
+			// OpenThread. The ps.target.exe conditions of the OpenThread rules are
 			// collected into the OpenProcess scope, since both events carry the
 			// executable of the target process. The event source then doesn't
 			// need to tell the event types apart.
