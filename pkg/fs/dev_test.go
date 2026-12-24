@@ -23,6 +23,7 @@ package fs
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -148,6 +149,33 @@ func TestConvertCacheCollision(t *testing.T) {
 	for i := range convCacheSize * 2 {
 		path := fmt.Sprintf("\\Device\\HarddiskVolume1\\dir\\%d.dll", i)
 		assert.Equal(t, fmt.Sprintf("C:\\dir\\%d.dll", i), m.Convert(path))
+	}
+}
+
+func TestConvertDoesNotKeepOutlierPaths(t *testing.T) {
+	const device = "\\Device\\HarddiskVolume1"
+
+	tests := []struct {
+		name string
+		len  int
+		kept bool
+	}{
+		{"longest kept path", maxConvPathLen, true},
+		{"path over the limit", maxConvPathLen + 1, false},
+		{"longest possible path", 32767, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newTestDevMapper(dosDevice{device, "C:"})
+			file := "\\" + strings.Repeat("p", tt.len-len(device)-1)
+
+			for range 2 {
+				assert.Equal(t, "C:"+file, m.Convert(device+file))
+			}
+			kept := slices.ContainsFunc(m.conv[:], func(s convSlot) bool { return s.dev != "" || s.dos != "" })
+			assert.Equal(t, tt.kept, kept)
+		})
 	}
 }
 
