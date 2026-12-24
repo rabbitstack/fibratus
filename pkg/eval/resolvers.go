@@ -20,6 +20,10 @@ package eval
 
 import pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 
-// ProcessResolver provides the state of the parent of the process. The model
+// ProcessResolver provides the state of the process with the pid. The model
 // backs it with the process snapshotter.
-type ProcessResolver = Resolver[*pstypes.PS, *pstypes.PS]
+type ProcessResolver = Resolver[uint32, *pstypes.PS]
+
+// ParentResolver provides the state of the parent of the process. The model
+// backs it with the process snapshotter.
+type ParentResolver = Resolver[*pstypes.PS, *pstypes.PS]

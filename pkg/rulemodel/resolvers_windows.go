@@ -62,9 +62,14 @@ func DefaultResolvers() *eval.Resolvers {
 	}
 }
 
-// newProcessResolver resolves the parent of the process through the snapshotter.
+// newProcessResolver resolves the process by its pid through the snapshotter.
 func newProcessResolver(psnap ps.Snapshotter) *eval.ProcessResolver {
-	return eval.NewResolver("process", psnap.FindParent)
+	return eval.NewResolver("process", psnap.FindAndPut)
+}
+
+// newParentResolver resolves the parent of the process through the snapshotter.
+func newParentResolver(psnap ps.Snapshotter) *eval.ParentResolver {
+	return eval.NewResolver("parent_process", psnap.FindParent)
 }
 
 // prepareResolvers extends what the resolvers have to provide with the needs of

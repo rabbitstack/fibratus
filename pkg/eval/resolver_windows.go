@@ -33,6 +33,9 @@ type Resolvers struct {
 	// Process provides the process state of the process id.
 	Process *ProcessResolver
 
+	// Parent provides the state of the parent of the process.
+	Parent *ParentResolver
+
 	// Signature verifies the signature of a DLL or an executable image.
 	Signature *Resolver[signature.Key, *signature.Signature]
 

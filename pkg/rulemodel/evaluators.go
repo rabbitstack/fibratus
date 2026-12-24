@@ -152,7 +152,7 @@ func parentOf(ctx *eval.Context) *pstypes.PS {
 	if ps.Ppid == 0 || ctx.Resolvers == nil {
 		return nil
 	}
-	return ctx.Resolvers.Process.Of(ctx, ps)
+	return ctx.Resolvers.Parent.Of(ctx, ps)
 }
 
 func init() {

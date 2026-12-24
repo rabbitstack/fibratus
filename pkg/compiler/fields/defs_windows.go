@@ -78,6 +78,19 @@ func init() {
 	fields[PsParentTokenIntegrityLevel] = FieldInfo{PsParentTokenIntegrityLevel, "parent process token integrity level", params.String, []string{"ps.parent.token.integrity_level = 'HIGH'"}, nil, nil}
 	fields[PsParentTokenIsElevated] = FieldInfo{PsParentTokenIsElevated, "indicates if the parent process token is elevated", params.Bool, []string{"ps.parent.token.is_elevated = true"}, nil, nil}
 	fields[PsParentTokenElevationType] = FieldInfo{PsParentTokenElevationType, "parent process token elevation type", params.String, []string{"ps.parent.token.elevation_type = 'LIMITED'"}, nil, nil}
+	fields[PsTargetPID] = FieldInfo{PsTargetPID, "identifier of the process the event acts on, e.g. the process that is opened or gets the remote thread", params.Uint32, []string{"evt.pid != ps.target.pid"}, nil, nil}
+	fields[PsTargetName] = FieldInfo{PsTargetName, "target process image name including the file extension", params.String, []string{"ps.target.name = 'lsass.exe'"}, nil, nil}
+	fields[PsTargetUUID] = FieldInfo{PsTargetUUID, "unique target process identifier", params.Uint64, []string{"ps.target.uuid > 6000054355"}, nil, nil}
+	fields[PsTargetExe] = FieldInfo{PsTargetExe, "full name of the target process' executable", params.String, []string{"ps.target.exe = 'C:\\Windows\\system32\\lsass.exe'"}, nil, nil}
+	fields[PsTargetCmdline] = FieldInfo{PsTargetCmdline, "target process command line", params.String, []string{"ps.target.cmdline contains 'java'"}, nil, nil}
+	fields[PsTargetArgs] = FieldInfo{PsTargetArgs, "target process command line arguments", params.Slice, []string{"ps.target.args in ('/cdir', '/-C')"}, nil, nil}
+	fields[PsTargetUsername] = FieldInfo{PsTargetUsername, "target process username", params.String, []string{"ps.target.username contains 'system'"}, nil, nil}
+	fields[PsTargetDomain] = FieldInfo{PsTargetDomain, "target process domain", params.String, []string{"ps.target.domain contains 'SERVICE'"}, nil, nil}
+	fields[PsTargetSID] = FieldInfo{PsTargetSID, "security identifier under which the target process is run", params.String, []string{"ps.target.sid = 'S-1-5-18'"}, nil, nil}
+	fields[PsTargetSessionID] = FieldInfo{PsTargetSessionID, "unique identifier for the current session of the target process", params.Int16, []string{"ps.target.sessionid = 1"}, nil, nil}
+	fields[PsTargetIsProtected] = FieldInfo{PsTargetIsProtected, "indicates if the target process is a protected process", params.Bool, []string{"ps.target.is_protected"}, nil, nil}
+	fields[PsTargetTokenIntegrityLevel] = FieldInfo{PsTargetTokenIntegrityLevel, "target process token integrity level", params.String, []string{"ps.target.token.integrity_level = 'SYSTEM'"}, nil, nil}
+	fields[PsTargetTokenIsElevated] = FieldInfo{PsTargetTokenIsElevated, "indicates if the target process token is elevated", params.Bool, []string{"ps.target.token.is_elevated = true"}, nil, nil}
 	fields[PsSignatureExists] = FieldInfo{PsSignatureExists, "indicates if the process executable has a valid signature", params.Bool, []string{"ps.signature.exists"}, nil, nil}
 	fields[PsSignatureTrusted] = FieldInfo{PsSignatureTrusted, "indicates if the process executable signature certificate chain is trusted", params.Bool, []string{"ps.signature.trusted"}, nil, nil}
 	fields[PsSignatureSerial] = FieldInfo{PsSignatureSerial, "represents signature serial number", params.String, []string{"ps.signature.serial = '330000023241fb59996dcc4dff000000000232'"}, nil, nil}

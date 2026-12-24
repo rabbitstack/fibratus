@@ -259,6 +259,40 @@ var (
 	})
 )
 
+// hasTargetProc tells if the event acts on a process, which is identified by the
+// process id parameter. The process that generates the event may act on itself. The
+// process creation has no target, since it already belongs to the new process.
+func hasTargetProc(e *event.Event) bool {
+	switch e.Type {
+	case event.OpenProcess, event.OpenThread,
+		event.CreateThread, event.ThreadRundown, event.TerminateThread,
+		event.VirtualAlloc, event.VirtualFree,
+		event.MapViewOfSection, event.UnmapViewOfSection,
+		event.LoadModule, event.UnloadModule:
+		return true
+	}
+	return false
+}
+
+// targetProcOf returns the state of the process the event acts on. It is nil if
+// the event has no target or the target isn't known.
+func targetProcOf(ctx *eval.Context) *pstypes.PS {
+	if !hasTargetProc(ctx.Evt) {
+		return nil
+	}
+	switch pid := ctx.Evt.Params.GetPid(); {
+	case pid == 0 || pid == sys.InvalidProcessID:
+		return nil
+	// the process mostly acts on itself, and its state is already known
+	case pid == ctx.Evt.PID && ctx.Evt.PS != nil:
+		return ctx.Evt.PS
+	case ctx.Resolvers == nil:
+		return nil
+	default:
+		return ctx.Resolvers.Process.Of(ctx, pid)
+	}
+}
+
 func init() {
 	RegisterEvaluator(&eval.BoolEvaluator{
 		Get: func(ctx *eval.Context) bool {
@@ -443,6 +477,136 @@ func init() {
 			return false
 		},
 		Field: fields.PsParentTokenIsElevated,
+	})
+
+	RegisterEvaluator(&eval.Uint32Evaluator{
+		Get: func(ctx *eval.Context) uint32 {
+			if !hasTargetProc(ctx.Evt) {
+				return 0
+			}
+			return ctx.Evt.Params.GetPid()
+		},
+		Field: fields.PsTargetPID,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := targetProcOf(ctx); ps != nil {
+				return ps.Name
+			}
+			return ""
+		},
+		Field: fields.PsTargetName,
+	})
+
+	RegisterEvaluator(&eval.Uint64Evaluator{
+		Get: func(ctx *eval.Context) uint64 {
+			if ps := targetProcOf(ctx); ps != nil {
+				return ps.UUID()
+			}
+			return 0
+		},
+		Field: fields.PsTargetUUID,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := targetProcOf(ctx); ps != nil {
+				return ps.Exe
+			}
+			return ""
+		},
+		Field: fields.PsTargetExe,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := targetProcOf(ctx); ps != nil {
+				return ps.Cmdline
+			}
+			return ""
+		},
+		Field: fields.PsTargetCmdline,
+	})
+
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			if ps := targetProcOf(ctx); ps != nil {
+				return ps.Args
+			}
+			return nil
+		},
+		Field: fields.PsTargetArgs,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := targetProcOf(ctx); ps != nil {
+				return ps.Username
+			}
+			return ""
+		},
+		Field: fields.PsTargetUsername,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := targetProcOf(ctx); ps != nil {
+				return ps.Domain
+			}
+			return ""
+		},
+		Field: fields.PsTargetDomain,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := targetProcOf(ctx); ps != nil {
+				return ps.SID
+			}
+			return ""
+		},
+		Field: fields.PsTargetSID,
+	})
+
+	RegisterEvaluator(&eval.Uint32Evaluator{
+		Get: func(ctx *eval.Context) uint32 {
+			if ps := targetProcOf(ctx); ps != nil {
+				return ps.SessionID
+			}
+			return 0
+		},
+		Field: fields.PsTargetSessionID,
+	})
+
+	RegisterEvaluator(&eval.BoolEvaluator{
+		Get: func(ctx *eval.Context) bool {
+			if ps := targetProcOf(ctx); ps != nil {
+				return ps.IsProtected
+			}
+			return false
+		},
+		Field: fields.PsTargetIsProtected,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := targetProcOf(ctx); ps != nil {
+				return ps.TokenIntegrityLevel
+			}
+			return ""
+		},
+		Field: fields.PsTargetTokenIntegrityLevel,
+	})
+
+	RegisterEvaluator(&eval.BoolEvaluator{
+		Get: func(ctx *eval.Context) bool {
+			if ps := targetProcOf(ctx); ps != nil {
+				return ps.IsTokenElevated
+			}
+			return false
+		},
+		Field: fields.PsTargetTokenIsElevated,
 	})
 
 	RegisterEvaluator(&eval.StringSliceEvaluator{

@@ -119,8 +119,32 @@ const (
 	PsGID Field = "ps.gid"
 	// PsSignal represents the POSIX signal number
 	PsSignal Field = "ps.signal"
-	// PsTargetPID represents the target process identifier of kill, ptrace, or process_vm operations
+	// PsTargetPID represents the identifier of the process the event acts on
 	PsTargetPID Field = "ps.target.pid"
+	// PsTargetName represents the target process image name field
+	PsTargetName Field = "ps.target.name"
+	// PsTargetUUID represents the target process unique identifier field
+	PsTargetUUID Field = "ps.target.uuid"
+	// PsTargetExe represents the target process image path field
+	PsTargetExe Field = "ps.target.exe"
+	// PsTargetCmdline represents the target process command line field
+	PsTargetCmdline Field = "ps.target.cmdline"
+	// PsTargetArgs represents the target process command line arguments field
+	PsTargetArgs Field = "ps.target.args"
+	// PsTargetUsername represents the target process username field
+	PsTargetUsername Field = "ps.target.username"
+	// PsTargetDomain represents the target process domain field
+	PsTargetDomain Field = "ps.target.domain"
+	// PsTargetSID represents the target process security identifier field
+	PsTargetSID Field = "ps.target.sid"
+	// PsTargetSessionID represents the target process session identifier field
+	PsTargetSessionID Field = "ps.target.sessionid"
+	// PsTargetIsProtected represents the field that indicates if the target process is a protected process
+	PsTargetIsProtected Field = "ps.target.is_protected"
+	// PsTargetTokenIntegrityLevel represents the target process token integrity level field
+	PsTargetTokenIntegrityLevel Field = "ps.target.token.integrity_level"
+	// PsTargetTokenIsElevated represents the field that indicates if the target process token is elevated
+	PsTargetTokenIsElevated Field = "ps.target.token.is_elevated"
 	// PsPtraceRequest represents the ptrace request code
 	PsPtraceRequest Field = "ps.ptrace.request"
 	// PsPrctlOption represents the prctl option code
@@ -653,6 +677,7 @@ func (f Field) String() string { return string(f) }
 func (f Field) Type() params.Type { return fields[f].Type }
 
 func (f Field) IsPsField() bool       { return strings.HasPrefix(string(f), "ps.") }
+func (f Field) IsPsTargetField() bool { return strings.HasPrefix(string(f), "ps.target.") }
 func (f Field) IsEvtField() bool      { return strings.HasPrefix(string(f), "evt.") }
 func (f Field) IsThreadField() bool   { return strings.HasPrefix(string(f), "thread.") }
 func (f Field) IsImageField() bool    { return strings.HasPrefix(string(f), "image.") }

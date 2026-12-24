@@ -132,7 +132,7 @@ func TestEvaluatorOfTheFieldTheEventCannotServeHasTheDefaultValue(t *testing.T) 
 func TestParentProcessIsResolvedOncePerEvent(t *testing.T) {
 	parent := &pstypes.PS{PID: 700, Name: "services.exe"}
 	var lookups int
-	r := &eval.Resolvers{Process: eval.NewResolver("process", func(proc *pstypes.PS) *pstypes.PS {
+	r := &eval.Resolvers{Parent: eval.NewResolver("parent_process", func(proc *pstypes.PS) *pstypes.PS {
 		lookups++
 		if proc.Ppid == 700 {
 			return parent

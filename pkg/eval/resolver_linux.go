@@ -23,4 +23,7 @@ package eval
 type Resolvers struct {
 	// Process provides the process state of the process id.
 	Process *ProcessResolver
+
+	// Parent provides the state of the parent of the process.
+	Parent *ParentResolver
 }

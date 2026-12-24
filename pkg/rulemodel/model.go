@@ -45,11 +45,14 @@ func WithResolvers(r *eval.Resolvers) Option {
 	return func(m *Model) { m.resolvers = r }
 }
 
-// WithProcessSnapshotter makes the process resolver look the processes up in
+// WithProcessSnapshotter makes the process resolvers look the processes up in
 // the snapshotter. Without it, the processes that aren't reachable through the
 // state attached to the event can't be resolved.
 func WithProcessSnapshotter(psnap ps.Snapshotter) Option {
-	return func(m *Model) { m.resolvers.Process = newProcessResolver(psnap) }
+	return func(m *Model) {
+		m.resolvers.Process = newProcessResolver(psnap)
+		m.resolvers.Parent = newParentResolver(psnap)
+	}
 }
 
 // New creates the model. By default, the expensive values are resolved
@@ -95,6 +98,8 @@ func accessibleFor(f fields.Field) func(*event.Event) bool {
 	// the ps.pe. and ps.signature. fields live in the ps. namespace
 	case f.IsPeField():
 		return func(e *event.Event) bool { return e.PS != nil || e.Category() == event.Module }
+	case f.IsPsTargetField():
+		return hasTargetProc
 	case f.IsPsField():
 		return func(e *event.Event) bool { return e.PS != nil || e.Category() == event.Process }
 	case f.IsThreadField():
