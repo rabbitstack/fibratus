@@ -22,7 +22,9 @@
 package fs
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"expvar"
 	"fmt"
@@ -72,6 +74,11 @@ const settleTime = time.Second
 
 const negativeTTL = time.Minute // cache TTL for negative (non-PE) entries
 const maxEntries = 50000        // negative entries are not added beyond this
+
+// maxKeyLen is the length of the longest path the store keeps. maxEntries bounds only
+// the number of the paths, so a program that creates files with long paths could
+// inflate the memory of the sensor.
+const maxKeyLen = 1024
 
 var fsMetadataAsyncRequestDrops = expvar.NewInt("fs.metadata.async.request.drops")
 
@@ -438,26 +445,28 @@ func (s *FileMetadataStore) AddFile(path string, f *FileInfo) {
 }
 
 func (s *FileMetadataStore) add(path string, f *FileInfo) {
+	key := storeKey(path)
 	f.keepalive()
 	s.mux.Lock()
 	defer s.mux.Unlock()
 	if f.negative && len(s.files) >= maxEntries {
 		return
 	}
-	if _, ok := s.files[path]; !ok {
+	if _, ok := s.files[key]; !ok {
 		fsMetadataCount.Add(1)
 	}
-	s.files[path] = f
+	s.files[key] = f
 }
 
 // RemoveFile invalidates the metadata of the file and withdraws the queued request.
 func (s *FileMetadataStore) RemoveFile(path string) {
 	p := s.normalizePath(path)
 	s.pending.Delete(p)
+	key := storeKey(p)
 	s.mux.Lock()
 	defer s.mux.Unlock()
-	if _, ok := s.files[p]; ok {
-		delete(s.files, p)
+	if _, ok := s.files[key]; ok {
+		delete(s.files, key)
 		fsMetadataCount.Add(-1)
 	}
 }
@@ -557,8 +566,9 @@ func (s *FileMetadataStore) processRequest(r Request) {
 }
 
 func (s *FileMetadataStore) lookup(path string) (*FileInfo, bool) {
+	key := storeKey(path)
 	s.mux.RLock()
-	f := s.files[path]
+	f := s.files[key]
 	s.mux.RUnlock()
 	if f == nil {
 		return nil, false
@@ -589,8 +599,9 @@ func (s *FileMetadataStore) addExecutable(path string) *FileInfo {
 }
 
 func (s *FileMetadataStore) get(path string) *FileInfo {
+	key := storeKey(path)
 	s.mux.RLock()
-	f := s.files[path]
+	f := s.files[key]
 	s.mux.RUnlock()
 	if f != nil {
 		fsMetadataCacheHits.Add(1)
@@ -693,6 +704,17 @@ func (s *FileMetadataStore) parsePE(path string, noLimit bool) (*pe.PE, error) {
 
 func (s *FileMetadataStore) normalizePath(path string) string {
 	return strings.ToLower(path)
+}
+
+// storeKey returns the key the metadata of the file is stored under. The digest stands
+// in for the outlier path. Programs choose the paths, so with a weaker hash they could
+// make two files share the metadata and hide an executable.
+func storeKey(path string) string {
+	if len(path) <= maxKeyLen {
+		return path
+	}
+	sum := sha256.Sum256([]byte(path))
+	return hex.EncodeToString(sum[:])
 }
 
 // isPE validates the DOS and NT signatures from the first 1KB.

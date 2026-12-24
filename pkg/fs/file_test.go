@@ -699,7 +699,7 @@ func TestCloseStopsWorkersAndPurger(t *testing.T) {
 func cachedEntry(s *FileMetadataStore, path string) (*FileInfo, bool) {
 	s.mux.RLock()
 	defer s.mux.RUnlock()
-	f, ok := s.files[s.normalizePath(path)]
+	f, ok := s.files[storeKey(s.normalizePath(path))]
 	return f, ok
 }
 
@@ -902,6 +902,39 @@ func TestDoRequestBadNTSignatureCachedNegative(t *testing.T) {
 	if e, ok := cachedEntry(s, p); !ok || !e.negative {
 		t.Fatalf("expected negative cache entry, got (%+v, %v)", e, ok)
 	}
+}
+
+func TestOutlierPathsAreNotKept(t *testing.T) {
+	dir := t.TempDir()
+	for len(dir) <= maxKeyLen {
+		dir = filepath.Join(dir, strings.Repeat("d", 200))
+	}
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	// the paths differ only past the limit
+	exe, txt := filepath.Join(dir, "app.exe"), filepath.Join(dir, "app.txt")
+	require.NoError(t, os.WriteFile(exe, realPE(t), 0644))
+	require.NoError(t, os.WriteFile(txt, bytes.Repeat([]byte("x"), 4096), 0644))
+
+	s := newTestStore()
+	defer s.Close()
+
+	assert.Nil(t, s.DoRequest(txt))
+	f := s.DoRequest(exe)
+	require.NotNil(t, f)
+	assert.True(t, f.IsExecutable)
+
+	assert.Len(t, s.files, 2)
+	for key := range s.files {
+		assert.LessOrEqual(t, len(key), maxKeyLen)
+	}
+
+	// the metadata is served from the store until the file changes
+	require.NoError(t, os.Remove(exe))
+	assert.Same(t, f, s.DoRequest(exe))
+	s.RemoveFile(exe)
+	assert.Nil(t, s.DoRequest(exe))
+	_, ok := cachedEntry(s, txt)
+	assert.True(t, ok)
 }
 
 func TestNegativeEntryServedUntilInvalidated(t *testing.T) {
