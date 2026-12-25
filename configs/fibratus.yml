@@ -262,6 +262,9 @@ eventsource:
   # Determines whether device creation and I/O control events are collected
   #enable-device-io: true
 
+  # Determines whether window hook, raw input, and key state events are collected
+  #enable-win32k: true
+
   # Indicates if stack enrichment is enabled for eligible events
   #stack-enrichment: true
 

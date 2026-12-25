@@ -341,6 +341,9 @@
         "enable-device-io": {
           "type": "boolean"
         },
+        "enable-win32k": {
+          "type": "boolean"
+        },
         "stack-enrichment": {
           "type": "boolean"
         },
@@ -408,7 +411,11 @@
                   "ReplyDns",
                   "VirtualAlloc",
                   "VirtualFree",
-                  "CreateSymbolicLinkObject"
+                  "CreateSymbolicLinkObject",
+                  "SetWinEventHook",
+                  "RegisterRawInputDevices",
+                  "SetWindowsHook",
+                  "GetAsyncKeyState"
                 ]
               }
             },

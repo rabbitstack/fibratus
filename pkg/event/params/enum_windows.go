@@ -211,6 +211,25 @@ var IoControlMethods = Enumeration{
 	3: "NEITHER",
 }
 
+// WindowsHookTypes describes the WH_* hook procedure types.
+var WindowsHookTypes = Enumeration{
+	0xffffffff: "MSGFILTER",
+	0:          "JOURNALRECORD",
+	1:          "JOURNALPLAYBACK",
+	2:          "KEYBOARD",
+	3:          "GETMESSAGE",
+	4:          "CALLWNDPROC",
+	5:          "CBT",
+	6:          "SYSMSGFILTER",
+	7:          "MOUSE",
+	9:          "DEBUG",
+	10:         "SHELL",
+	11:         "FOREGROUNDIDLE",
+	12:         "CALLWNDPROCRET",
+	13:         "KEYBOARD_LL",
+	14:         "MOUSE_LL",
+}
+
 // DNSRecordTypes describes DNS record type values.
 var DNSRecordTypes = Enumeration{
 	windows.DNS_TYPE_A:       "A",

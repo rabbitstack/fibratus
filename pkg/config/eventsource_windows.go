@@ -40,6 +40,7 @@ const (
 	enableAuditAPIEvents = "eventsource.enable-audit-api"
 	enableDNSEvents      = "eventsource.enable-dns"
 	enableDeviceIOEvents = "eventsource.enable-device-io"
+	enableWin32kEvents   = "eventsource.enable-win32k"
 	stackEnrichment      = "eventsource.stack-enrichment"
 	bufferSize           = "eventsource.buffer-size"
 	minBuffers           = "eventsource.min-buffers"
@@ -90,6 +91,9 @@ type EventSourceConfig struct {
 	// EnableDeviceIOEvents indicates if device creation and I/O control events are enabled
 	EnableDeviceIOEvents bool `json:"enable-device-io" yaml:"enable-device-io"`
 
+	// EnableWin32kEvents indicates if window hook, raw input, and key state events are enabled
+	EnableWin32kEvents bool `json:"enable-win32k" yaml:"enable-win32k"`
+
 	// StackEnrichment indicates if stack enrichment is enabled for eligible events.
 	StackEnrichment bool `json:"stack-enrichment" yaml:"stack-enrichment"`
 
@@ -124,6 +128,7 @@ func (c *EventSourceConfig) AddFlags(flags *pflag.FlagSet) {
 	flags.Bool(enableAuditAPIEvents, true, "Determines whether audit API events are collected")
 	flags.Bool(enableDNSEvents, true, "Determines whether DNS events are collected")
 	flags.Bool(enableDeviceIOEvents, true, "Determines whether device creation and I/O control events are collected")
+	flags.Bool(enableWin32kEvents, true, "Determines whether window hook, raw input, and key state events are collected")
 	flags.Bool(stackEnrichment, true, "Indicates if stack enrichment is enabled")
 	flags.Int(bufferSize, int(defaultBufferSize), "Represents the trace buffer size in kilobytes")
 	flags.Int(minBuffers, int(defaultMinBuffers), "Determines the minimum trace buffer count")
@@ -145,6 +150,7 @@ func (c *EventSourceConfig) initFromViper(v *viper.Viper) {
 	c.EnableAuditAPIEvents = v.GetBool(enableAuditAPIEvents)
 	c.EnableDNSEvents = v.GetBool(enableDNSEvents)
 	c.EnableDeviceIOEvents = v.GetBool(enableDeviceIOEvents)
+	c.EnableWin32kEvents = v.GetBool(enableWin32kEvents)
 	c.StackEnrichment = v.GetBool(stackEnrichment)
 	c.BufferSize = uint32(v.GetInt(bufferSize))
 	c.MinBuffers = uint32(v.GetInt(minBuffers))

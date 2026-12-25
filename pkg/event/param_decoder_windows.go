@@ -307,6 +307,9 @@ func (d *ParamDecoder) Decode(r *etw.EventRecord, e *Event) error {
 		if p.MinVersion != 0 && r.Version() < p.MinVersion {
 			continue
 		}
+		if p.Optional && d.cur.Remaining() == 0 {
+			continue
+		}
 		switch p.WireFormat {
 		case params.WireNone:
 			if p.FromRecord != nil {
