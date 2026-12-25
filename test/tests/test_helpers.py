@@ -39,7 +39,7 @@ class ParseAlertsTest(unittest.TestCase):
 
     def test_without_text(self):
         # the rule has no output, so only the events are logged
-        alerts = parse_alerts("level=info msg=rule fired=[No output rule] event(s)=\n\t\tSeq: 1\n")
+        alerts = parse_alerts("level=info msg=rule fired=[No output rule] event(s)=\n\t\tNum: 1\n")
         self.assertEqual([a.title for a in alerts], ["No output rule"])
 
     def test_yara_scanner_alert(self):

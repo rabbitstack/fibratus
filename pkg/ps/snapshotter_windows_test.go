@@ -1220,7 +1220,7 @@ func sysEvt(pid, ppid uint32, start time.Time) *event.Event {
 	e.Params.SetByName(params.ProcessID, params.U32(pid))
 	e.Params.SetByName(params.ProcessParentID, params.U32(ppid))
 	e.Params.SetByName(params.StartTime, params.Timestamp(start))
-	e.Timestamp = start
+	e.Timestamp = start.UnixNano()
 	return e
 }
 

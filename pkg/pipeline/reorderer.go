@@ -222,7 +222,7 @@ func (r *Reorderer) Add(sourceID SourceID, ev *event.Event, now int64) {
 	if ev == nil {
 		return
 	}
-	r.add(sourceID, ev, ev.Timestamp.UnixNano(), now)
+	r.add(sourceID, ev, ev.Timestamp, now)
 }
 
 // add inserts an event under the given key. The pipeline reads the key while

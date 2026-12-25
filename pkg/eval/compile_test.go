@@ -55,11 +55,11 @@ func newTreeModel() *treeModel {
 			m.calls[fields.EvtTID]++
 			return ctx.Evt.Tid
 		}},
-		fields.EvtSeq: &Uint64Evaluator{Field: fields.EvtSeq, Get: func(ctx *Context) uint64 { return ctx.Evt.Seq }},
+		fields.EvtNum: &Uint64Evaluator{Field: fields.EvtNum, Get: func(ctx *Context) uint64 { return ctx.Evt.Num }},
 		fields.EvtCPU: &Uint16Evaluator{Field: fields.EvtCPU, Get: func(ctx *Context) uint16 { return ctx.Evt.CPU }},
-		fields.EvtHost: &StringEvaluator{Field: fields.EvtHost, Get: func(ctx *Context) string {
-			m.calls[fields.EvtHost]++
-			return ctx.Evt.Host
+		fields.EvtDesc: &StringEvaluator{Field: fields.EvtDesc, Get: func(ctx *Context) string {
+			m.calls[fields.EvtDesc]++
+			return ctx.Evt.Tags["desc"]
 		}},
 		fields.PsArgs: &StringSliceEvaluator{Field: fields.PsArgs, Get: func(ctx *Context) []string {
 			if ctx.Evt.PS == nil {
@@ -90,11 +90,12 @@ func (m *treeModel) Prepare(Fields, Segments) *Resolvers { return nil }
 
 func treeEvent() *event.Event {
 	return &event.Event{
-		PID:  859,
-		Tid:  2484,
-		Seq:  2,
-		CPU:  1,
-		Host: "archrabbit",
+		PID: 859,
+		Tid: 2484,
+		Num: 2,
+		CPU: 1,
+		// evt.desc is served from the tags to give each test its own value
+		Tags: event.Tags{"desc": "archrabbit"},
 		PS:   &pstypes.PS{Args: []string{"-k", "DcomLaunch", "-p"}},
 	}
 }
@@ -114,16 +115,16 @@ func TestCompileExpressions(t *testing.T) {
 		matches bool
 	}{
 		// logical operators and the precedence
-		{`evt.pid = 859 and evt.host = 'archrabbit'`, true},
-		{`evt.pid = 859 and evt.host = 'kitty'`, false},
-		{`evt.pid = 1 or evt.host = 'archrabbit'`, true},
-		{`evt.pid = 1 or evt.host = 'kitty'`, false},
-		{`evt.pid = 1 and evt.tid = 1 or evt.host = 'archrabbit'`, true},
-		{`evt.pid = 1 and (evt.tid = 1 or evt.host = 'archrabbit')`, false},
+		{`evt.pid = 859 and evt.desc = 'archrabbit'`, true},
+		{`evt.pid = 859 and evt.desc = 'kitty'`, false},
+		{`evt.pid = 1 or evt.desc = 'archrabbit'`, true},
+		{`evt.pid = 1 or evt.desc = 'kitty'`, false},
+		{`evt.pid = 1 and evt.tid = 1 or evt.desc = 'archrabbit'`, true},
+		{`evt.pid = 1 and (evt.tid = 1 or evt.desc = 'archrabbit')`, false},
 		{`((evt.pid = 859))`, true},
 		{`not (evt.pid = 859)`, false},
 		{`not (evt.pid = 1 or evt.tid = 1)`, true},
-		{`evt.pid = 859 and not (evt.host = 'kitty')`, true},
+		{`evt.pid = 859 and not (evt.desc = 'kitty')`, true},
 		{`true`, true},
 		{`false`, false},
 
@@ -133,31 +134,31 @@ func TestCompileExpressions(t *testing.T) {
 		{`evt.pid > 858 and evt.pid >= 859 and evt.pid < 860 and evt.pid <= 859`, true},
 		{`evt.pid = evt.pid`, true},
 		{`evt.pid != evt.tid`, true},
-		{`evt.seq = 2 and evt.cpu = 1`, true},
+		{`evt.num = 2 and evt.cpu = 1`, true},
 		{`evt.pid = 'kitty'`, false},
 
 		// strings
-		{`evt.host = 'archrabbit'`, true},
-		{`evt.host = 'ARCHRABBIT'`, false},
-		{`evt.host ~= 'ARCHRABBIT'`, true},
-		{`evt.host != 'kitty'`, true},
-		{`evt.host in ('kitty', 'archrabbit')`, true},
-		{`evt.host in ('kitty', 'ARCHRABBIT')`, false},
-		{`evt.host iin ('kitty', 'ARCHRABBIT')`, true},
-		{`evt.host contains 'rabb'`, true},
-		{`evt.host contains ('kitty', 'rabb')`, true},
-		{`evt.host icontains 'RABB'`, true},
-		{`evt.host startswith 'arch'`, true},
-		{`evt.host istartswith 'ARCH'`, true},
-		{`evt.host endswith 'bit'`, true},
-		{`evt.host iendswith 'BIT'`, true},
-		{`evt.host matches 'arch*'`, true},
-		{`evt.host matches 'Arch*'`, false},
-		{`evt.host imatches 'ARCH?ABBIT'`, true},
-		{`evt.host fuzzy 'archbt'`, true},
-		{`evt.host ifuzzy 'ARCHBT'`, true},
-		{`evt.host not contains 'kitty'`, true},
-		{`evt.host = 1`, false},
+		{`evt.desc = 'archrabbit'`, true},
+		{`evt.desc = 'ARCHRABBIT'`, false},
+		{`evt.desc ~= 'ARCHRABBIT'`, true},
+		{`evt.desc != 'kitty'`, true},
+		{`evt.desc in ('kitty', 'archrabbit')`, true},
+		{`evt.desc in ('kitty', 'ARCHRABBIT')`, false},
+		{`evt.desc iin ('kitty', 'ARCHRABBIT')`, true},
+		{`evt.desc contains 'rabb'`, true},
+		{`evt.desc contains ('kitty', 'rabb')`, true},
+		{`evt.desc icontains 'RABB'`, true},
+		{`evt.desc startswith 'arch'`, true},
+		{`evt.desc istartswith 'ARCH'`, true},
+		{`evt.desc endswith 'bit'`, true},
+		{`evt.desc iendswith 'BIT'`, true},
+		{`evt.desc matches 'arch*'`, true},
+		{`evt.desc matches 'Arch*'`, false},
+		{`evt.desc imatches 'ARCH?ABBIT'`, true},
+		{`evt.desc fuzzy 'archbt'`, true},
+		{`evt.desc ifuzzy 'ARCHBT'`, true},
+		{`evt.desc not contains 'kitty'`, true},
+		{`evt.desc = 1`, false},
 
 		// string slices match if any element does
 		{`ps.args in ('-k', '-x')`, true},
@@ -185,11 +186,11 @@ func TestCompileExpressions(t *testing.T) {
 		{`net.dip = '10.0.0.1'`, false},
 
 		// functions are operands
-		{`length(evt.host) = 10`, true},
-		{`upper(evt.host) = 'ARCHRABBIT'`, true},
-		{`not (length(evt.host) = 1)`, true},
+		{`length(evt.desc) = 10`, true},
+		{`upper(evt.desc) = 'ARCHRABBIT'`, true},
+		{`not (length(evt.desc) = 1)`, true},
 		// the negation binds to the call, which isn't boolean
-		{`not length(evt.host) = 1`, false},
+		{`not length(evt.desc) = 1`, false},
 	}
 
 	m := newTreeModel()
@@ -228,19 +229,19 @@ func TestIntersects(t *testing.T) {
 func TestCompileShortCircuits(t *testing.T) {
 	tests := []struct {
 		expr      string
-		hostCalls int
+		descCalls int
 	}{
-		{`evt.pid = 1 and evt.host = 'archrabbit'`, 0},
-		{`evt.pid = 859 and evt.host = 'archrabbit'`, 1},
-		{`evt.pid = 859 or evt.host = 'archrabbit'`, 0},
-		{`evt.pid = 1 or evt.host = 'archrabbit'`, 1},
+		{`evt.pid = 1 and evt.desc = 'archrabbit'`, 0},
+		{`evt.pid = 859 and evt.desc = 'archrabbit'`, 1},
+		{`evt.pid = 859 or evt.desc = 'archrabbit'`, 0},
+		{`evt.pid = 1 or evt.desc = 'archrabbit'`, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.expr, func(t *testing.T) {
 			m := newTreeModel()
 			evalTree(t, m, tt.expr, treeEvent())
 			assert.Equal(t, 1, m.calls[fields.EvtPID])
-			assert.Equal(t, tt.hostCalls, m.calls[fields.EvtHost])
+			assert.Equal(t, tt.descCalls, m.calls[fields.EvtDesc])
 		})
 	}
 }
@@ -273,7 +274,7 @@ func TestCompileErrors(t *testing.T) {
 		expr  string
 		err   string
 	}{
-		{"bare field", newTreeModel(), `evt.host`, "evt.host is not a boolean field. Compare it with a value"},
+		{"bare field", newTreeModel(), `evt.desc`, "evt.desc is not a boolean field. Compare it with a value"},
 		{"bare field in parentheses", newTreeModel(), `((evt.pid))`, "evt.pid is not a boolean field. Compare it with a value"},
 		{"model error", &treeModel{err: errors.New("boom")}, `evt.pid = 1`, "boom"},
 		{"syntax error", newTreeModel(), `evt.pid =`, "expected field"},
@@ -425,16 +426,16 @@ func TestStringFieldComparisonDoesNotAllocate(t *testing.T) {
 		expr    string
 		matches bool
 	}{
-		{`evt.host = 'archrabbit'`, true},
-		{`evt.host = 'kitty'`, false},
-		{`evt.host != 'kitty'`, true},
-		{`evt.host ~= 'ARCHRABBIT'`, true},
-		{`evt.host in ('kitty', 'archrabbit')`, true},
-		{`evt.host iin ('KITTY', 'ARCHRABBIT')`, true},
-		{`evt.host startswith 'arch'`, true},
-		{`evt.host endswith 'kitty'`, false},
-		{`evt.host contains 'rabb'`, true},
-		{`evt.host matches 'arch*'`, true},
+		{`evt.desc = 'archrabbit'`, true},
+		{`evt.desc = 'kitty'`, false},
+		{`evt.desc != 'kitty'`, true},
+		{`evt.desc ~= 'ARCHRABBIT'`, true},
+		{`evt.desc in ('kitty', 'archrabbit')`, true},
+		{`evt.desc iin ('KITTY', 'ARCHRABBIT')`, true},
+		{`evt.desc startswith 'arch'`, true},
+		{`evt.desc endswith 'kitty'`, false},
+		{`evt.desc contains 'rabb'`, true},
+		{`evt.desc matches 'arch*'`, true},
 	}
 	evt := treeEvent()
 	for _, tt := range tests {
@@ -480,10 +481,10 @@ func TestStringSliceFieldComparisonDoesNotAllocate(t *testing.T) {
 
 func TestStringFieldComparisonNotAccessible(t *testing.T) {
 	m := newTreeModel()
-	m.evaluators[fields.EvtHost].(*StringEvaluator).SetAccessible(func(*event.Event) bool { return false })
+	m.evaluators[fields.EvtDesc].(*StringEvaluator).SetAccessible(func(*event.Event) bool { return false })
 
-	assert.False(t, evalTree(t, m, `evt.host = 'archrabbit'`, treeEvent()))
-	assert.True(t, evalTree(t, m, `evt.host = ''`, treeEvent()))
+	assert.False(t, evalTree(t, m, `evt.desc = 'archrabbit'`, treeEvent()))
+	assert.True(t, evalTree(t, m, `evt.desc = ''`, treeEvent()))
 }
 
 func TestMembershipSetMatchesTheListScan(t *testing.T) {
@@ -521,12 +522,12 @@ func TestMembershipSetIsUsedForLongASCIILists(t *testing.T) {
 		expr string
 		set  bool
 	}{
-		{`evt.host iin ('a', 'b', 'c', 'd')`, true},
-		{`evt.host in ('a', 'b', 'c', 'd')`, true},
+		{`evt.desc iin ('a', 'b', 'c', 'd')`, true},
+		{`evt.desc in ('a', 'b', 'c', 'd')`, true},
 		{`ps.args iin ('a', 'b', 'c', 'd')`, true},
-		{`evt.host iin ('a', 'b')`, false},
-		{`evt.host iin ('a', 'b', 'c', 'dü')`, false},
-		{`evt.host in ('a', 'b', 'c', 'dü')`, true},
+		{`evt.desc iin ('a', 'b')`, false},
+		{`evt.desc iin ('a', 'b', 'c', 'dü')`, false},
+		{`evt.desc in ('a', 'b', 'c', 'dü')`, true},
 	} {
 		p, err := NewProgram("t", tt.expr, WithModel(m))
 		require.NoError(t, err)
@@ -538,15 +539,15 @@ func TestMembershipSetIsUsedForLongASCIILists(t *testing.T) {
 func TestMembershipAndNumberComparisonsDoNotAllocate(t *testing.T) {
 	m := newTreeModel()
 	evt := treeEvent()
-	evt.Seq = 1 << 40
-	evt.Host = "System.Management.AUTOMATION.dll"
+	evt.Num = 1 << 40
+	evt.Tags = event.Tags{"desc": "System.Management.AUTOMATION.dll"}
 	ctx := AcquireCtx()
 	defer ctx.Release()
 	for _, expr := range []string{
-		`evt.host iin ('a.dll', 'b.dll', 'c.dll', 'system.management.automation.dll')`,
-		`evt.host in ('a.dll', 'b.dll', 'c.dll', 'd.dll')`,
-		`evt.seq = 1099511627776`,
-		`evt.seq >= 1099511627776`,
+		`evt.desc iin ('a.dll', 'b.dll', 'c.dll', 'system.management.automation.dll')`,
+		`evt.desc in ('a.dll', 'b.dll', 'c.dll', 'd.dll')`,
+		`evt.num = 1099511627776`,
+		`evt.num >= 1099511627776`,
 		`evt.tid > 1000`,
 	} {
 		p, err := NewProgram("t", expr, WithModel(m))
@@ -564,11 +565,11 @@ func TestNumberFieldComparison(t *testing.T) {
 		expr string
 		want bool
 	}{
-		{`evt.seq = 2`, true},
-		{`evt.seq != 2`, false},
-		{`evt.seq < 3`, true},
-		{`evt.seq = 2.0`, true},
-		{`evt.seq = '2'`, false},
+		{`evt.num = 2`, true},
+		{`evt.num != 2`, false},
+		{`evt.num < 3`, true},
+		{`evt.num = 2.0`, true},
+		{`evt.num = '2'`, false},
 		{`evt.tid >= 2484`, true},
 		{`evt.tid in ('1', '2484')`, true},
 		{`evt.tid in ('1', '2')`, false},
@@ -583,7 +584,7 @@ func TestNumberFieldComparison(t *testing.T) {
 }
 
 func BenchmarkPredicateEval(b *testing.B) {
-	p, err := NewProgram("bench", `evt.pid = 859 and (evt.host in ('kitty', 'archrabbit') or ps.args intersects ('-k'))`, WithModel(newTreeModel()))
+	p, err := NewProgram("bench", `evt.pid = 859 and (evt.desc in ('kitty', 'archrabbit') or ps.args intersects ('-k'))`, WithModel(newTreeModel()))
 	require.NoError(b, err)
 	pred := p.GetPredicate()
 	evt := treeEvent()
@@ -599,16 +600,16 @@ func BenchmarkPredicateEval(b *testing.B) {
 func BenchmarkComparison(b *testing.B) {
 	const dlls = `'winhttp.dll', 'clr.dll', 'bcrypt.dll', 'bcryptprimitives.dll', 'wininet.dll', 'taskschd.dll', 'dnsapi.dll', 'coreclr.dll', 'ws2_32.dll', 'wmiutils.dll', 'vaultcli.dll', 'System.Management.Automation.dll', 'psapi.dll', 'mstscax.dll', 'dsquery.dll', 'mstask.dll', 'bitsproxy.dll'`
 	var tests = []struct {
-		name, expr, host string
+		name, expr, desc string
 	}{
-		{"iin 2 miss", `evt.host iin ('cmd.exe', 'powershell.exe')`, "Zed.exe"},
-		{"iin 2 hit", `evt.host iin ('cmd.exe', 'powershell.exe')`, "PowerShell.exe"},
-		{"iin 4 miss", `evt.host iin ('cmd.exe', 'powershell.exe', 'pwsh.exe', 'wscript.exe')`, "Zed.exe"},
-		{"iin 17 miss", `evt.host iin (` + dlls + `)`, "Zed.exe"},
-		{"iin 17 hit", `evt.host iin (` + dlls + `)`, "System.Management.AUTOMATION.dll"},
-		{"in 17 miss", `evt.host in (` + dlls + `)`, "Zed.exe"},
+		{"iin 2 miss", `evt.desc iin ('cmd.exe', 'powershell.exe')`, "Zed.exe"},
+		{"iin 2 hit", `evt.desc iin ('cmd.exe', 'powershell.exe')`, "PowerShell.exe"},
+		{"iin 4 miss", `evt.desc iin ('cmd.exe', 'powershell.exe', 'pwsh.exe', 'wscript.exe')`, "Zed.exe"},
+		{"iin 17 miss", `evt.desc iin (` + dlls + `)`, "Zed.exe"},
+		{"iin 17 hit", `evt.desc iin (` + dlls + `)`, "System.Management.AUTOMATION.dll"},
+		{"in 17 miss", `evt.desc in (` + dlls + `)`, "Zed.exe"},
 		{"slice iin 17 miss", `ps.args iin (` + dlls + `)`, "Zed.exe"},
-		{"uint64 eq", `evt.seq = 1099511627776`, ""},
+		{"uint64 eq", `evt.num = 1099511627776`, ""},
 		{"uint32 gt", `evt.tid > 1000`, ""},
 	}
 	for _, tt := range tests {
@@ -617,8 +618,8 @@ func BenchmarkComparison(b *testing.B) {
 			require.NoError(b, err)
 			pred := p.GetPredicate()
 			evt := treeEvent()
-			evt.Host = tt.host
-			evt.Seq = 1 << 40
+			evt.Tags = event.Tags{"desc": tt.desc}
+			evt.Num = 1 << 40
 			ctx := AcquireCtx()
 			defer ctx.Release()
 			b.ReportAllocs()

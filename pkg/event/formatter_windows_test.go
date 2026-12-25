@@ -30,40 +30,40 @@ import (
 )
 
 func TestTemplateUnknownField(t *testing.T) {
-	template := "{{ .Seq }} {{NUllField1}} {{.Type}}"
+	template := "{{ .Num }} {{NUllField1}} {{.Type}}"
 	_, err := NewFormatter(template)
-	require.Error(t, err, "NUllField1 is not a known field name. Maybe you meant one of the following fields: .CPU .Category .Cmd .Cwd .Description .Exe .Handles .Host .Params .Meta .Pid .Ppid .Process .Seq .Sid .Tid .Timestamp .Type")
+	require.Error(t, err, "NUllField1 is not a known field name. Maybe you meant one of the following fields: .CPU .Category .Cmd .Cwd .Description .Exe .Handles .Host .Params .Tags .Pid .Ppid .Process .Num .Sid .Tid .Timestamp .Type")
 }
 
 func TestTemplateEmptyField(t *testing.T) {
-	template := "{{ .Seq }} {{}} {{.Type}}"
+	template := "{{ .Num }} {{}} {{.Type}}"
 	_, err := NewFormatter(template)
 	require.Error(t, err, "empty field found at position 2")
 
-	template1 := "{{ .Seq }} {{.CPU}} -  ({{.Type}}) -- pid: {{}} {{ .Params.Pid }} ({{.Params}}) {{ .Meta }}"
+	template1 := "{{ .Num }} {{.CPU}} -  ({{.Type}}) -- pid: {{}} {{ .Params.Pid }} ({{.Params}}) {{ .Tags }}"
 	_, err = NewFormatter(template1)
 	require.Error(t, err, "empty field found at position 4")
 }
 
 func TestTemplateSyntaxError(t *testing.T) {
-	template := "{{ .Seq }} {{.CPU}} {.Type}}"
+	template := "{{ .Num }} {{.CPU}} {.Type}}"
 	_, err := NewFormatter(template)
-	require.Error(t, err, "template syntax error near field #3: {{ .Seq }} {{.CPU}} {.Type}}")
+	require.Error(t, err, "template syntax error near field #3: {{ .Num }} {{.CPU}} {.Type}}")
 }
 
 func TestFormat(t *testing.T) {
-	template := "{{ .Seq }} {{.CPU}} -  ({{.Type}}) -- pid: {{ .Params.Pid }} ({{.Params}}) {{ .Meta }}"
+	template := "{{ .Num }} {{.CPU}} -  ({{.Type}}) -- pid: {{ .Params.Pid }} ({{.Params}}) {{ .Tags }}"
 	f, err := NewFormatter(template)
 	require.NoError(t, err)
 	pars := ParamsOf(
 		NewParam(params.ProcessID, params.PID, params.U32(uint32(876))),
 	)
-	s := f.Format(&Event{CPU: uint16(4), Type: CreateProcess, Seq: uint64(1999), Params: pars, Metadata: map[MetadataKey]any{"key1": "value1"}})
+	s := f.Format(&Event{CPU: uint16(4), Type: CreateProcess, Num: uint64(1999), Params: pars, Tags: map[string]string{"key1": "value1"}})
 	assert.Equal(t, "1999 4 -  (CreateProcess) -- pid: 876 (pid➜ 876) key1: value1", string(s))
 }
 
 func TestFormatPS(t *testing.T) {
-	template := "{{ .Seq }} {{ .Process }} ({{ .Cwd }}) {{ .Ppid }} ({{ .Sid }})"
+	template := "{{ .Num }} {{ .Process }} ({{ .Cwd }}) {{ .Ppid }} ({{ .Sid }})"
 	f, err := NewFormatter(template)
 	require.NoError(t, err)
 	pars := ParamsOf(
@@ -71,7 +71,7 @@ func TestFormatPS(t *testing.T) {
 	)
 	s := f.Format(&Event{
 		CPU:    uint16(4),
-		Seq:    uint64(1999),
+		Num:    uint64(1999),
 		Params: pars,
 		PS: &pstypes.PS{
 			Name: "cmd.exe",
@@ -88,7 +88,7 @@ func TestFormatPS(t *testing.T) {
 }
 
 func TestNormalizeTemplate(t *testing.T) {
-	assert.Equal(t, "{{.Seq}}   {{.CPU}}", normalizeTemplate("{{ .Seq }}   {{   .CPU   }}"))
+	assert.Equal(t, "{{.Num}}   {{.CPU}}", normalizeTemplate("{{ .Num }}   {{   .CPU   }}"))
 }
 
 func TestIsTemplateBalanced(t *testing.T) {
@@ -100,67 +100,67 @@ func TestIsTemplateBalanced(t *testing.T) {
 	}{
 		{
 			name:    "balanced templates",
-			input:   "{{ .Seq }} {{.CPU}}",
+			input:   "{{ .Num }} {{.CPU}}",
 			wantOK:  true,
 			wantPos: -1,
 		},
 		{
 			name:    "balanced templates with other delimiters",
-			input:   "{{ .Seq }} ({{.CPU}}) [] {{.Type}}",
+			input:   "{{ .Num }} ({{.CPU}}) [] {{.Type}}",
 			wantOK:  true,
 			wantPos: -1,
 		},
 		{
 			name:    "single opening brace",
-			input:   "{{ .Seq }} {.CPU}} {{.Type}}",
+			input:   "{{ .Num }} {.CPU}} {{.Type}}",
 			wantOK:  false,
 			wantPos: 2,
 		},
 		{
 			name:    "single template",
-			input:   "{.Seq}",
+			input:   "{.Num}",
 			wantOK:  false,
 			wantPos: 1,
 		},
 		{
 			name:    "unmatched closing braces",
-			input:   "{{ .Seq }} .CPU }}",
+			input:   "{{ .Num }} .CPU }}",
 			wantOK:  false,
 			wantPos: 2,
 		},
 		{
 			name:    "triple opening brace",
-			input:   "{{{ .Seq }} {{.CPU}} {{} {{ .Params }} { .Params.pid}}",
+			input:   "{{{ .Num }} {{.CPU}} {{} {{ .Params }} { .Params.pid}}",
 			wantOK:  false,
 			wantPos: 1,
 		},
 		{
 			name:    "empty template",
-			input:   "{{ .Seq }} {{.CPU}} {{} {{ .Params }} { .Params.pid}}",
+			input:   "{{ .Num }} {{.CPU}} {{} {{ .Params }} { .Params.pid}}",
 			wantOK:  false,
 			wantPos: 3,
 		},
 		{
 			name:    "empty template with other delimiters",
-			input:   "({{ .Seq }}) {{.CPU}} {{}} {{ .Params }} { .Params.pid}}",
+			input:   "({{ .Num }}) {{.CPU}} {{}} {{ .Params }} { .Params.pid}}",
 			wantOK:  false,
 			wantPos: 5,
 		},
 		{
 			name:    "malformed closing delimiter",
-			input:   "{{ .Seq } {{.CPU}} {.Type}}",
+			input:   "{{ .Num } {{.CPU}} {.Type}}",
 			wantOK:  false,
 			wantPos: 1,
 		},
 		{
 			name:    "unmatched closing brace",
-			input:   "{{ .Seq }} {{.CPU}} {.Type}}",
+			input:   "{{ .Num }} {{.CPU}} {.Type}}",
 			wantOK:  false,
 			wantPos: 3,
 		},
 		{
 			name:    "malformed template in complex input",
-			input:   "{{ .Seq }} {{.CPU}} -  ({{.Type}}) -- pid: {{]} {{ .Params.Pid }} ({{.Params}}) {{ .Meta }}",
+			input:   "{{ .Num }} {{.CPU}} -  ({{.Type}}) -- pid: {{]} {{ .Params.Pid }} ({{.Params}}) {{ .Tags }}",
 			wantOK:  false,
 			wantPos: 4,
 		},
@@ -173,5 +173,12 @@ func TestIsTemplateBalanced(t *testing.T) {
 			require.Equal(t, tt.wantOK, ok)
 			assert.Equal(t, tt.wantPos, pos)
 		})
+	}
+}
+
+func TestFormatterRejectsRenamedFields(t *testing.T) {
+	for _, field := range []string{".Seq", ".Meta"} {
+		_, err := NewFormatter("{{ " + field + " }}")
+		require.ErrorContains(t, err, field+" is not a known field name")
 	}
 }

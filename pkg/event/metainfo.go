@@ -24,8 +24,8 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 )
 
-// Flags represents the event flags
-type Flags uint8
+// InfoFlags represents the flags of the event type
+type InfoFlags uint8
 
 // Info describes the event meta info such as human-readable name, category and description.
 type Info struct {
@@ -42,7 +42,7 @@ type Info struct {
 	// Description is the short explanation that describes the purpose of the event.
 	Description string
 	// Flags describes additional properties of the event.
-	Flags Flags
+	Flags InfoFlags
 	// Params is the schema of the event parameters. It describes every parameter
 	// that the event can carry, including those that are appended later in the
 	// event lifecycle. The position of the parameter descriptor is the index of

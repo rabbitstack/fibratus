@@ -34,3 +34,15 @@ func TestLookup(t *testing.T) {
 	_, ok = Lookup(Field("evt.no.such.field"))
 	assert.False(t, ok)
 }
+
+func TestEvtSeqIsDeprecated(t *testing.T) {
+	deprecated, d := IsDeprecated(EvtSeq)
+	require.True(t, deprecated)
+	assert.Equal(t, []Field{EvtNum}, d.Fields)
+
+	deprecated, _ = IsDeprecated(EvtNum)
+	assert.False(t, deprecated)
+
+	_, ok := Lookup(Field("evt.host"))
+	assert.False(t, ok)
+}
