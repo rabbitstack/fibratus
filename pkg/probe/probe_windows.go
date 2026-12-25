@@ -182,6 +182,7 @@ func (p *Probe) Init() error {
 	var enableRegistry bool
 	var enableAuditAPI bool
 	var enableDeviceIO bool
+	var enableWin32k bool
 
 	if rs := p.rs.Load(); rs != nil {
 		p.kernelTrace.Trace.SetKernelEventFlags(p.toKernelEventFlags(rs))
@@ -189,11 +190,13 @@ func (p *Probe) Init() error {
 		enableRegistry = rs.ContainsCategory(event.Registry)
 		enableAuditAPI = rs.ContainsEventType(event.OpenProcess, event.OpenThread, event.SetThreadContext, event.CreateSymbolicLinkObject)
 		enableDeviceIO = rs.ContainsEventType(event.CreateIoDevice, event.DeviceIoControl)
+		enableWin32k = rs.ContainsCategory(event.Hook) || rs.ContainsCategory(event.Input)
 	} else {
 		enableDNS = p.config.EventSource.EnableDNSEvents
 		enableRegistry = p.config.EventSource.EnableRegistryEvents
 		enableAuditAPI = p.config.EventSource.EnableAuditAPIEvents
 		enableDeviceIO = p.config.EventSource.EnableDeviceIOEvents
+		enableWin32k = p.config.EventSource.EnableWin32kEvents
 	}
 
 	// Windows Kernel Process session permits enriching event state with
@@ -223,6 +226,10 @@ func (p *Probe) Init() error {
 
 	if enableDeviceIO {
 		p.userTrace.Trace.AddProvider(etw.AttackSurfaceMonitorGUID, libetw.WithKeywords(etw.AttackSurfaceKeyword), libetw.WithLevel(etw.TraceLevelVerbose), libetw.WithCallstack(p.config.EventSource.StackEnrichment))
+	}
+
+	if enableWin32k {
+		p.userTrace.Trace.AddProvider(etw.Win32kGUID, libetw.WithKeywords(etw.Win32kAuditAPICallsKeyword), libetw.WithCallstack(p.config.EventSource.StackEnrichment))
 	}
 
 	return nil

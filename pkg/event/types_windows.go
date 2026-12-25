@@ -70,6 +70,8 @@ var (
 	StackWalkEventGUID = windows.GUID{Data1: 0xdef2fe46, Data2: 0x7bd6, Data3: 0x4b80, Data4: [8]byte{0xbd, 0x94, 0xf5, 0x7f, 0xe2, 0x0d, 0x0c, 0xe3}}
 	// AttackSurfaceEventGUID represents the AttackSurfaceMonitor provider event GUID
 	AttackSurfaceEventGUID = windows.GUID{Data1: 0xc4e507b1, Data2: 0x7224, Data3: 0x4737, Data4: [8]byte{0xbd, 0xe0, 0xce, 0xd9, 0x28, 0x4e, 0x70, 0x73}}
+	// Win32kEventGUID represents the Win32k provider event GUID
+	Win32kEventGUID = windows.GUID{Data1: 0x8c416c79, Data2: 0xd49b, Data3: 0x4f01, Data4: [8]byte{0xa4, 0x67, 0xe5, 0x6d, 0x3a, 0xa8, 0x23, 0x4c}}
 )
 
 // TraceLogging event names of the AttackSurfaceMonitor provider. All events share
@@ -138,6 +140,10 @@ const (
 	CreateIoDevice
 	DeviceIoControl
 	FsControlFile
+	SetWinEventHook
+	RegisterRawInputDevices
+	SetWindowsHook
+	GetAsyncKeyState
 	MaxEvent // sentinel
 )
 
@@ -211,6 +217,11 @@ const (
 	ReplyDNSID uint16 = 3008
 
 	CreateSymbolicLinkObjectID uint16 = 3
+
+	SetWinEventHookID         uint16 = 1000
+	RegisterRawInputDevicesID uint16 = 1001
+	SetWindowsHookID          uint16 = 1002
+	GetAsyncKeyStateID        uint16 = 1003
 
 	StackWalkID uint8 = 32
 )
@@ -382,6 +393,17 @@ func TypeFromEventRecord(r *etw.EventRecord) Type {
 		case bytes.Equal(name, astDeviceCreated):
 			return CreateIoDevice
 		}
+	case Win32kEventGUID.Data1:
+		switch r.Header.EventDescriptor.ID {
+		case SetWinEventHookID:
+			return SetWinEventHook
+		case RegisterRawInputDevicesID:
+			return RegisterRawInputDevices
+		case SetWindowsHookID:
+			return SetWindowsHook
+		case GetAsyncKeyStateID:
+			return GetAsyncKeyState
+		}
 	}
 	return Unknown
 }
@@ -476,6 +498,8 @@ func (t Type) color() string {
 		return colorizer.SpanBold(colorizer.Lavender, t.String())
 	case CreateIoDevice, DeviceIoControl:
 		return colorizer.SpanBold(colorizer.Coral, t.String())
+	case SetWinEventHook, RegisterRawInputDevices, SetWindowsHook, GetAsyncKeyState:
+		return colorizer.SpanBold(colorizer.Amber, t.String())
 	default:
 		return colorizer.SpanBold(colorizer.White, t.String())
 	}
@@ -501,10 +525,11 @@ func (t Type) arrow() string {
 		clr = colorizer.Red
 	case CreateProcess, CreateFile, WriteFile, RenameFile, SetFileInformation, FsControlFile,
 		RegCreateKey, RegSetValue, CreateThread, SetThreadContext, VirtualAlloc,
-		MapViewOfSection, Connect, Accept, Send, CreateIoDevice, DeviceIoControl:
+		MapViewOfSection, Connect, Accept, Send, CreateIoDevice, DeviceIoControl,
+		SetWinEventHook, RegisterRawInputDevices, SetWindowsHook:
 		clr = colorizer.Amber
 	case ReadFile, EnumDirectory, LoadModule, RegOpenKey, RegQueryKey, RegQueryValue,
-		OpenProcess, OpenThread, Recv:
+		OpenProcess, OpenThread, Recv, GetAsyncKeyState:
 		clr = colorizer.Teal
 	case QueryDNS, ReplyDNS:
 		clr = colorizer.Indigo

@@ -139,4 +139,32 @@ const (
 	IoControlFunction = "ioctl_function"
 	// IoControlMethod is the buffering method encoded in the I/O control code.
 	IoControlMethod = "ioctl_method"
+	// WinEventMin is the lowest event in the range of hooked window events.
+	WinEventMin = "min_event"
+	// WinEventMax is the highest event in the range of hooked window events.
+	WinEventMax = "max_event"
+	// WinEventFlags represents the location of the event hook function and the events to skip.
+	WinEventFlags = "flags"
+	// HookInstance is the handle of the installed event hook.
+	HookInstance = "hook_instance"
+	// HookType is the type of the installed hook procedure.
+	HookType = "filter_type"
+	// HookModulePath is the path of the module that contains the hook procedure.
+	HookModulePath = "module_path"
+	// HookModuleHandle is the handle of the module that contains the hook procedure.
+	HookModuleHandle = "module_handle"
+	// HookProc is the address of the hook procedure.
+	HookProc = "filter_proc"
+	// RawInputUsagePage is the HID usage page of the raw input device.
+	RawInputUsagePage = "usage_page"
+	// RawInputUsage is the HID usage of the raw input device within the usage page.
+	RawInputUsage = "usage"
+	// RawInputFlags represents the raw input device registration flags.
+	RawInputFlags = "flags"
+	// RawInputTarget is the handle of the window that receives the raw input.
+	RawInputTarget = "target_window"
+	// KeyStateElapsed is the number of milliseconds elapsed since the last key event.
+	KeyStateElapsed = "millis_since_last_key_event"
+	// KeyStateBackgroundCalls is the number of calls made while the process was in the background.
+	KeyStateBackgroundCalls = "background_callcount"
 )

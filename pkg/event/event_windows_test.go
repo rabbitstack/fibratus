@@ -87,3 +87,29 @@ func TestFsControlFileSummary(t *testing.T) {
 	evt.SetParam(params.IoControlName, params.U32(0x93ffc))
 	require.Equal(t, `<code>cmd.exe</code> sent <code>606204</code> control code to <code>C:\Temp\link</code> file`, evt.Summary())
 }
+
+func TestInputEventSummary(t *testing.T) {
+	var tests = []struct {
+		typ    Type
+		params map[string]params.Value
+		want   string
+	}{
+		{SetWinEventHook, map[string]params.Value{params.WinEventMin: params.U32(0x8005), params.WinEventMax: params.U32(0x8006)},
+			"<code>keylogger.exe</code> installed window event hook for the <code>0x8005-0x8006</code> event range"},
+		{RegisterRawInputDevices, map[string]params.Value{params.RawInputUsagePage: params.U32(1), params.RawInputUsage: params.U32(6)},
+			"<code>keylogger.exe</code> changed raw input registration of the device with <code>1</code> usage page and <code>6</code> usage"},
+		{SetWindowsHook, map[string]params.Value{params.HookType: params.U32(13)},
+			"<code>keylogger.exe</code> installed <code>KEYBOARD_LL</code> hook procedure"},
+		{GetAsyncKeyState, map[string]params.Value{params.KeyStateBackgroundCalls: params.U32(1000)},
+			"<code>keylogger.exe</code> polled the key state <code>1000</code> times in the background"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.typ.String(), func(t *testing.T) {
+			evt := &Event{Type: tt.typ, PS: &pstypes.PS{Name: "keylogger.exe"}, Params: NewParams(tt.typ)}
+			for name, v := range tt.params {
+				evt.SetParam(name, v)
+			}
+			require.Equal(t, tt.want, evt.Summary())
+		})
+	}
+}

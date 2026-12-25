@@ -79,6 +79,7 @@ var (
 	modadvapi32 = windows.NewLazySystemDLL("advapi32.dll")
 	modkernel32 = windows.NewLazySystemDLL("kernel32.dll")
 	modktmw32   = windows.NewLazySystemDLL("ktmw32.dll")
+	moduser32   = windows.NewLazySystemDLL("user32.dll")
 
 	procRegCreateKeyExW       = modadvapi32.NewProc("RegCreateKeyExW")
 	procCopyFileW             = modkernel32.NewProc("CopyFileW")
@@ -86,6 +87,14 @@ var (
 	procCreateThread          = modkernel32.NewProc("CreateThread")
 	procSleep                 = modkernel32.NewProc("Sleep")
 	procCreateTransaction     = modktmw32.NewProc("CreateTransaction")
+	procRegisterRawInput      = moduser32.NewProc("RegisterRawInputDevices")
+	procSetWinEventHook       = moduser32.NewProc("SetWinEventHook")
+	procUnhookWinEvent        = moduser32.NewProc("UnhookWinEvent")
+	procSetWindowsHookExW     = moduser32.NewProc("SetWindowsHookExW")
+	procUnhookWindowsHookEx   = moduser32.NewProc("UnhookWindowsHookEx")
+	procCallNextHookEx        = moduser32.NewProc("CallNextHookEx")
+	procGetAsyncKeyState      = moduser32.NewProc("GetAsyncKeyState")
+	procKeybdEvent            = moduser32.NewProc("keybd_event")
 )
 
 // eventCollector is a probe handler that queues a copy of every event. Events
@@ -1102,6 +1111,109 @@ func TestProbeDeviceEvents(t *testing.T) {
 					e.GetParamAsString(params.DeviceName) == nullDevice &&
 					e.Params.GetUint32ByName(params.IoControlCode) == code &&
 					hasFrame(e, "kernelbase.dll!deviceiocontrol")
+			},
+		},
+	})
+}
+
+func TestProbeWin32kEvents(t *testing.T) {
+	requireElevated(t)
+	keepCurrentProcessEvents(t)
+
+	cfg := integrationConfig(func(c *config.Config) {
+		c.EventSource.EnableThreadEvents = true
+		c.EventSource.EnableModuleEvents = true
+		c.EventSource.EnableWin32kEvents = true
+		c.EventSource.StackEnrichment = true
+	})
+
+	_, collector := startProbe(t, cfg, nil, func(psnap ps.Snapshotter) []EventHandler {
+		return []EventHandler{newSymbolizer(t, cfg, psnap)}
+	})
+
+	// let the rundown seed the modules used in symbolization
+	time.Sleep(time.Second * 20)
+
+	const (
+		eventObjectFocus = 0x8005
+		skipOwnProcess   = 2
+		keyboardLL       = 13
+		unassignedKey    = 0xe8
+		keyUp            = 2
+	)
+
+	var eventHook uintptr
+
+	runScenarios(t, collector, []scenario{
+		{
+			name: "set win event hook",
+			gen: func(t *testing.T) {
+				proc := windows.NewCallback(func(_, _, _, _, _, _, _ uintptr) uintptr { return 0 })
+				var err error
+				eventHook, _, err = procSetWinEventHook.Call(eventObjectFocus, eventObjectFocus, 0, proc, 0, 0, skipOwnProcess)
+				require.NotZero(t, eventHook, err)
+				_, _, _ = procUnhookWinEvent.Call(eventHook)
+			},
+			match: func(e *event.Event) bool {
+				return e.Type == event.SetWinEventHook && e.CurrentPid() &&
+					e.Params.GetUint32ByName(params.WinEventMin) == eventObjectFocus &&
+					e.GetParamAsString(params.WinEventFlags) == "SKIPOWNPROCESS" &&
+					e.Params.GetUint64ByName(params.HookInstance) == uint64(eventHook) &&
+					hasFrame(e, "user32.dll!setwineventhook")
+			},
+		},
+		{
+			name: "register raw input devices",
+			gen: func(t *testing.T) {
+				device := struct {
+					usagePage, usage uint16
+					flags            uint32
+					target           uintptr
+				}{usagePage: 1, usage: 6}
+				r, _, err := procRegisterRawInput.Call(uintptr(unsafe.Pointer(&device)), 1, unsafe.Sizeof(device))
+				require.NotZero(t, r, err)
+			},
+			match: func(e *event.Event) bool {
+				return e.Type == event.RegisterRawInputDevices && e.CurrentPid() &&
+					e.GetParamAsString(params.NTStatus) == "true" &&
+					e.Params.GetUint16ByName(params.RawInputUsagePage) == 1 &&
+					e.Params.GetUint16ByName(params.RawInputUsage) == 6 &&
+					hasFrame(e, "user32.dll!registerrawinputdevices", "win32u.dll!ntuserregisterrawinputdevices")
+			},
+		},
+		{
+			name: "set windows hook",
+			gen: func(t *testing.T) {
+				proc := windows.NewCallback(func(code, wparam, lparam uintptr) uintptr {
+					r, _, _ := procCallNextHookEx.Call(0, code, wparam, lparam)
+					return r
+				})
+				hook, _, err := procSetWindowsHookExW.Call(keyboardLL, proc, 0, 0)
+				require.NotZero(t, hook, err)
+				_, _, _ = procUnhookWindowsHookEx.Call(hook)
+			},
+			match: func(e *event.Event) bool {
+				return e.Type == event.SetWindowsHook && e.CurrentPid() &&
+					e.GetParamAsString(params.HookType) == "KEYBOARD_LL" &&
+					e.GetParamAsString(params.NTStatus) == "true" &&
+					hasFrame(e, "user32.dll!setwindowshookex")
+			},
+		},
+		{
+			name: "get async key state",
+			gen: func(t *testing.T) {
+				// the event is published if the key state is polled
+				// many times between the key press and the key release
+				_, _, _ = procKeybdEvent.Call(unassignedKey, 0, 0, 0)
+				for range 1000 {
+					_, _, _ = procGetAsyncKeyState.Call(unassignedKey)
+				}
+				_, _, _ = procKeybdEvent.Call(unassignedKey, 0, keyUp, 0)
+				_, _, _ = procGetAsyncKeyState.Call(unassignedKey)
+			},
+			match: func(e *event.Event) bool {
+				return e.Type == event.GetAsyncKeyState && e.CurrentPid() &&
+					e.Params.GetUint32ByName(params.KeyStateBackgroundCalls) > 1
 			},
 		},
 	})

@@ -1741,3 +1741,84 @@ func TestDecodeDeviceEvents(t *testing.T) {
 		assert.False(t, e.Params.Contains(params.DeviceName))
 	})
 }
+
+func TestDecodeWin32kEvents(t *testing.T) {
+	parse := func(t *testing.T, id uint16, buf []byte) *Event {
+		t.Helper()
+		e := &Event{}
+		require.NoError(t, e.Parse(initEventRecord(0, id, buf, withProviderID(Win32kEventGUID)), &ParamDecoder{}))
+		return e
+	}
+
+	t.Run("SetWinEventHook", func(t *testing.T) {
+		e := parse(t, SetWinEventHookID, buildBuf(uint32(0x8005), uint32(0x8006), uint32(17172), uint32(20684), uint32(2), uint64(0xd3f0c29)))
+
+		assert.Equal(t, Hook, e.Category())
+		assert.Equal(t, uint32(0x8005), e.Params.GetUint32ByName(params.WinEventMin))
+		assert.Equal(t, uint32(0x8006), e.Params.GetUint32ByName(params.WinEventMax))
+		assert.Equal(t, uint32(17172), e.Params.GetPid())
+		assert.Equal(t, uint32(20684), e.Params.GetTid())
+		assert.Equal(t, "SKIPOWNPROCESS", e.GetParamAsString(params.WinEventFlags))
+		assert.Equal(t, uint64(0xd3f0c29), e.Params.GetUint64ByName(params.HookInstance))
+		// the parameter is the process the hook is restricted to
+		assert.Equal(t, uint32(13440), e.PID)
+	})
+
+	t.Run("RegisterRawInputDevices", func(t *testing.T) {
+		// the attributes of the calling thread follow the target window
+		e := parse(t, RegisterRawInputDevicesID, buildBuf(uint32(1), uint16(1), uint16(6), uint32(0x100), uint64(0x1010018),
+			uint64(0x7ff684cd9240), uint64(0x1dd94520efdc280), uint32(20684)))
+
+		assert.Equal(t, Input, e.Category())
+		assert.Equal(t, "true", e.GetParamAsString(params.NTStatus))
+		assert.Equal(t, uint16(1), e.Params.GetUint16ByName(params.RawInputUsagePage))
+		assert.Equal(t, uint16(6), e.Params.GetUint16ByName(params.RawInputUsage))
+		assert.Equal(t, "INPUTSINK", e.GetParamAsString(params.RawInputFlags))
+		assert.Equal(t, uint64(0x1010018), e.Params.GetUint64ByName(params.RawInputTarget))
+	})
+
+	t.Run("RegisterRawInputDevices older Windows builds", func(t *testing.T) {
+		e := parse(t, RegisterRawInputDevicesID, buildBuf(uint32(1)))
+
+		assert.Equal(t, "true", e.GetParamAsString(params.NTStatus))
+		assert.False(t, e.Params.Contains(params.RawInputUsagePage))
+		assert.False(t, e.Params.Contains(params.RawInputUsage))
+		assert.False(t, e.Params.Contains(params.RawInputFlags))
+		assert.False(t, e.Params.Contains(params.RawInputTarget))
+	})
+
+	t.Run("RegisterRawInputDevices truncated", func(t *testing.T) {
+		r := initEventRecord(0, RegisterRawInputDevicesID, buildBuf(uint32(1), uint16(1), uint16(6), uint16(0x100)), withProviderID(Win32kEventGUID))
+		assert.ErrorIs(t, (&Event{}).Parse(r, &ParamDecoder{}), ErrShortBuffer)
+	})
+
+	t.Run("SetWindowsHook", func(t *testing.T) {
+		e := parse(t, SetWindowsHookID, buildBuf(uint32(2), `C:\Temp\hook.dll`, uint64(0x7ff684c50000), uint64(0x7ff684cd9979), uint32(0x2860919)))
+
+		assert.Equal(t, Hook, e.Category())
+		assert.Equal(t, "KEYBOARD", e.GetParamAsString(params.HookType))
+		assert.Equal(t, `C:\Temp\hook.dll`, e.GetParamAsString(params.HookModulePath))
+		assert.Equal(t, uint64(0x7ff684c50000), e.Params.GetUint64ByName(params.HookModuleHandle))
+		assert.Equal(t, uint64(0x7ff684cd9979), e.Params.GetUint64ByName(params.HookProc))
+		assert.Equal(t, "true", e.GetParamAsString(params.NTStatus))
+	})
+
+	t.Run("SetWindowsHook without module", func(t *testing.T) {
+		e := parse(t, SetWindowsHookID, buildBuf(uint32(13), "NULL", uint64(0), uint64(0x7ff684cd9979), uint32(0)))
+
+		assert.Equal(t, "KEYBOARD_LL", e.GetParamAsString(params.HookType))
+		assert.Empty(t, e.GetParamAsString(params.HookModulePath))
+		assert.Equal(t, "false", e.GetParamAsString(params.NTStatus))
+	})
+
+	t.Run("GetAsyncKeyState", func(t *testing.T) {
+		e := parse(t, GetAsyncKeyStateID, buildBuf(uint32(17172), uint32(94), uint32(1000)))
+
+		assert.Equal(t, Input, e.Category())
+		assert.Equal(t, uint32(94), e.Params.GetUint32ByName(params.KeyStateElapsed))
+		assert.Equal(t, uint32(1000), e.Params.GetUint32ByName(params.KeyStateBackgroundCalls))
+		// the event belongs to the process in the parameter
+		assert.Equal(t, uint32(17172), e.PID)
+		assert.False(t, e.Params.Contains(params.Callstack))
+	})
+}

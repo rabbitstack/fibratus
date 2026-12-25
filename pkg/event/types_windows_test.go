@@ -222,6 +222,32 @@ func TestNewTypeFromEventRecord(t *testing.T) {
 			want:     CreateSymbolicLinkObject,
 		},
 
+		// Win32k
+		{
+			name:     "Win32k/SetWinEventHook",
+			provider: Win32kEventGUID,
+			id:       SetWinEventHookID,
+			want:     SetWinEventHook,
+		},
+		{
+			name:     "Win32k/RegisterRawInputDevices",
+			provider: Win32kEventGUID,
+			id:       RegisterRawInputDevicesID,
+			want:     RegisterRawInputDevices,
+		},
+		{
+			name:     "Win32k/SetWindowsHook",
+			provider: Win32kEventGUID,
+			id:       SetWindowsHookID,
+			want:     SetWindowsHook,
+		},
+		{
+			name:     "Win32k/GetAsyncKeyState",
+			provider: Win32kEventGUID,
+			id:       GetAsyncKeyStateID,
+			want:     GetAsyncKeyState,
+		},
+
 		// Stack walk
 		{
 			name:     "StackWalk",

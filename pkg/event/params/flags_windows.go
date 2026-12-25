@@ -259,3 +259,23 @@ var DeviceCharacteristicsFlags = Flags{
 	{"REMOTE_DEVICE_VSMB", 0x00080000},
 	{"DEVICE_REQUIRE_SECURITY_CHECK", 0x00100000},
 }
+
+// WinEventHookFlags describes the WINEVENT_* event hook flags.
+var WinEventHookFlags = Flags{
+	{"SKIPOWNTHREAD", 0x1},
+	{"SKIPOWNPROCESS", 0x2},
+	{"INCONTEXT", 0x4},
+}
+
+// RawInputDeviceFlags describes the RIDEV_* raw input device flags.
+var RawInputDeviceFlags = Flags{
+	{"NOLEGACY", 0x00000030},
+	{"REMOVE", 0x00000001},
+	{"EXCLUDE", 0x00000010},
+	{"PAGEONLY", 0x00000020},
+	{"INPUTSINK", 0x00000100},
+	{"CAPTUREMOUSE", 0x00000200},
+	{"APPKEYS", 0x00000400},
+	{"EXINPUTSINK", 0x00001000},
+	{"DEVNOTIFY", 0x00002000},
+}

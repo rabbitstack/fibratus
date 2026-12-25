@@ -54,6 +54,9 @@ var WindowsKernelRegistryGUID = windows.GUID{Data1: 0x70eb4f03, Data2: 0xc1de, D
 // provider emitted by the kernel
 var AttackSurfaceMonitorGUID = windows.GUID{Data1: 0xc4e507b1, Data2: 0x7224, Data3: 0x4737, Data4: [8]byte{0xbd, 0xe0, 0xce, 0xd9, 0x28, 0x4e, 0x70, 0x73}}
 
+// Win32kGUID represents the GUID for the Microsoft Windows Win32k provider
+var Win32kGUID = windows.GUID{Data1: 0x8c416c79, Data2: 0xd49b, Data3: 0x4f01, Data4: [8]byte{0xa4, 0x67, 0xe5, 0x6d, 0x3a, 0xa8, 0x23, 0x4c}}
+
 const (
 	// TraceStackTracingInfo controls call stack tracing for kernel events
 	TraceStackTracingInfo = uint8(3)
@@ -73,6 +76,9 @@ const SetValueKeyword = 0x100
 // AttackSurfaceKeyword enables device creation and I/O control events for the AttackSurfaceMonitor provider.
 // The events are written at the verbose level.
 const AttackSurfaceKeyword = 0x200000000000
+
+// Win32kAuditAPICallsKeyword enables window hook, raw input, and key state events for the Win32k provider.
+const Win32kAuditAPICallsKeyword = 0x400
 
 // CaptureRegistryValue is the undocumented ETW feature to enable captured data in RegSetValue events
 var CaptureRegistryValue = 0x2

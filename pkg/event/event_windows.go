@@ -138,6 +138,12 @@ func (e *Event) adjustPID() {
 			// is located in the event parameters
 			e.PID = e.Params.GetPid()
 		}
+	case Input:
+		// the key state event may be logged in the context of
+		// a process other than the one that polls the key state
+		if e.Type == GetAsyncKeyState {
+			e.PID = e.Params.GetPid()
+		}
 	}
 }
 
@@ -416,6 +422,17 @@ func (e *Event) Summary() string {
 		src := e.GetParamAsString(params.LinkSource)
 		target := e.GetParamAsString(params.LinkTarget)
 		return printSummary(e, fmt.Sprintf("created symbolic link from %s to %s", src, target))
+	case SetWinEventHook:
+		return printSummary(e, fmt.Sprintf("installed window event hook for the <code>%#x-%#x</code> event range",
+			e.Params.GetUint32ByName(params.WinEventMin), e.Params.GetUint32ByName(params.WinEventMax)))
+	case RegisterRawInputDevices:
+		return printSummary(e, fmt.Sprintf("changed raw input registration of the device with <code>%s</code> usage page and <code>%s</code> usage",
+			e.GetParamAsString(params.RawInputUsagePage), e.GetParamAsString(params.RawInputUsage)))
+	case SetWindowsHook:
+		return printSummary(e, fmt.Sprintf("installed <code>%s</code> hook procedure", e.GetParamAsString(params.HookType)))
+	case GetAsyncKeyState:
+		return printSummary(e, fmt.Sprintf("polled the key state <code>%d</code> times in the background",
+			e.Params.GetUint32ByName(params.KeyStateBackgroundCalls)))
 	}
 	return ""
 }

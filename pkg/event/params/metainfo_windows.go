@@ -127,6 +127,11 @@ type ParamInfo struct {
 	// versions, and the event record version isn't even inspected.
 	MinVersion uint8
 
+	// Optional designates the trailing parameter that older Windows builds
+	// don't publish, although they report the same event version. It is left
+	// unset if the event buffer is exhausted.
+	Optional bool
+
 	// Interpret turns a raw blob into a typed param value usually
 	// based on a param decoded earlier in the same event.
 	Interpret func(selector uint32, raw []byte) Value
@@ -909,4 +914,76 @@ var DeviceIoControlDescriptor = []ParamInfo{
 	{Name: Callstack, Type: Slice, FromRecord: func(rec *etw.EventRecord) Value {
 		return Addresses(rec.Callstack())
 	}},
+}
+
+// SetWinEventHookDescriptor is the parameters schema for the window event hook events. The
+// process and thread identifiers are the ones the hook is restricted to. The event manifest
+// defines the binary layout
+//
+//	UInt32  eventMin
+//	UInt32  eventMax
+//	UInt32  idEventProcess
+//	UInt32  idEventThread
+//	UInt32  Flags
+//	Pointer HookInstance
+var SetWinEventHookDescriptor = []ParamInfo{
+	{Name: WinEventMin, Type: Uint32, WireFormat: WireU32},
+	{Name: WinEventMax, Type: Uint32, WireFormat: WireU32},
+	{Name: ProcessID, Type: PID, WireFormat: WireU32},
+	{Name: ThreadID, Type: TID, WireFormat: WireU32},
+	{Name: WinEventFlags, Type: Flags32, WireFormat: WireU32, Flags: WinEventHookFlags},
+	{Name: HookInstance, Type: Address, WireFormat: WireU64},
+	{Name: Callstack, Type: Slice, FromRecord: func(rec *etw.EventRecord) Value {
+		return Addresses(rec.Callstack())
+	}},
+}
+
+// RegisterRawInputDevicesDescriptor is the parameters schema for the raw input device
+// registration events. The provider publishes one event per device. The attributes of the
+// calling thread that follow the target window are ignored.
+var RegisterRawInputDevicesDescriptor = []ParamInfo{
+	{Name: NTStatus, Type: Bool, WireFormat: WireU32Bool},
+	{Name: RawInputUsagePage, Type: Uint16, WireFormat: WireU16, Optional: true},
+	{Name: RawInputUsage, Type: Uint16, WireFormat: WireU16, Optional: true},
+	{Name: RawInputFlags, Type: Flags32, WireFormat: WireU32, Flags: RawInputDeviceFlags, Optional: true},
+	{Name: RawInputTarget, Type: Address, WireFormat: WireU64, Optional: true},
+	{Name: Callstack, Type: Slice, FromRecord: func(rec *etw.EventRecord) Value {
+		return Addresses(rec.Callstack())
+	}},
+}
+
+// noHookModule is the module path the provider reports if the hook has no module.
+const noHookModule = "NULL"
+
+// SetWindowsHookDescriptor is the parameters schema for the window hook events. The event
+// manifest defines the binary layout
+//
+//	UInt32        FilterType
+//	UnicodeString pstrLib
+//	Pointer       hmod
+//	Pointer       pfnFilterProc
+//	UInt32        ReturnValue
+var SetWindowsHookDescriptor = []ParamInfo{
+	{Name: HookType, Type: Enum, WireFormat: WireU32, Enum: WindowsHookTypes},
+	{Name: HookModulePath, Type: Path, WireFormat: WireUTF16, Sanitize: func(s string) Value {
+		if s == noHookModule {
+			return Str("")
+		}
+		return Str(s)
+	}},
+	{Name: HookModuleHandle, Type: Address, WireFormat: WireU64},
+	{Name: HookProc, Type: Address, WireFormat: WireU64},
+	// carries the hook handle, which is zero if the hook is not installed
+	{Name: NTStatus, Type: Bool, WireFormat: WireU32Bool},
+	{Name: Callstack, Type: Slice, FromRecord: func(rec *etw.EventRecord) Value {
+		return Addresses(rec.Callstack())
+	}},
+}
+
+// GetAsyncKeyStateDescriptor is the parameters schema for the key state events. The callstack
+// is not collected because it may belong to a process other than the one that polls the key state.
+var GetAsyncKeyStateDescriptor = []ParamInfo{
+	{Name: ProcessID, Type: PID, WireFormat: WireU32},
+	{Name: KeyStateElapsed, Type: Uint32, WireFormat: WireU32},
+	{Name: KeyStateBackgroundCalls, Type: Uint32, WireFormat: WireU32},
 }
