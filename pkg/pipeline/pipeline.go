@@ -28,6 +28,7 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/health"
+	"golang.org/x/sys/cpu"
 )
 
 // ErrClosed is returned by Acquire/Publish after Close.
@@ -165,15 +166,20 @@ type Pipeline struct {
 	clock   func() int64
 	sink    Sink
 	sources []sourceStats
+	stages  []stage
 
-	stages []stage
+	pending    atomic.Int64 // events published and not yet released, read lock-free by Acquire
+	maxPending int64
+	closed     atomic.Bool
+
+	// The sources access the fields above for every event, and the drainer writes
+	// the ones below. Without the padding they share a cache line.
+	_ cpu.CacheLinePad
 
 	mu          sync.Mutex // guards ro and pendingHigh
 	cond        *sync.Cond // on mu: signalled by every pop and by Close
 	ro          *Reorderer
 	pendingHigh int
-	pending     atomic.Int64 // events published and not yet released, read lock-free by Acquire
-	maxPending  int64
 
 	batch    []*event.Event // drainer-owned scratch
 	spare    [][]staged     // drainer-owned, swapped with the stages
@@ -184,7 +190,6 @@ type Pipeline struct {
 
 	wake      chan struct{} // nudges the drainer when a source runs out of room
 	started   atomic.Bool
-	closed    atomic.Bool
 	closeOnce sync.Once
 	quit      chan struct{}
 	done      chan struct{}
