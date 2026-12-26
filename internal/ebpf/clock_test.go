@@ -21,6 +21,7 @@
 package ebpf
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,14 +32,21 @@ func TestClock(t *testing.T) {
 	c := NewClock()
 	now := c.Now()
 	assert.WithinDuration(t, time.Now(), c.Time(now), time.Second)
-	assert.Equal(t, now, c.BootTime(c.Time(now)))
-
 	assert.True(t, c.Time(0).IsZero())
-	assert.Zero(t, c.BootTime(time.Time{}))
+	assertEstimate(t, c)
 }
 
-// Events are ordered by their wall-clock time, so the offset must not wobble with
-// the time it takes to read the clocks.
+// assertEstimate checks the estimate against the clock, no matter how long the test is
+// preempted in between.
+func assertEstimate(t *testing.T, c *Clock) {
+	t.Helper()
+	before, estimate, after := c.Now(), c.Estimate(), c.Now()
+	assert.GreaterOrEqual(t, estimate, before-uint64(minClockStep))
+	assert.LessOrEqual(t, estimate, after+uint64(minClockStep))
+}
+
+// The offsets must not wobble with the time it takes to read the clocks. The pipeline
+// relies on the estimate to never go backwards.
 func TestClockOnlyFollowsSteps(t *testing.T) {
 	const offset = int64(time.Hour)
 	tests := map[string]struct {
@@ -54,14 +62,66 @@ func TestClockOnlyFollowsSteps(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := &Clock{}
-			c.offset.Store(offset)
-			c.update(offset+int64(tt.diff), tt.precision)
+			var got atomic.Int64
+			got.Store(offset)
+			follow(&got, offset+int64(tt.diff), tt.precision)
 			want := offset
 			if tt.adopted {
 				want += int64(tt.diff)
 			}
-			assert.Equal(t, want, c.offset.Load())
+			assert.Equal(t, want, got.Load())
 		})
 	}
+}
+
+// The offsets of a sample that was interrupted may be off by any amount, and nothing
+// corrects them before the clock is set.
+func TestClockIgnoresInterruptedSamples(t *testing.T) {
+	tests := map[string]struct {
+		precisions []time.Duration
+		want       int64
+		taken      int
+	}{
+		"precise":             {[]time.Duration{100}, 0, 1},
+		"interrupted once":    {[]time.Duration{5 * time.Millisecond, 100}, 1, 2},
+		"always interrupted":  {[]time.Duration{9e6, 7e6, 3e6, 8e6, 5e6, 100}, 2, clockSamples},
+		"just precise enough": {[]time.Duration{minClockStep, minClockStep - 1, 100}, 1, 2},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			taken := 0
+			got := mostPrecise(func() clockSample {
+				s := clockSample{boot: int64(taken), precision: tt.precisions[taken]}
+				taken++
+				return s
+			})
+			assert.Equal(t, tt.want, got.boot)
+			assert.Equal(t, tt.taken, taken)
+		})
+	}
+}
+
+// A suspended system and a wall clock that is set look the same to the clock, which
+// has an outdated offset until it is synchronized.
+func TestClockSync(t *testing.T) {
+	c := NewClock()
+	c.boot.Add(-int64(time.Hour))
+	c.wall.Add(int64(time.Hour))
+	c.Sync()
+	assertEstimate(t, c)
+	assert.WithinDuration(t, time.Now(), c.Time(c.Now()), time.Second)
+}
+
+func BenchmarkClock(b *testing.B) {
+	c := NewClock()
+	b.Run("now", func(b *testing.B) {
+		for b.Loop() {
+			c.Now()
+		}
+	})
+	b.Run("estimate", func(b *testing.B) {
+		for b.Loop() {
+			c.Estimate()
+		}
+	})
 }

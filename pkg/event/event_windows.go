@@ -40,6 +40,10 @@ var (
 	currentPid = uint32(os.Getpid())
 )
 
+// platformFields is empty, because the events of the trace sessions have no fields
+// of their own.
+type platformFields struct{}
+
 // Init populates the event from the event record and prebuilt parameters.
 func (e *Event) Init(rec *etw.EventRecord, t Type, params Params) {
 	var (

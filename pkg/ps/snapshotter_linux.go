@@ -40,6 +40,8 @@ const (
 	maxExited = 1024
 	// exitedPeriod is for how long an exited process is remembered.
 	exitedPeriod = 10 * time.Second
+	// maxThreadChanges bounds the number of changes the thread log remembers.
+	maxThreadChanges = 4096
 )
 
 // processDrops counts the processes that did not fit into the state.
@@ -61,10 +63,11 @@ type Snapshotter interface {
 	// process is unknown. It reports false if the process has already exited.
 	Exit(pid uint32, startBootTime uint64) (*pstypes.PS, bool)
 
-	// AddThread adds the thread to the process.
-	AddThread(proc *pstypes.PS, tid uint32)
-	// RemoveThread removes the thread from the process.
-	RemoveThread(proc *pstypes.PS, tid uint32)
+	// AddThread adds the thread that started at the given time, in nanoseconds since
+	// boot, to the process.
+	AddThread(proc *pstypes.PS, tid uint32, bootTime uint64)
+	// RemoveThread removes the thread that ended at the given time from the process.
+	RemoveThread(proc *pstypes.PS, tid uint32, bootTime uint64)
 	// AddMmap adds the memory mapping to the process and returns the new state.
 	AddMmap(proc *pstypes.PS, mmap pstypes.Mmap) *pstypes.PS
 	// SetCwd changes the working directory of the process and returns the new state.
@@ -110,8 +113,9 @@ type snapshotter struct {
 	procs  map[uint32]*pstypes.PS
 	exited exitedProcs
 
-	// users is owned by the goroutine that changes the state
-	users *UserResolver
+	// users and threads are owned by the goroutine that changes the state
+	users   *UserResolver
+	threads threadLog
 }
 
 // NewSnapshotter builds an in-memory Linux process snapshotter.
@@ -151,6 +155,7 @@ func (s *snapshotter) Exec(proc *pstypes.PS) {
 	}
 	s.link(proc)
 	s.store(proc)
+	s.threads.add(threadChange{proc: instanceOf(proc), time: proc.CaptureBootTime, kind: threadsGone})
 }
 
 // Exit ignores the repeated reports of threads that exit at the same time and all
@@ -174,11 +179,17 @@ func (s *snapshotter) Exit(pid uint32, startBootTime uint64) (*pstypes.PS, bool)
 	return proc, true
 }
 
-func (s *snapshotter) AddThread(proc *pstypes.PS, tid uint32) { proc.Threads.Add(tid) }
+func (s *snapshotter) AddThread(proc *pstypes.PS, tid uint32, bootTime uint64) {
+	proc.Threads.Add(tid)
+	s.threads.add(threadChange{proc: instanceOf(proc), time: bootTime, tid: tid, kind: threadStarted})
+}
 
 // RemoveThread has nothing to do for the main thread. The process lives on until the
 // last of its threads exits.
-func (s *snapshotter) RemoveThread(proc *pstypes.PS, tid uint32) { proc.Threads.Remove(tid) }
+func (s *snapshotter) RemoveThread(proc *pstypes.PS, tid uint32, bootTime uint64) {
+	proc.Threads.Remove(tid)
+	s.threads.add(threadChange{proc: instanceOf(proc), time: bootTime, tid: tid, kind: threadEnded})
+}
 
 // AddMmap replaces the mapping at the same address. The removal of mappings isn't
 // observed.
@@ -232,6 +243,7 @@ func (s *snapshotter) Put(proc *pstypes.PS) {
 }
 
 func (s *snapshotter) Merge(scan *Scan) (added, updated, removed int) {
+	changes := s.threads.since(scan.Start)
 	// parents come first, so their children can be linked to them
 	for _, proc := range scan.sorted() {
 		if s.isGone(proc) {
@@ -242,6 +254,9 @@ func (s *snapshotter) Merge(scan *Scan) (added, updated, removed int) {
 		} else {
 			if known.ExecID < proc.ExecID {
 				updated++
+			}
+			for _, c := range changes[instanceOf(proc)] {
+				c.apply(proc.Threads)
 			}
 			proc = reconcile(known, proc)
 		}
@@ -259,7 +274,7 @@ func reconcile(known, found *pstypes.PS) *pstypes.PS {
 	case found.ExecID < known.ExecID:
 		return proc
 	case found.ExecID == known.ExecID:
-		proc.Threads = found.Threads
+		proc.Threads.Assign(found.Threads)
 		proc.UID, proc.GID = found.UID, found.GID
 	default:
 		// An execution was missed. It doesn't change who created the process.
@@ -386,4 +401,60 @@ func (e *exitedProcs) add(id instance, proc *pstypes.PS) {
 	}
 	e.exits = append(e.exits, exit{id: id, time: now})
 	e.procs[id] = proc
+}
+
+// threadLog remembers the latest changes of threads. A scan visits the threads one after
+// the other while they come and go, so it takes the log to bring its result up to date.
+type threadLog struct {
+	changes []threadChange // a ring once it is full
+	oldest  int
+}
+
+type threadChange struct {
+	proc instance
+	time uint64
+	tid  uint32
+	kind threadChangeKind
+}
+
+type threadChangeKind uint8
+
+const (
+	threadStarted threadChangeKind = iota
+	threadEnded
+	// threadsGone tells that the process has executed a program, which ends all of
+	// its threads.
+	threadsGone
+)
+
+func (c *threadChange) apply(threads *pstypes.Threads) {
+	switch c.kind {
+	case threadStarted:
+		threads.Add(c.tid)
+	case threadEnded:
+		threads.Remove(c.tid)
+	case threadsGone:
+		threads.Assign(pstypes.NewThreads())
+	}
+}
+
+func (l *threadLog) add(c threadChange) {
+	if len(l.changes) < maxThreadChanges {
+		l.changes = append(l.changes, c)
+		return
+	}
+	l.changes[l.oldest] = c
+	l.oldest = (l.oldest + 1) % maxThreadChanges
+}
+
+// since returns what has changed from the given time on, in the order it happened.
+func (l *threadLog) since(time uint64) map[instance][]threadChange {
+	changes := make(map[instance][]threadChange)
+	for i := range l.changes {
+		c := l.changes[(l.oldest+i)%len(l.changes)]
+		if c.time >= time {
+			changes[c.proc] = append(changes[c.proc], c)
+		}
+	}
+	return changes
 }

@@ -97,7 +97,7 @@ func (m *Mapper) PartialProc(e *event.Event) *pstypes.PS {
 		GID:             e.Params.GetUint32ByName(params.GID),
 		StartBootTime:   start,
 		StartTime:       m.clock.Time(start),
-		CaptureBootTime: m.clock.BootTime(e.Time()),
+		CaptureBootTime: e.BootTime,
 	}
 	if !m.nested {
 		proc.SensorPID = proc.PID

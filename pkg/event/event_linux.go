@@ -29,6 +29,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// platformFields are the fields that only the events of the eBPF programs have.
+type platformFields struct {
+	// BootTime is the occurrence of the event in nanoseconds since boot. In contrast
+	// to the timestamp, it is comparable to other events even if the wall clock was
+	// set in between.
+	BootTime uint64 `json:"-"`
+	// StateOnly tells that the event merely keeps the process state current. The
+	// handlers and consumers never get to see it.
+	StateOnly bool `json:"-"`
+}
+
 // Parse populates the event from the eBPF record. The event must be pristine,
 // either freshly allocated or reset. Nothing in the event aliases the record,
 // so the record can be reused as soon as the method returns.
@@ -47,6 +58,7 @@ func (e *Event) Parse(r *ebpf.EventRecord, clock *ebpf.Clock) error {
 	e.CPU = r.Header.CPU
 	e.StateOnly = r.Header.Flags&ebpf.FlagState != 0
 	e.Timestamp = clock.Time(r.Header.Timestamp).UnixNano()
+	e.BootTime = r.Header.Timestamp
 	e.Params = e.Params.Init(typ)
 
 	d := AcquireDecoder()

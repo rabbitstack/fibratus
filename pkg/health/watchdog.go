@@ -43,6 +43,8 @@ const (
 	KernelTrace
 	// RulePolicy watches the policy reloads of the rule engine.
 	RulePolicy
+	// EventStream watches the reader of the records the eBPF programs emit.
+	EventStream
 
 	// WatchdogUser is the first ID available to callers.
 	WatchdogUser WatchdogID = 64
@@ -58,6 +60,8 @@ func (id WatchdogID) String() string {
 		return "kernel-trace"
 	case RulePolicy:
 		return "rule-policy"
+	case EventStream:
+		return "event-stream"
 	case WatchdogUnknown:
 		return "unknown"
 	}

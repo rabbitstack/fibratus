@@ -59,7 +59,7 @@ func TestForkInheritsProgram(t *testing.T) {
 	parent.Args, parent.Cmdline = []string{"bash", "-l"}, "bash -l"
 	parent.Envs = map[string]string{"HOME": "/root"}
 	s.Put(parent)
-	s.AddThread(parent, 11)
+	s.AddThread(parent, 11, 6)
 	parent = s.AddMmap(parent, mmapAt(1, "/lib/a.so"))
 
 	child := newProc(20, 10, 2, 5, "/bin/bash")
@@ -112,7 +112,7 @@ func TestForkReplacesFormerProcess(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := NewSnapshotter()
 			s.Put(former)
-			s.AddThread(former, 21)
+			s.AddThread(former, 21, 6)
 			s.Fork(newProc(20, 10, 5, 6, "/bin/child"))
 
 			child := find(t, s, 20)
@@ -174,10 +174,10 @@ func TestExecDiscardsThreadsAndMappings(t *testing.T) {
 	s := NewSnapshotter()
 	before := newProc(10, 1, 1, 5, "/bin/app")
 	s.Put(before)
-	s.AddThread(before, 11)
-	s.AddThread(before, 12)
+	s.AddThread(before, 11, 6)
+	s.AddThread(before, 12, 6)
 	before = s.AddMmap(before, mmapAt(1, "/lib/a.so"))
-	s.RemoveThread(before, 10)
+	s.RemoveThread(before, 10, 6)
 	require.Same(t, before, find(t, s, 10), "the process outlives its main thread")
 
 	s.Exec(newProc(10, 1, 1, 6, "/bin/new"))
@@ -272,12 +272,12 @@ func TestThreadsOfProcess(t *testing.T) {
 	s := NewSnapshotter()
 	proc := newProc(10, 1, 1, 5, "/bin/app")
 	s.Put(proc)
-	s.AddThread(proc, 11)
+	s.AddThread(proc, 11, 6)
 
 	// all states of the process share the threads, no matter which one was found
 	latest := s.SetCwd(proc, "/tmp", 2)
-	s.AddThread(latest, 12)
-	s.RemoveThread(proc, 11)
+	s.AddThread(latest, 12, 6)
+	s.RemoveThread(proc, 11, 6)
 	assert.Equal(t, 1, proc.Threads.Len())
 	assert.True(t, latest.Threads.Contains(12))
 }
@@ -364,6 +364,9 @@ func newScan(start, end uint64, procs ...*pstypes.PS) *Scan {
 	scan := NewScan(nil)
 	scan.Start, scan.End = start, end
 	for _, proc := range procs {
+		if proc.Threads == nil {
+			proc.Threads = pstypes.NewThreads()
+		}
 		scan.procs[proc.PID] = proc
 	}
 	return scan
@@ -449,14 +452,14 @@ func TestMerge(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := NewSnapshotter()
 			s.Put(parent)
-			var scan = newScan(start, end, newProc(1, 0, 1, 1, "/sbin/init"))
 			if tt.known != nil {
 				s.Put(tt.known)
 			}
+			found := []*pstypes.PS{newProc(1, 0, 1, 1, "/sbin/init")}
 			if tt.found != nil {
-				scan.procs[tt.found.PID] = tt.found
+				found = append(found, tt.found)
 			}
-			s.Merge(scan)
+			s.Merge(newScan(start, end, found...))
 
 			got, ok := s.Find(10)
 			if tt.want == nil {
@@ -497,6 +500,82 @@ func TestMergeUser(t *testing.T) {
 	assert.Equal(t, uint32(100), proc.GID)
 }
 
+// The scan visits the threads one after the other. It doesn't know what has happened to
+// a thread since, or to an identifier it has already passed.
+func TestMergeThreads(t *testing.T) {
+	const start, end, tid = 100, 200, 11
+	add := func(time uint64) func(Snapshotter, *pstypes.PS) {
+		return func(s Snapshotter, proc *pstypes.PS) { s.AddThread(proc, tid, time) }
+	}
+	remove := func(time uint64) func(Snapshotter, *pstypes.PS) {
+		return func(s Snapshotter, proc *pstypes.PS) { s.RemoveThread(proc, tid, time) }
+	}
+	tests := map[string]struct {
+		events []func(Snapshotter, *pstypes.PS)
+		found  bool
+		want   bool
+	}{
+		"start missed":          {nil, true, true},
+		"end missed":            {[]func(Snapshotter, *pstypes.PS){add(50)}, false, false},
+		"ended before the scan": {[]func(Snapshotter, *pstypes.PS){add(50), remove(99)}, false, false},
+		"started since":         {[]func(Snapshotter, *pstypes.PS){add(100)}, false, true},
+		"ended since":           {[]func(Snapshotter, *pstypes.PS){add(50), remove(150)}, true, false},
+		"started and ended":     {[]func(Snapshotter, *pstypes.PS){add(120), remove(150)}, true, false},
+		"identifier reused":     {[]func(Snapshotter, *pstypes.PS){add(50), remove(120), add(150)}, false, true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := NewSnapshotter()
+			known := newProc(10, 1, 5, 3, "/bin/app")
+			s.Put(known)
+			for _, event := range tt.events {
+				event(s, known)
+			}
+			found := newProc(10, 1, 5, 3, "/bin/app")
+			if tt.found {
+				found.Threads = pstypes.NewThreads(tid)
+			}
+			s.Merge(newScan(start, end, found))
+
+			assert.Equal(t, tt.want, find(t, s, 10).Threads.Contains(tid))
+			assert.Equal(t, tt.want, known.Threads.Contains(tid), "all states of the process share the threads")
+		})
+	}
+}
+
+// The scan came across a thread that didn't survive the execution of a program, and only
+// then across the process.
+func TestMergeThreadsVisitedBeforeExecution(t *testing.T) {
+	s := NewSnapshotter()
+	former := newProc(10, 1, 5, 3, "/bin/app")
+	s.Put(former)
+	s.AddThread(former, 9, 50)
+	s.Exec(at(130, newProc(10, 1, 5, 4, "/bin/app")))
+	s.AddThread(find(t, s, 10), 12, 160)
+
+	found := newProc(10, 1, 5, 4, "/bin/app")
+	found.Threads = pstypes.NewThreads(9)
+	s.Merge(newScan(100, 200, found))
+
+	threads := find(t, s, 10).Threads
+	assert.Equal(t, 1, threads.Len())
+	assert.True(t, threads.Contains(12))
+}
+
+func TestThreadLogIsBounded(t *testing.T) {
+	var log threadLog
+	proc := instance{pid: 10, start: 5}
+	for i := range uint32(maxThreadChanges + 10) {
+		log.add(threadChange{proc: proc, tid: i, time: uint64(i)})
+	}
+	changes := log.since(0)[proc]
+	require.Len(t, changes, maxThreadChanges)
+	assert.Equal(t, uint32(10), changes[0].tid)
+	assert.Equal(t, uint32(maxThreadChanges+9), changes[maxThreadChanges-1].tid)
+	assert.Len(t, log.since(maxThreadChanges)[proc], 10)
+	assert.Empty(t, log.since(maxThreadChanges+10))
+}
+
 func TestMergeThreadsAndDirectory(t *testing.T) {
 	const visited = 150
 	tests := map[string]struct {
@@ -518,7 +597,7 @@ func TestMergeThreadsAndDirectory(t *testing.T) {
 			known := newProc(10, 1, 5, tt.execID, "/bin/app")
 			known.Cwd, known.CaptureBootTime = tt.cwd, tt.cwdAt
 			s.Put(known)
-			s.AddThread(known, 11)
+			s.AddThread(known, 11, 6)
 
 			found := at(visited, newProc(10, 1, 5, 4, "/bin/app"))
 			found.Cwd, found.Threads = "/found", pstypes.NewThreads(12)
@@ -568,12 +647,12 @@ func TestConcurrentReads(t *testing.T) {
 		pid := uint32(i%15) + 2
 		proc := newProc(pid, pid-1, i+2, i, "/bin/app")
 		s.Fork(proc)
-		s.AddThread(proc, uint32(i))
+		s.AddThread(proc, uint32(i), i)
 		proc = s.AddMmap(proc, mmapAt(i, "/lib/a.so"))
 		proc = s.AddMmap(proc, mmapAt(i+1, "/lib/b.so"))
 		proc = s.SetCwd(proc, "/tmp", i+2)
 		proc = s.SetUser(proc, uint32(i), 0)
-		s.RemoveThread(proc, uint32(i))
+		s.RemoveThread(proc, uint32(i), i)
 		if i%3 == 0 {
 			s.Exec(newProc(pid, 1, i+2, i+1, "/bin/other"))
 		}

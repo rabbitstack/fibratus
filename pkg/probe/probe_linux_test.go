@@ -237,7 +237,6 @@ func TestCloseRightAfterStartingPipeline(t *testing.T) {
 
 func TestEnabledTypes(t *testing.T) {
 	enabled := func(p *Probe) []event.Type {
-		require.NoError(t, p.Init())
 		var types []event.Type
 		for _, typ := range p.enabledTypes() {
 			types = append(types, event.Type(typ))
@@ -533,6 +532,7 @@ func TestRepairIsMergedInOrder(t *testing.T) {
 	assert.Empty(t, events[0].PS.Exe)
 	assert.Equal(t, "/bin/app", events[1].PS.Exe)
 	assert.Nil(t, p.repair.Load())
+	assert.Equal(t, uint64(1), p.stats.ProcessResyncs.Load())
 }
 
 // kernelModel imitates the processes of a system. Whatever happens is described by
@@ -540,8 +540,9 @@ func TestRepairIsMergedInOrder(t *testing.T) {
 type kernelModel struct {
 	rnd   *rand.Rand
 	now   uint64
-	tid   uint32
 	procs map[uint32]*modelProc
+	// exits holds the time at which the last process with the identifier exited
+	exits map[uint32]uint64
 }
 
 type modelProc struct {
@@ -549,26 +550,34 @@ type modelProc struct {
 	start, execID           uint64
 	exe, cwd                string
 	threads                 []uint32
-	// when the user and the threads last changed
-	uidAt, threadsAt uint64
+	// when the user last changed
+	uidAt uint64
 	// The probe can't tell who created the process if the event was lost. Nor does it
-	// know in which order a scan and the events saw the user and the threads change.
-	creatorUnsure, uidUnsure, threadsUnsure bool
+	// know in which order a scan and the events saw the user change.
+	creatorUnsure, uidUnsure bool
 }
 
 // merged tells the process that the scan was merged.
-func (proc *modelProc) merged(scan *ps.Scan) {
-	proc.uidUnsure = proc.uidAt >= scan.Start
-	proc.threadsUnsure = proc.threadsAt >= scan.Start
-}
+func (proc *modelProc) merged(scan *ps.Scan) { proc.uidUnsure = proc.uidAt >= scan.Start }
 
-// modelPIDs is the size of the PID space. It is small to have them reused often.
-const modelPIDs = 24
+// modelIDs is the number of identifiers that processes and threads share. It is small
+// to have them reused often.
+const modelIDs = 48
 
 func newKernelModel(seed uint64) *kernelModel {
-	k := &kernelModel{rnd: rand.New(rand.NewPCG(seed, 0)), now: second, tid: testPID + modelPIDs}
+	k := &kernelModel{rnd: rand.New(rand.NewPCG(seed, 0)), now: second, exits: make(map[uint32]uint64)}
 	k.procs = map[uint32]*modelProc{testPID: {pid: testPID, start: 1, execID: 1, exe: "/sbin/init", cwd: "/"}}
 	return k
+}
+
+// owner returns the process that goes by the identifier, or has a thread that does.
+func (k *kernelModel) owner(id uint32) *modelProc {
+	for _, proc := range k.procs {
+		if proc.pid == id || slices.Contains(proc.threads, id) {
+			return proc
+		}
+	}
+	return nil
 }
 
 func (k *kernelModel) record(proc *modelProc, typ event.Type, pars ...any) ebpftest.Record {
@@ -583,15 +592,18 @@ func (k *kernelModel) recordImage(proc *modelProc, typ event.Type, pars ...any) 
 	return rec
 }
 
-// visit returns what the task iterator makes of the process.
-func (k *kernelModel) visit(proc *modelProc) []ebpftest.Record {
-	records := []ebpftest.Record{k.recordImage(proc, event.Type(ebpf.RecordProcess))}
-	for _, tid := range proc.threads {
-		rec := k.record(proc, event.Type(ebpf.RecordThread))
-		rec.Header.TID = tid
-		records = append(records, rec)
+// visit returns what the task iterator reports for the identifier, if it is in use.
+func (k *kernelModel) visit(id uint32) (rec ebpftest.Record, ok bool) {
+	proc := k.owner(id)
+	switch {
+	case proc == nil:
+		return rec, false
+	case proc.pid == id:
+		return k.recordImage(proc, event.Type(ebpf.RecordProcess)), true
 	}
-	return records
+	rec = k.record(proc, event.Type(ebpf.RecordThread))
+	rec.Header.TID = id
+	return rec, true
 }
 
 // step has a random process do something.
@@ -599,37 +611,38 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 	k.now += 10
 	pids := slices.Sorted(maps.Keys(k.procs))
 	proc := k.procs[pids[k.rnd.IntN(len(pids))]]
+	id := testPID + uint32(k.rnd.IntN(modelIDs))
 
 	switch k.rnd.IntN(9) {
 	case 0, 1:
-		pid := testPID + uint32(k.rnd.IntN(modelPIDs))
-		if k.procs[pid] != nil {
+		if k.owner(id) != nil {
 			break
 		}
 		child := *proc
-		child.pid, child.ppid, child.creator = pid, proc.pid, proc.pid
-		// the kernel takes the start time a while before it reports the process
-		child.start = max(proc.start+1, k.now-uint64(k.rnd.IntN(30)))
-		child.threads, child.threadsAt, child.uidAt = nil, 0, 0
-		child.creatorUnsure, child.uidUnsure, child.threadsUnsure = false, false, false
-		k.procs[pid] = &child
+		child.pid, child.ppid, child.creator = id, proc.pid, proc.pid
+		// the kernel takes the start time a while before it reports the process, but
+		// after the identifier has become available
+		child.start = max(proc.start+1, k.exits[id]+1, k.now-uint64(k.rnd.IntN(30)))
+		child.threads, child.uidAt, child.creatorUnsure, child.uidUnsure = nil, 0, false, false
+		k.procs[id] = &child
 		rec := k.recordImage(&child, event.Clone, uint64(unix.SIGCHLD))
-		rec.Header.Ret = int64(pid)
+		rec.Header.Ret = int64(id)
 		return &child, rec
 	case 2:
 		proc.execID++
 		proc.exe = "/bin/" + strconv.Itoa(k.rnd.IntN(3))
-		proc.threads, proc.threadsAt, proc.uidAt = nil, 0, 0
-		proc.uidUnsure, proc.threadsUnsure = false, false
+		proc.threads, proc.uidAt, proc.uidUnsure = nil, 0, false
 		return proc, k.recordImage(proc, event.Execve)
 	case 3:
 		proc.cwd = "/" + strconv.Itoa(k.rnd.IntN(3))
 		return proc, k.record(proc, event.Chdir, proc.cwd)
 	case 4:
-		k.tid++
-		proc.threads, proc.threadsAt = append(proc.threads, k.tid), k.now
+		if k.owner(id) != nil {
+			break
+		}
+		proc.threads = append(proc.threads, id)
 		rec := k.record(proc, event.Clone, uint64(unix.CLONE_THREAD))
-		rec.Header.TID, rec.Header.Ret = k.tid, int64(proc.pid)
+		rec.Header.TID, rec.Header.Ret = id, int64(proc.pid)
 		return proc, rec
 	case 5:
 		if len(proc.threads) == 0 {
@@ -637,13 +650,14 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 		}
 		rec := k.record(proc, event.ExitThread)
 		rec.Header.TID = proc.threads[0]
-		proc.threads, proc.threadsAt = proc.threads[1:], k.now
+		proc.threads = proc.threads[1:]
 		return proc, rec
 	case 6, 7:
 		if proc.pid == testPID {
 			break
 		}
 		delete(k.procs, proc.pid)
+		k.exits[proc.pid] = k.now
 		for _, child := range k.procs {
 			if child.ppid == proc.pid {
 				child.ppid = testPID
@@ -670,24 +684,28 @@ func (k *kernelModel) diff(want *modelProc, got *pstypes.PS) string {
 		return "another parent"
 	case got.Parent != nil && (got.Parent.PID != got.Ppid || got.Parent.StartBootTime >= got.StartBootTime):
 		return "linked to another process"
-	case !want.threadsUnsure && got.Threads.Len() != len(want.threads):
-		return "other threads"
+	case got.Threads.Len() != len(want.threads):
+		return "another number of threads"
+	}
+	for _, tid := range want.threads {
+		if !got.Threads.Contains(tid) {
+			return "other threads"
+		}
 	}
 	return ""
 }
 
-// capture scans the processes one after the other, while they keep changing.
+// capture scans the processes and threads one after the other, while they keep
+// changing.
 func (k *kernelModel) capture(t *testing.T, mapper *ps.Mapper, meanwhile func()) *ps.Scan {
 	t.Helper()
 	scan := ps.NewScan(mapper)
 	k.now++
 	scan.Start = k.now
-	for pid := testPID; pid < testPID+modelPIDs; pid++ {
+	for id := testPID; id < testPID+modelIDs; id++ {
 		k.now++
-		if proc := k.procs[pid]; proc != nil {
-			for _, rec := range k.visit(proc) {
-				require.NoError(t, scan.Add(rec.Decode(t)))
-			}
+		if rec, ok := k.visit(id); ok {
+			require.NoError(t, scan.Add(rec.Decode(t)))
 		}
 		if k.rnd.IntN(4) == 0 {
 			meanwhile()
@@ -701,7 +719,7 @@ func (k *kernelModel) capture(t *testing.T, mapper *ps.Mapper, meanwhile func())
 // verify compares the state of all processes with the kernel.
 func (k *kernelModel) verify(t *testing.T, p *Probe) {
 	t.Helper()
-	for pid := testPID; pid < testPID+modelPIDs; pid++ {
+	for pid := testPID; pid < testPID+modelIDs; pid++ {
 		got, ok := p.psnap.Find(pid)
 		want := k.procs[pid]
 		switch {
@@ -893,6 +911,7 @@ func TestMalformedRecordIsRejected(t *testing.T) {
 	send(t, p, forkRecord(testPID, 1, second, "sh"))
 	require.NoError(t, p.Close())
 	assert.Len(t, h.all(), 1)
+	assert.Equal(t, uint64(5), p.stats.EventsMalformed.Load())
 }
 
 func BenchmarkProcessEvent(b *testing.B) {

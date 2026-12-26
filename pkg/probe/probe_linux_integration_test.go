@@ -43,6 +43,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	"github.com/rabbitstack/fibratus/pkg/health"
 	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
@@ -50,6 +51,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 const eventTimeout = 15 * time.Second
@@ -82,19 +84,23 @@ func (c *eventCollector) all() []*event.Event {
 	return slices.Clip(c.events)
 }
 
-// onNextEvent runs the function on the goroutine that owns the process state.
-func (c *eventCollector) onNextEvent(t *testing.T, fn func()) {
+// block keeps the goroutine that owns the process state busy until the returned
+// function is called.
+func (c *eventCollector) block(t *testing.T) (release func()) {
 	t.Helper()
-	done := make(chan struct{})
+	entered, resume := make(chan struct{}), make(chan struct{})
+	release = sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
 	c.mu.Lock()
-	c.next = func() { fn(); close(done) }
+	c.next = func() { close(entered); <-resume }
 	c.mu.Unlock()
 	require.NoError(t, exec.Command("true").Run())
 	select {
-	case <-done:
+	case <-entered:
 	case <-time.After(eventTimeout):
 		t.Fatal("there are no events")
 	}
+	return release
 }
 
 // scenario describes an activity and checks the events it leads to.
@@ -145,6 +151,7 @@ func startProbe(t *testing.T, cfg *config.Config, rules ...string) (*Probe, *eve
 	}
 	p, err := New(context.Background(), ps.NewSnapshotter(), cfg, nil)
 	require.NoError(t, err)
+	p.resyncInterval = time.Second
 	collector := &eventCollector{}
 	p.AddEventHandler(collector)
 	if rules != nil {
@@ -1392,7 +1399,7 @@ func TestProbeStateConvergesUnderLoad(t *testing.T) {
 	p, _ := startProbe(t, testConfig())
 	time.Sleep(time.Second)
 	// repair a healthy state, which must not make it any worse
-	p.resync()
+	require.NoError(t, p.resync())
 	time.Sleep(time.Second)
 	require.NoError(t, syscall.Kill(-churn.Process.Pid, syscall.SIGKILL))
 	_ = churn.Wait()
@@ -1440,27 +1447,125 @@ func assertStateMatchesKernel(t *testing.T, p *Probe) {
 	}
 }
 
-// Losing events is not supposed to leave a permanent mark.
-func TestProbeRecoversFromLostEvents(t *testing.T) {
-	sleeper := exec.Command("sleep", "60")
-	require.NoError(t, sleeper.Start())
-	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
+// flood fills the part of the ring buffer that is open to all events, provided that
+// nobody reads it.
+func flood(t *testing.T) {
+	t.Helper()
+	runPython(t, `
+for _ in range(200_000): fails(os.open, "/dev/null/nonexistent", os.O_RDONLY)
+`)
+}
 
-	const ghost = 1 << 23
+func TestProbeOverload(t *testing.T) {
 	p, c := startProbe(t, testConfig())
-	c.onNextEvent(t, func() {
-		require.NoError(t, p.psnap.Close())
-		p.psnap.Put(&pstypes.PS{PID: ghost, SensorPID: ghost, Exe: "/bin/ghost", StartBootTime: 1})
+	stats := func() ebpf.Stats {
+		s, err := p.manager.Stats()
+		require.NoError(t, err)
+		return s
+	}
+
+	// the other events are the first to go
+	t.Run("keeps the process events", func(t *testing.T) {
+		release := c.block(t)
+		flood(t)
+		cmd := exec.Command("sh", "-c", "cd /usr; exit 3")
+		require.Error(t, cmd.Run())
+		lost := stats()
+		release()
+
+		assert.Positive(t, lost.RingbufFull)
+		assert.Zero(t, lost.StateLost)
+		events := eventsOf(t, c, cmd.Process.Pid)
+		require.Len(t, events, 3)
+		assert.Equal(t, event.Clone, events[0].Type)
+		assert.Equal(t, event.Execve, events[1].Type)
+		assert.Equal(t, "3", events[2].GetParamAsString(params.ExitStatus))
+		assert.Equal(t, "/usr", events[2].PS.Cwd)
 	})
 
-	p.resync()
-	time.Sleep(20 * time.Millisecond)
-	require.NoError(t, exec.Command("true").Run())
-	require.Eventually(t, func() bool { return p.repair.Load() == nil }, 5*time.Second, 10*time.Millisecond)
-	time.Sleep(200 * time.Millisecond)
+	// losing them isn't supposed to leave a permanent mark
+	t.Run("repairs the process state", func(t *testing.T) {
+		gone := exec.Command("sleep", "60")
+		require.NoError(t, gone.Start())
+		await(t, c, "sleep", of(event.Execve, gone.Process.Pid))
 
-	assert.Equal(t, "sleep 60", find(t, p, sleeper.Process.Pid).Cmdline)
-	_, ok := p.psnap.Find(ghost)
-	assert.False(t, ok)
-	assertStateMatchesKernel(t, p)
+		release := c.block(t)
+		flood(t)
+		// the arguments make each of the processes take several kilobytes of the reserve
+		runPython(t, `
+for _ in range(400):
+    if os.fork() == 0: os._exit(0)
+    os.wait()
+`, strings.Repeat("x", 8000))
+		require.NoError(t, gone.Process.Kill())
+		require.Error(t, gone.Wait())
+		sleeper := exec.Command("sleep", "61")
+		require.NoError(t, sleeper.Start())
+		t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
+		require.Positive(t, stats().StateLost)
+		release()
+
+		pid := scanFor(t, p, sleeper.Process.Pid).PID
+		require.Eventually(t, func() bool {
+			// the state is repaired as soon as there is another event
+			_ = exec.Command("true").Run()
+			proc, ok := p.psnap.Find(pid)
+			return ok && proc.Cmdline == "sleep 61"
+		}, eventTimeout, 20*time.Millisecond)
+		assertStateMatchesKernel(t, p)
+	})
+}
+
+// Events are ordered by a clock that nobody can set, so they arrive on time regardless
+// of what the wall clock does.
+func TestProbeWallClockIsSet(t *testing.T) {
+	_, c := startProbe(t, testConfig())
+	set := func(d time.Duration) {
+		var now unix.Timespec
+		require.NoError(t, unix.ClockGettime(unix.CLOCK_REALTIME, &now))
+		now = unix.NsecToTimespec(now.Nano() + int64(d))
+		require.NoError(t, unix.ClockSettime(unix.CLOCK_REALTIME, &now))
+	}
+	const step = eventTimeout + 5*time.Second
+	set(-step)
+	t.Cleanup(func() { set(step) })
+
+	cmd := exec.Command("true")
+	require.NoError(t, cmd.Run())
+	await(t, c, "exit", of(event.Exit, cmd.Process.Pid))
+}
+
+// The supervisor replaces a reader that gives no sign of life.
+func TestProbeSupervision(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root")
+	}
+	sup := health.NewSupervisor(health.Config{CheckInterval: 20 * time.Millisecond, NoStackDump: true})
+	p, err := New(context.Background(), ps.NewSnapshotter(), testConfig(), sup)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, p.Close()) })
+	c := &eventCollector{}
+	p.AddEventHandler(c)
+	require.NoError(t, sup.Register(p.GetPipeline(), health.Options{Timeout: PipelineTimeout}))
+	require.NoError(t, p.Init())
+	require.NoError(t, p.Start())
+
+	reports := sup.Reports()
+	require.Len(t, reports, 2)
+	assert.Equal(t, health.EventStream, reports[1].ID)
+
+	impatient := health.NewSupervisor(health.Config{CheckInterval: 20 * time.Millisecond, NoStackDump: true})
+	require.NoError(t, impatient.Register(p.stream, health.Options{
+		Timeout: 500 * time.Millisecond,
+		Policy:  health.RestartPolicy{Grace: time.Millisecond},
+		Restart: p.stream.restart,
+	}))
+	impatient.Start(context.Background())
+	t.Cleanup(impatient.Stop)
+
+	require.NoError(t, p.stream.ring.Stop())
+	cmd := exec.Command("true")
+	require.NoError(t, cmd.Run())
+	await(t, c, "exit", of(event.Exit, cmd.Process.Pid))
+	assert.Positive(t, impatient.Reports()[0].Restarts)
 }

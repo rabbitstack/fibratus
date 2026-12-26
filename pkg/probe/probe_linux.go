@@ -24,7 +24,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"expvar"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -44,6 +43,7 @@ import (
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/rules"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sys/cpu"
 )
 
 const (
@@ -58,43 +58,42 @@ const (
 	// different CPUs.
 	pipelineSlack = time.Millisecond
 
-	// statsInterval is how often kernel counters and clock offsets are sampled.
+	// statsInterval is how often the monitor samples the counters of the programs.
 	statsInterval = time.Second
 	// resyncInterval is the shortest time between two scans of the running
-	// processes that repair the state after events were lost.
+	// processes that repair the state after records were lost.
 	resyncInterval = 30 * time.Second
-)
-
-// Probe statistics exposed through the expvar endpoint.
-var (
-	eventsProcessed = expvar.NewInt("ebpf.events.processed")
-	eventsExcluded  = expvar.NewInt("ebpf.events.excluded")
-	eventsUnknown   = expvar.NewInt("ebpf.events.unknown")
-	parseErrors     = expvar.NewInt("ebpf.events.parse.errors")
-	processMisses   = expvar.NewInt("ebpf.process.misses")
-	stateResyncs    = expvar.NewInt("ebpf.process.resyncs")
-	ringbufDrops    = expvar.NewInt("ebpf.ringbuf.drops")
-	arenaDrops      = expvar.NewInt("ebpf.arena.drops")
-	stateDrops      = expvar.NewInt("ebpf.process.drops")
 )
 
 // Probe is the Linux event producer. It consumes the records emitted by the
 // eBPF programs, turns them into events, maintains the process state and routes
-// the events to handlers and consumers.
+// the events to handlers and consumers. Its life cycle is:
 //
-// Two goroutines are involved in processing. The source goroutine reads the
-// ring buffer and calls ProcessEvent, which decodes the records. Events then
-// flow through the pipeline into Handle, which is never called concurrently and
-// owns the process state.
+//	Init   loads the programs into the kernel
+//	Start  attaches the programs, captures the running processes, and starts the
+//	       event stream
+//	Close  detaches the programs and delivers what is still in flight
+//
+// The rule set can be applied at any time. Until then, the configuration determines
+// which events are delivered.
+//
+// Two goroutines are involved in processing. The one of the event stream calls
+// ProcessEvent, which decodes the records. Events then flow through the pipeline
+// into Handle, which is never called concurrently and owns the process state.
 type Probe struct {
 	PlatformProbe
 
 	psnap    ps.Snapshotter
 	manager  *ebpf.Manager
-	events   *ebpf.RingBuffer
+	stream   *eventStream
 	clock    *ebpf.Clock
 	mapper   *ps.Mapper
 	pipeline *pipeline.Pipeline
+
+	// The source reads the fields above for every event, and the sink writes the ones
+	// below. Without the padding they share a cache line.
+	_     cpu.CacheLinePad
+	stats Stats
 
 	// enableMu makes sure that the last rule set wins if several are applied
 	enableMu sync.Mutex
@@ -112,12 +111,37 @@ type Probe struct {
 	missed atomic.Bool
 	// repair is the scan waiting to be merged into the state by the sink
 	repair atomic.Pointer[ps.Scan]
+	// resyncInterval is the constant of the same name, except in the tests
+	resyncInterval time.Duration
 }
 
-// Init prepares the probe to start.
+// Init loads the programs into the kernel. They don't observe anything until the
+// probe is started.
 func (p *Probe) Init() error {
-	if p.started.Load() {
-		return errors.New("probe: already started")
+	if err := kernel.CheckRequirements(); err != nil {
+		return err
+	}
+	opts, err := probes.Options()
+	if err != nil {
+		return err
+	}
+	if len(opts.ExcludedFunctions) > 0 {
+		log.Warnf("kernel %s lacks the hooks of the eBPF functions %v", kernel.Host(), opts.ExcludedFunctions)
+	}
+	opts.Constants = map[string]any{probes.ReportSensor: !event.DropCurrentProc}
+	if err := p.manager.Init(bytes.NewReader(bytecode.Probe), opts); err != nil {
+		return err
+	}
+	log.Infof("loaded eBPF programs on kernel %s", kernel.Host())
+
+	// the programs must be able to recognise the sensor before the first one is
+	// attached
+	err = p.manager.RunProgram(probes.IdentifySensor)
+	if err == nil {
+		err = p.enableEvents()
+	}
+	if err != nil {
+		return errors.Join(err, p.manager.Close())
 	}
 	return nil
 }
@@ -172,8 +196,8 @@ func (p *Probe) enabledTypes() []uint16 {
 	return types
 }
 
-// Start loads the instrumentation, captures the state of the running processes
-// and starts delivering events. On failure the probe is closed.
+// Start attaches the programs, captures the state of the running processes and
+// starts delivering events. The probe is closed if it fails.
 func (p *Probe) Start() error {
 	if !p.started.CompareAndSwap(false, true) {
 		return errors.New("probe: already started")
@@ -185,28 +209,6 @@ func (p *Probe) Start() error {
 }
 
 func (p *Probe) start() error {
-	if err := kernel.CheckRequirements(); err != nil {
-		return err
-	}
-	opts, err := probes.Options()
-	if err != nil {
-		return err
-	}
-	if len(opts.ExcludedFunctions) > 0 {
-		log.Warnf("kernel %s lacks the hooks of the eBPF functions %v", kernel.Host(), opts.ExcludedFunctions)
-	}
-	opts.Constants = map[string]any{probes.ReportSensor: !event.DropCurrentProc}
-	if err := p.manager.Init(bytes.NewReader(bytecode.Probe), opts); err != nil {
-		return err
-	}
-	log.Infof("loaded eBPF programs on kernel %s", kernel.Host())
-	if err := p.manager.RunProgram(probes.IdentifySensor); err != nil {
-		return err
-	}
-	if err := p.enableEvents(); err != nil {
-		return err
-	}
-
 	// The programs are attached before the running processes are captured. Records
 	// gather in the ring buffer in the meantime, so nothing is lost in between.
 	if err := p.manager.Start(); err != nil {
@@ -221,37 +223,22 @@ func (p *Probe) start() error {
 
 	p.startPipeline()
 
-	log.Info("starting eBPF probe")
-	if err := p.events.Start(); err != nil {
+	log.Info("starting event stream")
+	if err := p.stream.Start(); err != nil {
 		return err
 	}
 
 	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
-		t := time.NewTicker(statsInterval)
-		defer t.Stop()
-		var (
-			lost     uint64
-			lastScan = time.Now()
-		)
-		for {
-			select {
-			case <-p.ctx.Done():
-				return
-			case <-t.C:
-				drops := p.sample()
-				if drops == lost && !p.missed.Load() || time.Since(lastScan) < resyncInterval {
-					continue
-				}
-				lost, lastScan = drops, time.Now()
-				p.missed.Store(false)
-				p.resync()
-			}
-		}
-	}()
+	go p.monitor()
 
-	return nil
+	if p.supervisor == nil {
+		return nil
+	}
+	return p.supervisor.Register(p.stream, health.Options{
+		Timeout:   streamTimeout,
+		DependsOn: []health.WatchdogID{health.Pipeline},
+		Restart:   p.stream.restart,
+	})
 }
 
 // startPipeline starts the goroutines that deliver events to handlers and
@@ -265,9 +252,7 @@ func (p *Probe) startPipeline() {
 			case <-p.ctx.Done():
 				return
 			case err := <-p.errs:
-				if err != nil && !errors.Is(err, filter.ErrEventFilteredOut) {
-					log.Errorf("probe runtime error: %v", err)
-				}
+				log.Errorf("probe runtime error: %v", err)
 			}
 		}
 	}()
@@ -288,6 +273,8 @@ func (p *Probe) startPipeline() {
 // more than once.
 func (p *Probe) Close() error {
 	p.closeOnce.Do(func() {
+		p.stream.MarkTerminated()
+
 		// no more records are produced and the ring buffer is drained
 		p.closeErr = p.manager.Close()
 
@@ -299,19 +286,50 @@ func (p *Probe) Close() error {
 	return p.closeErr
 }
 
-// sample mirrors the cumulative kernel counters into expvars and keeps the
-// clock current. It returns the number of lost records that the process state
-// depends on.
-func (p *Probe) sample() uint64 {
-	p.clock.Sync()
-	stats, err := p.manager.Stats()
-	if err != nil {
-		return 0
+// monitor looks after the probe while it is running. It mirrors the counters of the
+// programs, keeps the clock current, and repairs the process state after records were
+// lost.
+func (p *Probe) monitor() {
+	defer p.wg.Done()
+	t := time.NewTicker(statsInterval)
+	defer t.Stop()
+
+	var (
+		repaired uint64 // the losses that the last scan made up for
+		next     = time.Now().Add(p.resyncInterval)
+	)
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case now := <-t.C:
+			p.clock.Sync()
+			stats, err := p.manager.Stats()
+			if errors.Is(err, ebpf.ErrNotInitialized) {
+				return // the probe is closing
+			}
+			if err != nil {
+				p.report(err)
+				continue
+			}
+			p.stats.Stream.store(stats)
+
+			// a skipped run may have been about the process state too
+			lost := stats.StateLost + stats.Skipped
+			if lost == repaired && !p.missed.Load() || now.Before(next) {
+				continue
+			}
+			next = now.Add(p.resyncInterval)
+			// the processes that go missing during the scan need another one
+			p.missed.Store(false)
+			if err := p.resync(); err != nil {
+				p.missed.Store(true)
+				p.report(err)
+				continue
+			}
+			repaired = lost
+		}
 	}
-	ringbufDrops.Set(int64(stats.RingbufFull))
-	arenaDrops.Set(int64(stats.ArenaBusy))
-	stateDrops.Set(int64(stats.StateLost))
-	return stats.StateLost
 }
 
 // scan captures the state of the running processes. It is safe to call while
@@ -326,15 +344,15 @@ func (p *Probe) scan() (*ps.Scan, error) {
 	return scan, nil
 }
 
-// resync scans the running processes to repair the state after events were
+// resync scans the running processes to repair the state after records were
 // lost. The result is merged by the sink, which owns the state.
-func (p *Probe) resync() {
+func (p *Probe) resync() error {
 	scan, err := p.scan()
 	if err != nil {
-		p.report(fmt.Errorf("resynchronizing process state: %w", err))
-		return
+		return fmt.Errorf("resynchronizing process state: %w", err)
 	}
 	p.repair.Store(scan)
+	return nil
 }
 
 // ProcessEvent is the entry point for every record delivered by the eBPF
@@ -342,7 +360,7 @@ func (p *Probe) resync() {
 // The method must not be called concurrently.
 func (p *Probe) ProcessEvent(rec *ebpf.EventRecord) error {
 	if !event.Type(rec.Header.Type).IsKnown() {
-		eventsUnknown.Add(1)
+		p.stats.EventsUnknown.Add(1)
 		return nil
 	}
 
@@ -352,7 +370,7 @@ func (p *Probe) ProcessEvent(rec *ebpf.EventRecord) error {
 	}
 	if err := p.parse(evt, rec); err != nil {
 		p.pipeline.Release(ebpfSource, evt)
-		parseErrors.Add(1)
+		p.stats.EventsMalformed.Add(1)
 		return err
 	}
 	p.pipeline.Publish(ebpfSource, evt)
@@ -376,26 +394,28 @@ func (p *Probe) parse(evt *event.Event, rec *ebpf.EventRecord) error {
 func (p *Probe) Handle(evt *event.Event) {
 	// The scan reflects the state at the time it finished, so it is merged once
 	// all earlier events have been handled.
-	if scan := p.repair.Load(); scan != nil && evt.Time().After(p.clock.Time(scan.End)) {
+	if scan := p.repair.Load(); scan != nil && evt.BootTime > scan.End {
 		p.repair.Store(nil)
 		added, updated, removed := p.psnap.Merge(scan)
-		stateResyncs.Add(1)
+		p.stats.ProcessResyncs.Add(1)
 		log.Infof("process state resynchronized: added=%d updated=%d removed=%d", added, updated, removed)
 	}
 
 	if !p.updateState(evt) || evt.IsState() {
 		return
 	}
-	eventsProcessed.Add(1)
+	p.stats.EventsProcessed.Add(1)
 
 	if p.config.EventSource.HasDropProcess(evt.PS) || evt.IsDropped(p.config.IsCaptureSet()) {
-		eventsExcluded.Add(1)
+		p.stats.EventsExcluded.Add(1)
 		return
 	}
 	setExecveParams(evt)
 
 	if err := p.sendEventToHandlers(evt); err != nil {
-		p.report(err)
+		if !errors.Is(err, filter.ErrEventFilteredOut) {
+			p.report(err)
+		}
 		return
 	}
 	if err := p.sendEventToConsumers(evt); err != nil {
@@ -432,11 +452,11 @@ func (p *Probe) updateState(evt *event.Event) bool {
 	evt.PS = p.findProcess(evt)
 	switch {
 	case evt.IsCreateThread():
-		p.psnap.AddThread(evt.PS, evt.Tid)
+		p.psnap.AddThread(evt.PS, evt.Tid, evt.BootTime)
 	case evt.Type == event.ExitThread:
-		p.psnap.RemoveThread(evt.PS, evt.Tid)
+		p.psnap.RemoveThread(evt.PS, evt.Tid, evt.BootTime)
 	case evt.Type == event.Chdir:
-		evt.PS = p.psnap.SetCwd(evt.PS, evt.GetParamAsString(params.FilePath), p.clock.BootTime(evt.Time()))
+		evt.PS = p.psnap.SetCwd(evt.PS, evt.GetParamAsString(params.FilePath), evt.BootTime)
 	case evt.IsMapFile():
 		evt.PS = p.psnap.AddMmap(evt.PS, p.mapper.Mmap(evt))
 	}
@@ -449,7 +469,7 @@ func (p *Probe) updateState(evt *event.Event) bool {
 func (p *Probe) findProcess(evt *event.Event) *pstypes.PS {
 	proc, ok := p.psnap.FindInstance(evt.PID, evt.Params.GetUint64ByName(params.StartBootTime))
 	if !ok {
-		processMisses.Add(1)
+		p.stats.ProcessesMissed.Add(1)
 		p.missed.Store(true)
 		proc = p.mapper.PartialProc(evt)
 		p.psnap.Put(proc)
@@ -490,29 +510,26 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, sup *
 
 	clock := ebpf.NewClock()
 	p := &Probe{
-		ctx:        ctx,
-		cancelFunc: cancel,
-		config:     config,
-		psnap:      psnap,
-		clock:      clock,
-		mapper:     ps.NewMapper(clock),
-		errs:       make(chan error, 1000),
+		ctx:            ctx,
+		cancelFunc:     cancel,
+		config:         config,
+		psnap:          psnap,
+		clock:          clock,
+		mapper:         ps.NewMapper(clock),
+		errs:           make(chan error, 1000),
+		resyncInterval: resyncInterval,
 	}
 	p.supervisor = sup
 	p.processKiller = NewProcessKiller(NewProcessKillerOS())
-	p.events = &ebpf.RingBuffer{
-		Name: probes.EventsRingBuffer,
-		RingBufferOptions: ebpf.RingBufferOptions{
-			RecordHandler:     p.ProcessEvent,
-			ErrChan:           p.errs,
-			SkipReaderStartup: true,
-		},
-	}
-	p.manager = &ebpf.Manager{Probes: probes.All(), RingBuffers: []*ebpf.RingBuffer{p.events}}
+	p.stream = newEventStream(probes.EventsRingBuffer, p.ProcessEvent, clock, &p.stats.Stream, p.errs)
+	p.manager = &ebpf.Manager{Probes: probes.All(), RingBuffers: []*ebpf.RingBuffer{p.stream.ring}}
 
 	c := pipeline.DefaultConfig(1)
 	c.Lag = pipelineLag
 	c.Slack = pipelineSlack
+	// the wall clock can be set, which must not hold up the events
+	c.Time = func(evt *event.Event) int64 { return int64(evt.BootTime) }
+	c.Clock = func() int64 { return int64(clock.Estimate()) }
 	c.Sink = p
 	c.Health = []health.Option{health.WithPressure(health.PressureConfig{Counters: p.consumerLoad})}
 	c.OnPanic = p.onSinkPanic
@@ -523,6 +540,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, sup *
 		return nil, err
 	}
 	p.pipeline.ExpvarPublish()
+	p.stats.ExpvarPublish()
 
 	return p, nil
 }

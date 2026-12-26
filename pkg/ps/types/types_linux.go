@@ -227,6 +227,14 @@ func (t *Threads) Remove(tid uint32) {
 	delete(t.tids, tid)
 }
 
+// Assign replaces the threads with the ones of the other set, which must not be used
+// afterwards.
+func (t *Threads) Assign(other *Threads) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.tids = other.tids
+}
+
 // Contains reports whether the thread belongs to the process.
 func (t *Threads) Contains(tid uint32) bool {
 	if t == nil {

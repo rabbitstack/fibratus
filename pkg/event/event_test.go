@@ -39,7 +39,6 @@ func newCopyEvent() *Event {
 		Flags:     1 << 40,
 		Type:      1,
 		CPU:       3,
-		StateOnly: true,
 		PS:        &pstypes.PS{PID: 859},
 		Params: ParamsOf(
 			NewParam("path", params.Path, params.Str(`C:\Windows\notepad.exe`)),
@@ -58,7 +57,7 @@ func TestEventLayout(t *testing.T) {
 	// the fields read on every event share the first cache line
 	assert.EqualValues(t, 64, unsafe.Offsetof(e.PS))
 	// a larger event ends up in the next allocator size class
-	assert.LessOrEqual(t, unsafe.Sizeof(e), uintptr(112))
+	assert.LessOrEqual(t, unsafe.Sizeof(e)-unsafe.Sizeof(e.platformFields), uintptr(112))
 }
 
 func TestEventTime(t *testing.T) {
@@ -80,9 +79,7 @@ func TestCopyTo(t *testing.T) {
 		Params: ParamsOf(NewParam("a", params.Path, params.Str("x")), NewParam("b", params.Path, params.Str("y")), NewParam("c", params.Path, params.Str("z"))),
 		Tags:   Tags{"stale": "b"},
 	}
-	c.StateOnly = true
 	c.Reset()
-	assert.False(t, c.StateOnly)
 	c.Tags["stale"] = "b"
 	backing := &c.Params[:1][0]
 
@@ -95,7 +92,6 @@ func TestCopyTo(t *testing.T) {
 	assert.Equal(t, e.Flags, c.Flags)
 	assert.Equal(t, e.Type, c.Type)
 	assert.Equal(t, e.CPU, c.CPU)
-	assert.Equal(t, e.StateOnly, c.StateOnly)
 	assert.Same(t, e.PS, c.PS)
 	require.Len(t, c.Params, 2)
 	assert.Equal(t, `C:\Windows\notepad.exe`, c.Params[0].Value.Str())

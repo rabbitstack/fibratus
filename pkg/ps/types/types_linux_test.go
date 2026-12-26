@@ -90,6 +90,16 @@ func TestThreads(t *testing.T) {
 	assert.Equal(t, maxThreads, threads.Len())
 }
 
+func TestAssignThreads(t *testing.T) {
+	threads := NewThreads(1, 2)
+	threads.Assign(NewThreads(3))
+	assert.Equal(t, 1, threads.Len())
+	assert.True(t, threads.Contains(3))
+	threads.Assign(NewThreads())
+	threads.Add(4)
+	assert.Equal(t, 1, threads.Len())
+}
+
 func TestNilThreads(t *testing.T) {
 	var threads *Threads
 	threads.Add(1)
