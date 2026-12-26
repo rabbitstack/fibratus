@@ -28,18 +28,22 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 )
 
+// table is indexed by the event type. The entries of the syscalls without an
+// event are empty.
 var table = [MaxEvent]Info{
-	Execve:         {Name: "execve", Category: Process, Source: RawSyscallTracepoint, Description: "Executes a program", Params: params.ExecveDescriptor},
-	Exit:           {Name: "exit", Category: Process, Source: RawSyscallTracepoint, Description: "Exit all threads in a process", Params: params.ExitDescriptor},
-	Clone:          {Name: "clone", Category: Process, Source: RawSyscallTracepoint, Description: "Creates a child process", Params: params.CloneDescriptor},
+	Execve:         {Name: "execve", Category: Process, Source: SchedTracepoint, Description: "Executes a program", Params: params.ExecveDescriptor},
+	Exit:           {Name: "exit", Category: Process, Source: SchedTracepoint, Description: "Exit all threads in a process", Params: params.ExitDescriptor},
+	ExitThread:     {Name: "exit_thread", Category: Process, Source: SchedTracepoint, Description: "Keeps the threads in the process state current. Never published to the event stream", Flags: OnlyState, Params: params.ExitThreadDescriptor},
+	Clone:          {Name: "clone", Category: Process, Source: SchedTracepoint, Description: "Creates a child process", Params: params.CloneDescriptor},
+	Chdir:          {Name: "chdir", Category: Process, Source: RawSyscallTracepoint, Description: "Keeps the working directory in the process state current. Never published to the event stream", Flags: OnlyState, Params: params.ChdirDescriptor},
 	Openat:         {Name: "openat", Category: File, Source: RawSyscallTracepoint, Description: "Opens or creates a file", Params: params.OpenatDescriptor},
 	Unlink:         {Name: "unlink", Category: File, Source: RawSyscallTracepoint, Description: "Removes a directory entry", Params: params.UnlinkDescriptor},
 	Rename:         {Name: "rename", Category: File, Source: RawSyscallTracepoint, Description: "Renames a file or directory", Params: params.RenameDescriptor},
-	Connect:        {Name: "connect", Category: Network, Source: RawSyscallTracepoint, Description: "Initiates a socket connection", Params: params.SocketDescriptor},
-	Accept:         {Name: "accept", Category: Network, Source: RawSyscallTracepoint, Description: "Accepts a socket connection", Params: params.SocketDescriptor},
+	Connect:        {Name: "connect", Category: Network, Source: RawSyscallTracepoint, Description: "Initiates a socket connection", Params: params.ConnectDescriptor},
+	Accept:         {Name: "accept", Category: Network, Source: RawSyscallTracepoint, Description: "Accepts a socket connection", Params: params.AcceptDescriptor},
 	Mmap:           {Name: "mmap", Category: Memory, Source: RawSyscallTracepoint, Description: "Maps files or devices into memory", Params: params.MmapDescriptor},
-	ProcessVMRead:  {Name: "process_vm_read", Category: Memory, Source: RawSyscallTracepoint, Description: "Reads memory from another process", Params: params.ProcessVMReadDescriptor},
-	ProcessVMWrite: {Name: "process_vm_write", Category: Memory, Source: RawSyscallTracepoint, Description: "Writes memory into another process", Params: params.ProcessVMWriteDescriptor},
+	ProcessVMRead:  {Name: "process_vm_read", Category: Memory, Source: RawSyscallTracepoint, Description: "Reads memory from another process", Params: params.ProcessVMDescriptor},
+	ProcessVMWrite: {Name: "process_vm_write", Category: Memory, Source: RawSyscallTracepoint, Description: "Writes memory into another process", Params: params.ProcessVMDescriptor},
 	Kill:           {Name: "kill", Category: Process, Source: RawSyscallTracepoint, Description: "Sends a signal to a process", Params: params.KillDescriptor},
 	Ptrace:         {Name: "ptrace", Category: Process, Source: RawSyscallTracepoint, Description: "Traces or controls another process", Params: params.PtraceDescriptor},
 	Prctl:          {Name: "prctl", Category: Process, Source: RawSyscallTracepoint, Description: "Performs a process-control operation", Params: params.PrctlDescriptor},
@@ -51,7 +55,7 @@ func GetTypesInfo() []Info {
 	// would corrupt the table which is indexed by the event type
 	t := slices.Clone(table[:])
 	t = slices.DeleteFunc(t, func(info Info) bool {
-		return info.Name == ""
+		return info.Flags&OnlyState != 0 || info.Name == ""
 	})
 	slices.SortFunc(t, func(a, b Info) int {
 		return cmp.Or(cmp.Compare(a.Category, b.Category), cmp.Compare(a.Name, b.Name))

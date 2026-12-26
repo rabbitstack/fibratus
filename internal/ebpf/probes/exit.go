@@ -22,8 +22,12 @@ package probes
 
 import "github.com/rabbitstack/fibratus/internal/ebpf"
 
+// exitProbes returns the probe that observes the end of processes and threads.
+// The exit syscalls never return, so there is nothing to attach to them.
 func exitProbes() []*ebpf.Probe {
-	return []*ebpf.Probe{
-		hook("sched_process_exit"),
-	}
+	return []*ebpf.Probe{hook("sched_process_exit")}
+}
+
+func exitSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{allOf("sched_process_exit")}
 }

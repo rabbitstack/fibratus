@@ -1,0 +1,37 @@
+/*
+ * sched_process_exec.bpf.c -- successful execution of a program
+ *
+ * The syscall exit is of little use here. The kernel resets the registers for
+ * the new program, and even rewrites the number of the syscall if a 64-bit
+ * process runs a 32-bit program. The tracepoint fires before the new program
+ * gets to run, so there was no chance to alter the arguments. It also covers
+ * the programs started by the kernel itself.
+ */
+
+#include <helpers/arena.h>
+#include <helpers/common.h>
+#include <helpers/image.h>
+#include <helpers/syscall.h>
+
+SEC("tp_btf/sched_process_exec")
+int BPF_PROG(sched_process_exec, struct task_struct *p, pid_t old_pid,
+             struct linux_binprm *bprm)
+{
+  struct task_struct *task = bpf_get_current_task_btf();
+  struct pt_regs *regs     = (struct pt_regs *)bpf_task_pt_regs(task);
+  u32 nr                   = syscall__native_nr(task, regs);
+  struct arena *arena;
+
+  if (nr != NR_EXECVEAT)
+    nr = NR_EXECVE;
+
+  arena = arena__get(EVT_EXECVE);
+  if (!arena)
+    return 0;
+
+  /* === Parameter 1: exe, parameter 2: cmdline ============================ */
+  arena__store_image(arena, task, task, true, false);
+
+  arena__submit_event(arena, task, EVT_EXECVE, nr, 0);
+  return 0;
+}

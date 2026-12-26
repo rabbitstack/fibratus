@@ -66,28 +66,35 @@ func TestProbesMatchObject(t *testing.T) {
 }
 
 func TestSelectors(t *testing.T) {
-	declared := make(map[ebpf.ProbeIdentificationPair]bool)
-	for _, p := range All() {
-		declared[p.ProbeIdentificationPair] = true
-	}
-	pairs := func(syscalls ...uint32) []ebpf.ProbeIdentificationPair {
+	pairs := func(types ...uint16) []ebpf.ProbeIdentificationPair {
 		var pairs []ebpf.ProbeIdentificationPair
-		for _, s := range Selectors(syscalls) {
+		for _, s := range Selectors(types...) {
 			pairs = append(pairs, s.Pairs()...)
-		}
-		for _, id := range pairs {
-			assert.True(t, declared[id], "unknown probe %s", id)
 		}
 		return pairs
 	}
 
 	lifecycle := pairs()
-	assert.Contains(t, lifecycle, TaskIterator)
-	assert.Contains(t, lifecycle, pair("sched_process_fork"))
-	selected := pairs(unix.SYS_OPENAT, unix.SYS_TKILL)
-	assert.Equal(t, append(lifecycle,
-		ebpf.ProbeIdentificationPair{UID: "tkill", EBPFFuncName: "sys_kill"},
-		ebpf.ProbeIdentificationPair{UID: "openat", EBPFFuncName: "sys_openat"}), selected)
+	assert.ElementsMatch(t, []ebpf.ProbeIdentificationPair{
+		TaskIterator, pair("sys_exit_dispatch"), pair("sys_chdir"), pair("sys_fchdir"),
+		pair("sched_process_fork"), pair("sched_process_exec"), pair("sched_process_exit"),
+	}, lifecycle)
+	assert.Equal(t, append(lifecycle, pair("sys_unlink"), pair("sys_unlinkat"), pair("security_path_unlink")),
+		pairs(unix.SYS_UNLINK))
+	assert.Equal(t, lifecycle, pairs(unix.SYS_READ), "there is no event for the syscall")
+
+	// the selectors have to refer to the declared probes, and reach all of them
+	selected := make(map[ebpf.ProbeIdentificationPair]bool)
+	for typ := range selectors {
+		for _, id := range pairs(typ) {
+			selected[id] = true
+		}
+	}
+	declared := make(map[ebpf.ProbeIdentificationPair]bool)
+	for _, p := range All() {
+		declared[p.ProbeIdentificationPair] = true
+	}
+	assert.Equal(t, declared, selected)
 }
 
 func TestMapSpecEditors(t *testing.T) {

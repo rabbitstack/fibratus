@@ -4,53 +4,82 @@
 #include <bpf/bpf_endian.h>
 #include <helpers/arena.h>
 #include <helpers/common.h>
+#include <helpers/syscall.h>
 #include <helpers/task.h>
 
 /*
  * sock.h -- describe the endpoints of a socket.
- *
- * Layout: u16 address family, followed by
- *   AF_INET:  local address (4 bytes), u16 local port,
- *             remote address (4 bytes), u16 remote port
- *   AF_INET6: same, with 16 byte addresses
- *   AF_UNIX:  string. Abstract names start with '@'
- * Nothing follows for other families. Ports are in host byte order.
  */
 
-/* Socket address passed by the user. */
-union user_sockaddr
+struct endpoint
 {
-  u16 family;
-  struct sockaddr_in in;
-  struct sockaddr_in6 in6;
-  struct sockaddr_un un;
+  struct in6_addr addr; /* IPv4 addresses take the first 4 bytes */
+  u16 port;             /* host byte order */
 };
 
-static __always_inline void read_user_sockaddr(union user_sockaddr *addr,
-                                               unsigned long ptr, u32 len)
+/*
+ * The argument of a socket syscall. Old 32-bit programs make all of them
+ * through socketcall, which gets a pointer to the actual arguments.
+ */
+static __always_inline u64 sock__arg(const struct syscall *sc, int index)
 {
-  __builtin_memset(addr, 0, sizeof(*addr));
-  if (!ptr || len < sizeof(addr->family))
-    return;
-  if (len > sizeof(*addr))
-    len = sizeof(*addr);
-  barrier_var(len);
-  len &= 127;
-  if (len > sizeof(*addr))
-    return;
-  bpf_probe_read_user(addr, len, (const void *)ptr);
+  if (sc->ia32 && (u32)sc->regs->orig_ax == NR_IA32_SOCKETCALL)
+    return read_user_ptr(syscall__arg(sc, 1), index, true);
+  return syscall__arg(sc, index);
 }
 
-#define PUSH_IP_PARAM(arena, addr)                                            \
-  do                                                                          \
-  {                                                                           \
-    u32 __pos = arena__pos(arena);                                            \
-    __builtin_memcpy(&(arena)->data[__pos], &(addr), sizeof(addr));           \
-    (arena)->pos = __pos + sizeof(addr);                                      \
-  }                                                                           \
-  while (0)
+static __always_inline u16 sock__family(struct sock *sk)
+{
+  return BPF_CORE_READ(sk, __sk_common.skc_family);
+}
 
-/* Appends the name of a UNIX socket from a buffer in kernel memory. */
+static __always_inline void sock__local(struct sock *sk, struct endpoint *ep)
+{
+  if (sock__family(sk) == AF_INET6)
+    BPF_CORE_READ_INTO(&ep->addr, sk, __sk_common.skc_v6_rcv_saddr);
+  else
+    ep->addr.in6_u.u6_addr32[0] = BPF_CORE_READ(sk, __sk_common.skc_rcv_saddr);
+  ep->port = BPF_CORE_READ(sk, __sk_common.skc_num);
+}
+
+static __always_inline void sock__remote(struct sock *sk, struct endpoint *ep)
+{
+  if (sock__family(sk) == AF_INET6)
+    BPF_CORE_READ_INTO(&ep->addr, sk, __sk_common.skc_v6_daddr);
+  else
+    ep->addr.in6_u.u6_addr32[0] = BPF_CORE_READ(sk, __sk_common.skc_daddr);
+  ep->port = bpf_ntohs(BPF_CORE_READ(sk, __sk_common.skc_dport));
+}
+
+/* == parameters ========================================================= */
+
+/*
+ * Appends the address and the port of an endpoint. Families other than AF_INET
+ * and AF_INET6 have no endpoints, so there is nothing to append.
+ */
+static __always_inline void
+arena__store_endpoint_params(struct arena *arena, u16 family,
+                             const struct endpoint *ep)
+{
+  const u32 *addr = ep->addr.in6_u.u6_addr32;
+
+  if (family == AF_INET)
+    arena__store_u32_param(arena, addr[0]);
+  else if (family == AF_INET6)
+  {
+    arena__store_u64_param(arena, (u64)addr[1] << 32 | addr[0]);
+    arena__store_u64_param(arena, (u64)addr[3] << 32 | addr[2]);
+  }
+  else
+    return;
+
+  arena__store_u16_param(arena, ep->port);
+}
+
+/*
+ * Appends the name of a UNIX socket from a buffer in kernel memory. Abstract
+ * names start with NUL, which is rendered as '@'.
+ */
 static __always_inline void
 arena__store_sun_path_param(struct arena *arena, const char *path, u32 len)
 {
@@ -88,9 +117,13 @@ arena__store_sun_path_param(struct arena *arena, const char *path, u32 len)
   arena->pos = pos + (u32)n;
 }
 
+/*
+ * Appends the name the UNIX socket is bound to. The address given by the
+ * caller steps in if the socket is missing or not bound.
+ */
 static __always_inline void
-arena__store_unix_addr_param(struct arena *arena, struct sock *sk,
-                             const union user_sockaddr *fallback, u32 addrlen)
+arena__store_unix_path_param(struct arena *arena, struct sock *sk,
+                             const union sockaddr_any *fallback, u32 addrlen)
 {
   struct unix_address *addr = NULL;
 
@@ -113,75 +146,6 @@ arena__store_unix_addr_param(struct arena *arena, struct sock *sk,
     return;
   }
   arena__store_empty_param(arena);
-}
-
-/**
- * @brief Append the local and the remote endpoint of the socket. The kernel
- * socket is the source of truth. The remote address given by the caller only
- * fills in when the socket doesn't have one, such as after a failed connect.
- *
- * @param unix_sk socket that holds the interesting UNIX address
- * @param remote address passed to connect(2), or NULL
- */
-static __always_inline void
-arena__store_sock_param(struct arena *arena, struct sock *sk,
-                        struct sock *unix_sk,
-                        const union user_sockaddr *remote, u32 addrlen)
-{
-  u16 family = 0;
-  u16 lport = 0, rport = 0;
-
-  if (sk)
-  {
-    family = BPF_CORE_READ(sk, __sk_common.skc_family);
-    lport  = BPF_CORE_READ(sk, __sk_common.skc_num);
-    rport  = bpf_ntohs(BPF_CORE_READ(sk, __sk_common.skc_dport));
-  }
-  else if (remote)
-    family = remote->family;
-
-  arena__store_u16_param(arena, family);
-
-  if (family == AF_INET)
-  {
-    u32 laddr = 0, raddr = 0;
-
-    if (sk)
-    {
-      laddr = BPF_CORE_READ(sk, __sk_common.skc_rcv_saddr);
-      raddr = BPF_CORE_READ(sk, __sk_common.skc_daddr);
-    }
-    if (!rport && remote && remote->family == AF_INET)
-    {
-      raddr = remote->in.sin_addr.s_addr;
-      rport = bpf_ntohs(remote->in.sin_port);
-    }
-    PUSH_IP_PARAM(arena, laddr);
-    arena__store_u16_param(arena, lport);
-    PUSH_IP_PARAM(arena, raddr);
-    arena__store_u16_param(arena, rport);
-  }
-  else if (family == AF_INET6)
-  {
-    struct in6_addr laddr = {}, raddr = {};
-
-    if (sk)
-    {
-      BPF_CORE_READ_INTO(&laddr, sk, __sk_common.skc_v6_rcv_saddr);
-      BPF_CORE_READ_INTO(&raddr, sk, __sk_common.skc_v6_daddr);
-    }
-    if (!rport && remote && remote->family == AF_INET6)
-    {
-      raddr = remote->in6.sin6_addr;
-      rport = bpf_ntohs(remote->in6.sin6_port);
-    }
-    PUSH_IP_PARAM(arena, laddr);
-    arena__store_u16_param(arena, lport);
-    PUSH_IP_PARAM(arena, raddr);
-    arena__store_u16_param(arena, rport);
-  }
-  else if (family == AF_UNIX)
-    arena__store_unix_addr_param(arena, unix_sk, remote, addrlen);
 }
 
 #endif /* SOCK_H */

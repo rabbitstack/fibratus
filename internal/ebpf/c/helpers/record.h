@@ -1,0 +1,49 @@
+#ifndef RECORD_H
+#define RECORD_H
+
+#include <definitions/events.h>
+#include <helpers/common.h>
+#include <helpers/task.h>
+
+/*
+ * record.h -- fill in the header and the task context shared by all records.
+ */
+
+#define RECORD_PREFIX_LEN (sizeof(struct event_hdr) + sizeof(struct task_ctx))
+
+static __always_inline void record__init_header(struct event_hdr *hdr,
+                                                struct task_struct *task,
+                                                enum event_type type, u16 nr,
+                                                s64 ret, u32 len)
+{
+  hdr->ts      = bpf_ktime_get_boot_ns();
+  hdr->ret     = ret;
+  hdr->pid     = task->tgid;
+  hdr->tid     = task->pid;
+  hdr->ppid    = extract__ppid(task);
+  hdr->len     = len;
+  hdr->image   = 0;
+  hdr->type    = type;
+  hdr->syscall = nr;
+  hdr->cpu     = bpf_get_smp_processor_id();
+  hdr->flags   = 0;
+}
+
+static __always_inline void record__init_task(struct task_ctx *ctx,
+                                              struct task_struct *task)
+{
+  const struct cred *cred = task->cred;
+  const u64 *comm         = (const void *)&task->comm;
+
+  ctx->start_boottime = extract__start_boottime(task);
+  ctx->uid            = cred->uid.val;
+  ctx->gid            = cred->gid.val;
+  ctx->euid           = cred->euid.val;
+  ctx->egid           = cred->egid.val;
+
+  _Static_assert(COMM_LEN == 2 * sizeof(u64), "comm size");
+  ((u64 *)ctx->comm)[0] = comm[0];
+  ((u64 *)ctx->comm)[1] = comm[1];
+}
+
+#endif /* RECORD_H */

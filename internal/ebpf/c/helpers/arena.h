@@ -3,34 +3,22 @@
 
 #include <definitions/events.h>
 #include <helpers/common.h>
-#include <helpers/context.h>
+#include <helpers/record.h>
 #include <maps/maps.h>
 
 /*
- * arena.h -- assemble and emit variable-size events.
+ * arena.h -- assemble and emit records of a variable size.
+ *
+ * The parameters come first. The header and the task context are only filled
+ * in when the record is submitted, so a record that turns out to be unwanted
+ * costs little.
  *
  * Every arena__store_* function appends exactly one parameter, even if its
  * value can't be read. Skipping a parameter would shift everything behind it
- * and corrupt the event on the decoding side.
+ * and corrupt the record on the decoding side.
  */
 
 #define USER_PAGE_SIZE 4096
-
-/* Offset of the next write. The parameters of any event add up to less than
- * ARENA_SIZE, so the mask never alters the value. It only makes the bound
- * visible to the verifier. */
-static __always_inline u32 arena__pos(struct arena *arena)
-{
-  u32 pos = arena->pos;
-
-  barrier_var(pos);
-  return pos & (ARENA_SIZE - 1);
-}
-
-static __always_inline void arena__set_flag(struct arena *arena, u32 flag)
-{
-  arena->hdr.flags |= flag;
-}
 
 /* == acquisition ======================================================== */
 
@@ -40,8 +28,33 @@ static __always_inline struct arena *arena__try_get(u32 slot)
 
   if (!arena || __sync_val_compare_and_swap(&arena->in_use, 0, 1))
     return NULL;
-  arena->slot = slot;
-  arena->pos  = 0;
+  arena->slot  = slot;
+  arena->pos   = RECORD_PREFIX_LEN;
+  arena->image = 0;
+  arena->flags = 0;
+  return arena;
+}
+
+/* Returns an arena, or NULL if all of this CPU are taken. */
+static __always_inline struct arena *arena__acquire(void)
+{
+  u32 slot            = 1 + bpf_get_smp_processor_id() * ARENAS_PER_CPU;
+  struct arena *arena = arena__try_get(slot);
+
+  return arena ? arena : arena__try_get(slot + 1);
+}
+
+/*
+ * Returns an arena that is ready to accept the parameters of the event. It
+ * must be handed to arena__submit_event() or arena__put(). Without an arena,
+ * the event is lost and accounted for.
+ */
+static __always_inline struct arena *arena__get(enum event_type type)
+{
+  struct arena *arena = arena__acquire();
+
+  if (!arena)
+    stats__arena_busy(type);
   return arena;
 }
 
@@ -50,82 +63,76 @@ static __always_inline void arena__put(struct arena *arena)
   __sync_lock_test_and_set(&arena->in_use, 0);
 }
 
-static __always_inline void arena__init(struct arena *arena,
-                                        struct task_struct *task,
-                                        event_type type, s64 ret)
-{
-  init__event_header(&arena->hdr, task, type, ret, 0);
-  init__task_ctx(&arena->task, task);
-  arena->pos = shared_size__prefix();
-}
+/* == submission ========================================================= */
 
-/**
- * @brief Start a variable-size event about the given task.
- *
- * @return the arena ready to accept parameters, or NULL if none is available.
- * It must be handed to arena__submit_event().
- */
-static __always_inline struct arena *
-arena__get_and_store(struct task_struct *task, event_type type, s64 ret)
-{
-  u32 slot = 1 + bpf_get_smp_processor_id() * ARENAS_PER_CPU;
-  struct arena *arena;
-
-  stats__account_attempt(type);
-
-  arena = arena__try_get(slot);
-  if (!arena)
-    arena = arena__try_get(slot + 1);
-  if (!arena)
-  {
-    stats__account_arena_busy();
-    return NULL;
-  }
-
-  arena__init(arena, task, type, ret);
-  return arena;
-}
-
-/* Patch the final length into the header and return it. */
-static __always_inline u32 arena__finalize(struct arena *arena)
+/* Fills in everything that precedes the parameters. Returns the total size. */
+static __always_inline u32 arena__finalize(struct arena *arena,
+                                           struct task_struct *task,
+                                           enum event_type type, u16 nr,
+                                           s64 ret)
 {
   u32 len = arena->pos;
 
-  arena->hdr.len = len;
+  record__init_header(&arena->hdr, task, type, nr, ret, len);
+  record__init_task(&arena->task, task);
+  arena->hdr.image = arena->image;
+  arena->hdr.flags = arena->flags;
   return len;
 }
 
-/**
- * @brief Copy the event into the ring buffer and release the arena.
- */
-static __always_inline void arena__submit_event(struct arena *arena)
+/* Copies the record into the ring buffer and releases the arena. */
+static __always_inline void arena__submit_event(struct arena *arena,
+                                                struct task_struct *task,
+                                                enum event_type type, u16 nr,
+                                                s64 ret)
 {
-  u32 type = arena->hdr.type;
-  u32 len  = arena__finalize(arena);
+  u32 len = arena__finalize(arena, task, type, nr, ret);
 
   barrier_var(len);
   if (len > ARENA_SIZE
-      || bpf_ringbuf_output(maps__get_ringbuf_map(), arena->data, len, 0))
-    stats__account_drop(type);
+      || bpf_ringbuf_output(&events,
+                            arena->data,
+                            len,
+                            maps__wakeup_flags(arena->hdr.ts)))
+    stats__ringbuf_full(type);
 
   arena__put(arena);
 }
 
 /* == scalars ============================================================ */
 
-#define DEFINE_ARENA_STORE(name, type)                                        \
+/*
+ * Offset of the next write. The parameters of any record add up to less than
+ * ARENA_SIZE, so the mask never alters the value. It only makes the bound
+ * visible to the verifier.
+ */
+static __always_inline u32 arena__pos(struct arena *arena)
+{
+  u32 pos = arena->pos;
+
+  barrier_var(pos);
+  return pos & (ARENA_SIZE - 1);
+}
+
+/*
+ * The parameters are not aligned, which is fine on x86-64. The compiler would
+ * store them byte by byte if it knew, hence the detour through a void pointer.
+ */
+#define DEFINE_ARENA_STORE(type)                                              \
   static __always_inline void                                                 \
-  arena__store_##name##_param(struct arena *arena, type param)                \
+  arena__store_##type##_param(struct arena *arena, type param)                \
   {                                                                           \
-    u32 pos = arena__pos(arena);                                              \
-    __builtin_memcpy(&arena->data[pos], &param, sizeof(param));               \
-    arena->pos = pos + sizeof(param);                                         \
+    u32 pos   = arena__pos(arena);                                            \
+    void *dst = &arena->data[pos];                                            \
+                                                                              \
+    *(type *)dst = param;                                                     \
+    arena->pos   = pos + sizeof(param);                                       \
   }
 
-DEFINE_ARENA_STORE(u16, u16)
-DEFINE_ARENA_STORE(u32, u32)
-DEFINE_ARENA_STORE(s32, s32)
-DEFINE_ARENA_STORE(u64, u64)
+DEFINE_ARENA_STORE(u16)
+DEFINE_ARENA_STORE(u32)
+DEFINE_ARENA_STORE(s32)
+DEFINE_ARENA_STORE(u64)
 
 /* == strings ============================================================ */
 
@@ -137,40 +144,70 @@ static __always_inline void arena__store_empty_param(struct arena *arena)
   arena->pos       = pos + 1;
 }
 
-/**
- * @brief Append the NUL-terminated string at a user address.
+/*
+ * Accounts for a string that a helper has written at `pos`, given the return
+ * value of the helper. An empty string takes the place of an unreadable one.
  */
-static __always_inline void arena__store_user_str_param(struct arena *arena,
-                                                        unsigned long ptr)
+static __always_inline void arena__commit_str(struct arena *arena, u32 pos,
+                                              long n, const u32 cap)
 {
-  u32 pos = arena__pos(arena);
-  long n  = 0;
-
-  if (ptr)
-    n = bpf_probe_read_user_str(&arena->data[pos],
-                                PATH_BUF_LEN,
-                                (const void *)ptr);
-
   if (n <= 0)
   {
-    if (n < 0)
-      arena__set_flag(arena, EVT_FLAG_UNREADABLE);
+    arena->flags |= EVT_FLAG_UNREADABLE;
     arena__store_empty_param(arena);
     return;
   }
-  if (n == PATH_BUF_LEN)
-    arena__set_flag(arena, EVT_FLAG_TRUNCATED);
+  if (n == cap)
+    arena->flags |= EVT_FLAG_TRUNCATED;
   arena->pos = pos + (u32)n;
+}
+
+/* Appends the NUL-terminated string found at the user address. */
+static __always_inline void arena__store_user_str_param(struct arena *arena,
+                                                        u64 ptr)
+{
+  u32 pos = arena__pos(arena);
+
+  if (!ptr)
+  {
+    arena__store_empty_param(arena);
+    return;
+  }
+  arena__commit_str(arena,
+                    pos,
+                    bpf_probe_read_user_str(&arena->data[pos],
+                                            PATH_BUF_LEN,
+                                            (const void *)ptr),
+                    PATH_BUF_LEN);
 }
 
 /* == blobs ============================================================== */
 
-/**
- * @brief Append the user memory between start and end, such as the argument
- * and environment areas of a process. It is read page by page, so a page that
+/* Reserves room for the length and returns the position of the content. */
+static __always_inline u32 arena__begin_blob(struct arena *arena)
+{
+  arena__store_u16_param(arena, 0);
+  return arena->pos;
+}
+
+/* Fills in the length of the blob whose content starts at `pos`. */
+static __always_inline void arena__end_blob(struct arena *arena, u32 pos)
+{
+  u16 len = arena->pos - pos;
+  void *dst;
+
+  pos -= sizeof(len);
+  barrier_var(pos);
+  dst         = &arena->data[pos & (ARENA_SIZE - 1)];
+  *(u16 *)dst = len;
+}
+
+/*
+ * Appends the user memory between start and end, such as the argument and
+ * environment areas of a process. It is read page by page, so a page that
  * can't be read doesn't cost the ones in front of it.
  *
- * @param remote if set, the memory belongs to the given task instead of the
+ * If `remote` is set, the memory belongs to the given task instead of the
  * current one. Only sleepable programs may ask for that.
  */
 static __always_inline void
@@ -178,18 +215,16 @@ arena__store_user_range_param(struct arena *arena, struct task_struct *task,
                               u64 start, u64 end, const u32 cap,
                               const bool remote)
 {
-  u32 len_pos = arena__pos(arena);
-  u32 total   = 0;
-  u32 done    = 0;
+  u32 blob  = arena__begin_blob(arena);
+  u32 total = 0;
+  u32 done  = 0;
   int i;
-
-  arena__store_u32_param(arena, 0); /* patched below */
 
   if (start && end > start)
   {
     if (end - start > cap)
     {
-      arena__set_flag(arena, EVT_FLAG_TRUNCATED);
+      arena->flags |= EVT_FLAG_TRUNCATED;
       total = cap;
     }
     else
@@ -209,9 +244,13 @@ arena__store_user_range_param(struct arena *arena, struct task_struct *task,
     if (chunk > total - done)
       chunk = total - done;
     pos = arena__pos(arena);
+    /*
+     * Never alters the value, which is between one and the size of a page. A
+     * comparison wouldn't do, since kernels before 6.6 forget its outcome if
+     * the compiler moves the value to the stack.
+     */
     barrier_var(chunk);
-    if (chunk == 0 || chunk > USER_PAGE_SIZE)
-      break;
+    chunk = ((chunk - 1) & (USER_PAGE_SIZE - 1)) + 1;
 
     if (remote)
       err = bpf_copy_from_user_task(&arena->data[pos],
@@ -223,14 +262,14 @@ arena__store_user_range_param(struct arena *arena, struct task_struct *task,
       err = bpf_probe_read_user(&arena->data[pos], chunk, (const void *)addr);
     if (err)
     {
-      arena__set_flag(arena, EVT_FLAG_UNREADABLE);
+      arena->flags |= EVT_FLAG_UNREADABLE;
       break;
     }
     arena->pos = pos + chunk;
     done += chunk;
   }
 
-  __builtin_memcpy(&arena->data[len_pos], &done, sizeof(done));
+  arena__end_blob(arena, blob);
 }
 
 #endif /* ARENA_H */

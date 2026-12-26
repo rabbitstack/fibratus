@@ -25,10 +25,20 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// renameProbes returns the probes of the rename family of syscalls. The hook
+// supplies the paths that the kernel has resolved.
 func renameProbes() []*ebpf.Probe {
 	return []*ebpf.Probe{
-		onSyscallExit("rename", unix.SYS_RENAME, "sys_rename"),
-		onSyscallExit("renameat", unix.SYS_RENAMEAT, "sys_renameat"),
-		onSyscallExit("renameat2", unix.SYS_RENAMEAT2, "sys_renameat2"),
+		onSyscallExit("rename", unix.SYS_RENAME),
+		onSyscallExit("renameat", unix.SYS_RENAMEAT),
+		onSyscallExit("renameat2", unix.SYS_RENAMEAT2),
+		hook("security_path_rename"),
+	}
+}
+
+func renameSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{
+		allOf("sys_rename", "sys_renameat", "sys_renameat2"),
+		bestEffort("security_path_rename"),
 	}
 }

@@ -59,7 +59,7 @@ func (i Info) ParamCount() int { return len(i.Params) }
 func AllTypes() []Type {
 	types := make([]Type, 0)
 	for i := range table {
-		if Type(i) == Unknown {
+		if Type(i) == Unknown || table[i].Name == "" {
 			continue
 		}
 		types = append(types, Type(i))

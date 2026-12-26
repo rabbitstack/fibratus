@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
+	"github.com/rabbitstack/fibratus/pkg/event"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 )
 
@@ -37,46 +38,40 @@ type Mapper struct {
 // NewMapper creates a mapper that converts kernel timestamps with the clock.
 func NewMapper(clock *ebpf.Clock) *Mapper { return &Mapper{clock: clock} }
 
-// Proc builds the process state from the records that carry a process image,
-// which are produced when a process is created, executes a program or is visited
-// by the task iterator. The parent is the current parent of the process and it
-// is not linked. Nothing in the state aliases the record.
+// Proc builds the process state from a record that carries the image of the
+// process. That is the case when a process is created, executes a program or is
+// visited by the task iterator. The parent is the current parent of the process
+// and it is not linked. Nothing in the state aliases the record.
 func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
-	cur := r.Params()
-
-	switch r.Header.Type {
-	case ebpf.RecordFork:
-		if r.Header.PID != r.Header.TID {
-			return nil, fmt.Errorf("record describes thread %d of process %d", r.Header.TID, r.Header.PID)
-		}
-		cur.Fork()
-	case ebpf.RecordExec, ebpf.RecordProcess:
-	default:
-		return nil, fmt.Errorf("record type %d carries no process image", r.Header.Type)
-	}
-
-	img := cur.Image()
-	if err := cur.Err(); err != nil {
-		return nil, fmt.Errorf("decoding image of process %d: %w", r.Header.PID, err)
+	if r.Header.Image == 0 {
+		return nil, fmt.Errorf("record type %d of process %d carries no image", r.Header.Type, r.Header.PID)
 	}
 
 	proc := &pstypes.PS{
 		PID:           r.Header.PID,
-		Ppid:          r.Task.PPID,
+		Ppid:          r.Header.PPID,
 		Name:          r.Task.Comm(),
-		Exe:           img.Exe,
-		Cwd:           img.Cwd,
-		Args:          img.Args,
-		Cmdline:       strings.Join(img.Args, " "),
-		Envs:          envs(img.Envs),
 		UID:           r.Task.UID,
 		GID:           r.Task.GID,
-		CapEffective:  img.CapEffective,
 		StartBootTime: r.Task.StartBootTime,
 		StartTime:     m.clock.Time(r.Task.StartBootTime),
 		Threads:       make(map[uint32]pstypes.Thread),
 	}
-	if r.Header.Type == ebpf.RecordExec {
+
+	// the order is given by arena__store_image in the C source
+	cur := event.NewCursor(r, r.Header.Image)
+	proc.Exe = cur.Str()
+	proc.Args = cur.Strs()
+	proc.Cwd = cur.Str()
+	proc.CapEffective = cur.U64()
+	proc.SensorPID = cur.U32()
+	proc.Envs = envs(cur.Strs())
+	if err := cur.Err(); err != nil {
+		return nil, fmt.Errorf("decoding image of process %d: %w", r.Header.PID, err)
+	}
+
+	proc.Cmdline = strings.Join(proc.Args, " ")
+	if event.Type(r.Header.Type) == event.Execve {
 		proc.ExecBootTime = r.Header.Timestamp
 	}
 

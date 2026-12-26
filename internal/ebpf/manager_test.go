@@ -141,29 +141,31 @@ func TestLayoutMatchesObject(t *testing.T) {
 	size, hdr := offsets("event_hdr")
 	assert.Equal(t, uint32(headerSize), size)
 	assert.Equal(t, map[string]uint32{
-		"ts": 0, "ret": 8, "pid": 16, "tid": 20, "type": 24, "cpu": 28, "flags": 32, "len": 36,
+		"ts": 0, "ret": 8, "pid": 16, "tid": 20, "ppid": 24, "len": 28, "image": 30,
+		"type": 32, "syscall": 34, "cpu": 36, "flags": 38,
 	}, hdr)
 
 	size, task := offsets("task_ctx")
 	assert.Equal(t, uint32(taskSize), size)
 	assert.Equal(t, map[string]uint32{
-		"cgroup_id": 0, "start_boottime": 8, "ppid": 16, "uid": 20, "gid": 24,
-		"euid": 28, "egid": 32, "comm": 36, "loginuid": 52,
+		"start_boottime": 0, "uid": 8, "gid": 12, "euid": 16, "egid": 20, "comm": 24,
 	}, task)
 
-	size, _ = offsets("stats")
-	assert.Equal(t, uint32(unsafe.Sizeof(kernelStats{})), size)
+	size, stats := offsets("stats")
+	assert.Equal(t, uint32(unsafe.Sizeof(Stats{})), size)
+	assert.Equal(t, map[string]uint32{
+		"ringbuf_full": uint32(unsafe.Offsetof(Stats{}.RingbufFull)),
+		"arena_busy":   uint32(unsafe.Offsetof(Stats{}.ArenaBusy)),
+		"state_lost":   uint32(unsafe.Offsetof(Stats{}.StateLost)),
+	}, stats)
 	assert.Contains(t, spec.Maps, statsMap)
 
-	var types *btf.Enum
-	require.NoError(t, spec.Types.TypeByName("custom_event_type", &types))
-	values := make(map[string]uint32)
-	for _, v := range types.Values {
-		values[v.Name] = uint32(v.Value)
+	var enum *btf.Enum
+	require.NoError(t, spec.Types.TypeByName("event_type", &enum))
+	types := make(map[string]uint16, len(enum.Values))
+	for _, v := range enum.Values {
+		types[v.Name] = uint16(v.Value)
 	}
-	assert.Equal(t, map[string]uint32{
-		"EVT_PROC_EXIT": RecordProcessExit, "EVT_THREAD_EXIT": RecordThreadExit,
-		"EVT_FORK": RecordFork, "EVT_EXEC": RecordExec,
-		"EVT_TASK_PROC": RecordProcess, "EVT_TASK_THREAD": RecordThread, "EVT_MAX": maxRecord,
-	}, values)
+	assert.Equal(t, RecordProcess, types["EVT_TASK_PROCESS"])
+	assert.Equal(t, RecordThread, types["EVT_TASK_THREAD"])
 }

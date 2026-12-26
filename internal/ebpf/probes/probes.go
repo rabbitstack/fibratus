@@ -26,15 +26,21 @@ package probes
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	cebpf "github.com/cilium/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf"
+	"github.com/rabbitstack/fibratus/internal/ebpf/kernel"
+	"golang.org/x/sys/unix"
 )
 
 const (
 	// EventsRingBuffer is the ring buffer that carries the records of all
 	// programs.
-	EventsRingBuffer = "ringbuf"
+	EventsRingBuffer = "events"
+	// ReportSensor is the boolean constant that makes the programs report what
+	// the sensor itself does. Its processes are always reported.
+	ReportSensor = "report_sensor"
 
 	arenasMap = "arenas"
 
@@ -66,29 +72,46 @@ func All() []*ebpf.Probe {
 	)
 }
 
-// Selectors returns the selectors of the probes that observe the given syscalls.
-// The probes the process state depends on are always part of them.
-func Selectors(syscalls []uint32) []ebpf.ProbesSelector {
-	selectors := []ebpf.ProbesSelector{lifecycle()}
-	for _, p := range All() {
-		for _, r := range p.TailCalls {
-			if r.ProgArrayName == syscallExitTable && slices.Contains(syscalls, r.Key) {
-				selectors = append(selectors, &ebpf.ProbeSelector{ProbeIdentificationPair: p.ProbeIdentificationPair})
-			}
-		}
-	}
-	return selectors
+// selectors holds the selectors of the probes that report an event type. The
+// types are the numbers of the syscalls the events are named after.
+var selectors = map[uint16]func() []ebpf.ProbesSelector{
+	unix.SYS_ACCEPT:            acceptSelectors,
+	unix.SYS_CHDIR:             chdirSelectors,
+	unix.SYS_CLONE:             cloneSelectors,
+	unix.SYS_CONNECT:           connectSelectors,
+	unix.SYS_EXECVE:            execSelectors,
+	unix.SYS_EXIT:              exitSelectors,
+	unix.SYS_EXIT_GROUP:        exitSelectors,
+	unix.SYS_KILL:              killSelectors,
+	unix.SYS_MMAP:              mmapSelectors,
+	unix.SYS_OPENAT:            openSelectors,
+	unix.SYS_PRCTL:             prctlSelectors,
+	unix.SYS_PROCESS_VM_READV:  processVMReadSelectors,
+	unix.SYS_PROCESS_VM_WRITEV: processVMWriteSelectors,
+	unix.SYS_PTRACE:            ptraceSelectors,
+	unix.SYS_RENAME:            renameSelectors,
+	unix.SYS_UNLINK:            unlinkSelectors,
 }
 
-// lifecycle selects the probes that keep the process state current.
-func lifecycle() ebpf.ProbesSelector {
-	return &ebpf.AllOf{Selectors: []ebpf.ProbesSelector{
-		&ebpf.ProbeSelector{ProbeIdentificationPair: pair("sched_process_fork")},
-		&ebpf.ProbeSelector{ProbeIdentificationPair: pair("sched_process_exec")},
-		&ebpf.ProbeSelector{ProbeIdentificationPair: pair("sched_process_exit")},
-		&ebpf.ProbeSelector{ProbeIdentificationPair: pair(syscallExitDispatcher)},
-		&ebpf.ProbeSelector{ProbeIdentificationPair: TaskIterator},
-	}}
+// Selectors returns the selectors of the probes that report the given event
+// types. The probes that keep the process state current are always part of them.
+func Selectors(eventTypes ...uint16) []ebpf.ProbesSelector {
+	s := lifecycleSelectors()
+	for _, typ := range eventTypes {
+		if fn := selectors[typ]; fn != nil {
+			s = append(s, fn()...)
+		}
+	}
+	return s
+}
+
+// lifecycleSelectors returns the selectors of the probes the process state
+// depends on.
+func lifecycleSelectors() []ebpf.ProbesSelector {
+	return append([]ebpf.ProbesSelector{
+		allOf(syscallExitDispatcher, TaskIterator.EBPFFuncName),
+		allOf("sched_process_fork", "sched_process_exec", "sched_process_exit"),
+	}, chdirSelectors()...)
 }
 
 // MapSpecEditors returns the editors of the maps whose size depends on the host.
@@ -102,6 +125,19 @@ func MapSpecEditors() (map[string]ebpf.MapSpecEditor, error) {
 	}, nil
 }
 
+// ExcludedFunctions returns the eBPF functions that hook a function the kernel
+// was built without. Attempting to load them would fail.
+func ExcludedFunctions() ([]string, error) {
+	var hooks []string
+	for _, p := range All() {
+		// the hooks go by the name of the kernel function
+		if strings.HasPrefix(p.EBPFFuncName, "security_") {
+			hooks = append(hooks, p.EBPFFuncName)
+		}
+	}
+	return kernel.MissingFunctions(hooks...)
+}
+
 // pair returns the identification pair of a function that has a single probe.
 func pair(fn string) ebpf.ProbeIdentificationPair {
 	return ebpf.ProbeIdentificationPair{EBPFFuncName: fn}
@@ -111,4 +147,23 @@ func pair(fn string) ebpf.ProbeIdentificationPair {
 // section.
 func hook(fn string) *ebpf.Probe {
 	return &ebpf.Probe{ProbeIdentificationPair: pair(fn)}
+}
+
+// allOf selects the probes of the given functions, all of which must be running.
+func allOf(fns ...string) ebpf.ProbesSelector {
+	return &ebpf.AllOf{Selectors: probeSelectors(fns)}
+}
+
+// bestEffort selects the probes of the given functions if the kernel has their
+// hooks.
+func bestEffort(fns ...string) ebpf.ProbesSelector {
+	return &ebpf.BestEffort{Selectors: probeSelectors(fns)}
+}
+
+func probeSelectors(fns []string) []ebpf.ProbesSelector {
+	s := make([]ebpf.ProbesSelector, 0, len(fns))
+	for _, fn := range fns {
+		s = append(s, &ebpf.ProbeSelector{ProbeIdentificationPair: pair(fn)})
+	}
+	return s
 }

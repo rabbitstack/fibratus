@@ -27,7 +27,11 @@ import (
 
 func acceptProbes() []*ebpf.Probe {
 	return []*ebpf.Probe{
-		onSyscallExit("accept", unix.SYS_ACCEPT, "sys_accept"),
-		onSyscallExit("accept4", unix.SYS_ACCEPT4, "sys_accept4"),
+		onSyscallExit("accept", unix.SYS_ACCEPT),
+		onSyscallExit("accept4", unix.SYS_ACCEPT4),
 	}
+}
+
+func acceptSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{allOf("sys_accept", "sys_accept4")}
 }

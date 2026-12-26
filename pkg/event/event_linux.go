@@ -21,11 +21,40 @@
 package event
 
 import (
+	"fmt"
 	"os"
 
+	"github.com/rabbitstack/fibratus/internal/ebpf"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"golang.org/x/sys/unix"
 )
+
+// Parse populates the event from the eBPF record. The event must be pristine,
+// either freshly allocated or reset. Nothing in the event aliases the record,
+// so the record can be reused as soon as the method returns.
+//
+// The image of a process that forks or executes a program belongs to the
+// process state, which is the business of the process mapper.
+func (e *Event) Parse(r *ebpf.EventRecord, clock *ebpf.Clock) error {
+	typ := Type(r.Header.Type)
+	if !typ.IsKnown() {
+		return fmt.Errorf("no event for eBPF record type %d", r.Header.Type)
+	}
+
+	e.Type = typ
+	e.PID = r.Header.PID
+	e.Tid = r.Header.TID
+	e.CPU = r.Header.CPU
+	e.Timestamp = clock.Time(r.Header.Timestamp).UnixNano()
+	e.Params = e.Params.Init(typ)
+
+	d := AcquireDecoder()
+	defer ReleaseDecoder(d)
+	if err := d.Decode(r, e); err != nil {
+		return fmt.Errorf("decoding %s: %w", typ, err)
+	}
+	return nil
+}
 
 // IsCreateProcess reports whether clone creates a new process.
 func (e *Event) IsCreateProcess() bool {
@@ -46,8 +75,10 @@ var DropCurrentProc = true
 var currentPid = uint32(os.Getpid())
 
 // IsDropped reports whether the event should be omitted from the output queue.
+// The process is recognised by the identifier it knows itself by, because the
+// one in the event differs if the sensor runs in a container.
 func (e *Event) IsDropped(_ bool) bool {
-	return DropCurrentProc && e.PID == currentPid
+	return DropCurrentProc && e.PS != nil && e.PS.SensorPID == currentPid
 }
 
 // IsViewOfSection reports whether the event maps or unmaps a section view.
@@ -58,4 +89,4 @@ func (e *Event) IsViewOfSection() bool { return false }
 func (e *Event) IsStackWalk() bool { return false }
 
 // IsState reports whether the event is used only for state management.
-func (e *Event) IsState() bool { return false }
+func (e *Event) IsState() bool { return e.Type.OnlyState() }

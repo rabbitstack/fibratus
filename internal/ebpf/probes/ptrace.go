@@ -26,7 +26,9 @@ import (
 )
 
 func ptraceProbes() []*ebpf.Probe {
-	return []*ebpf.Probe{
-		onSyscallExit("ptrace", unix.SYS_PTRACE, "sys_ptrace"),
-	}
+	return []*ebpf.Probe{onSyscallExit("ptrace", unix.SYS_PTRACE)}
+}
+
+func ptraceSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{allOf("sys_ptrace")}
 }

@@ -91,8 +91,8 @@ type Options struct {
 // methods are safe for concurrent use, but record handlers must not call them,
 // as Close waits for the handlers to finish.
 type Manager struct {
-	// Probes lists the probes known to the manager. The programs of the object
-	// that no probe refers to are not loaded.
+	// Probes lists the probes known to the manager in the order in which they are
+	// attached. The programs of the object that no probe refers to are not loaded.
 	Probes []*Probe
 
 	// RingBuffers lists the ring buffers to read.
@@ -250,7 +250,9 @@ func (m *Manager) UpdateActivatedProbes(selectors []ProbesSelector) error {
 	return m.activate(selectors)
 }
 
-// activate brings the probes in line with the selectors.
+// activate brings the probes in line with the selectors. The probes are attached
+// in the order of their declaration and detached in the reverse order. A probe
+// that leaves something behind for another one is thus never on its own.
 func (m *Manager) activate(selectors []ProbesSelector) error {
 	selected := make(map[ProbeIdentificationPair]struct{})
 	for _, s := range selectors {
@@ -260,9 +262,13 @@ func (m *Manager) activate(selectors []ProbesSelector) error {
 	}
 
 	var errs []error
-	for _, p := range m.Probes {
+	for _, p := range slices.Backward(m.Probes) {
 		if _, ok := selected[p.ProbeIdentificationPair]; !ok {
 			errs = append(errs, p.detach())
+		}
+	}
+	for _, p := range m.Probes {
+		if _, ok := selected[p.ProbeIdentificationPair]; !ok {
 			continue
 		}
 		// it is up to the selectors to decide whether a failure matters
@@ -293,7 +299,7 @@ func (m *Manager) close() error {
 		return nil
 	}
 	var errs []error
-	for _, p := range m.Probes {
+	for _, p := range slices.Backward(m.Probes) {
 		errs = append(errs, p.close())
 	}
 	for _, rb := range m.RingBuffers {

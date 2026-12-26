@@ -26,7 +26,9 @@ import (
 )
 
 func prctlProbes() []*ebpf.Probe {
-	return []*ebpf.Probe{
-		onSyscallExit("prctl", unix.SYS_PRCTL, "sys_prctl"),
-	}
+	return []*ebpf.Probe{onSyscallExit("prctl", unix.SYS_PRCTL)}
+}
+
+func prctlSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{allOf("sys_prctl")}
 }

@@ -25,12 +25,19 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// cloneProbes returns the probes that observe the creation of processes and
+// threads. The tracepoint reports the tasks that were created, and the syscalls
+// report the failures.
 func cloneProbes() []*ebpf.Probe {
 	return []*ebpf.Probe{
 		hook("sched_process_fork"),
-		onSyscallExit("clone", unix.SYS_CLONE, "sys_clone"),
-		onSyscallExit("clone3", unix.SYS_CLONE3, "sys_clone"),
-		onSyscallExit("fork", unix.SYS_FORK, "sys_clone"),
-		onSyscallExit("vfork", unix.SYS_VFORK, "sys_clone"),
+		onSyscallExit("clone", unix.SYS_CLONE),
+		onSyscallExit("clone3", unix.SYS_CLONE3),
+		onSyscallExit("fork", unix.SYS_FORK),
+		onSyscallExit("vfork", unix.SYS_VFORK),
 	}
+}
+
+func cloneSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{allOf("sched_process_fork", "sys_clone", "sys_clone3", "sys_fork", "sys_vfork")}
 }

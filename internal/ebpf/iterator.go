@@ -42,8 +42,8 @@ func readRecords(r io.Reader, handler EventRecordHandler) error {
 
 		off := 0
 		for n-off >= headerSize {
-			size := recordLen(buf[off:])
-			if size < headerSize+taskSize || size > maxRecordSize {
+			size := int(recordLen(buf[off:]))
+			if size < ParamsOffset || size > maxRecordSize {
 				return fmt.Errorf("malformed iterator record of %d bytes", size)
 			}
 			if n-off < size {

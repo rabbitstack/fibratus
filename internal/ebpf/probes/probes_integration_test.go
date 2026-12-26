@@ -25,11 +25,14 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf/bytecode"
+	"github.com/rabbitstack/fibratus/internal/ebpf/ebpftest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -40,7 +43,7 @@ type record struct {
 	ebpf.Header
 	start uint64
 	comm  string
-	args  []string
+	image ebpftest.Image
 }
 
 // capture runs the programs and delivers what they report on a channel.
@@ -50,35 +53,42 @@ type capture struct {
 	errs    chan error
 }
 
-func startCapture(t *testing.T, syscalls ...uint32) *capture {
-	t.Helper()
-	c := &capture{records: make(chan record, 1<<16), errs: make(chan error, 64)}
-	c.manager = &ebpf.Manager{
-		Probes: All(),
-		RingBuffers: []*ebpf.RingBuffer{{
-			Name: EventsRingBuffer,
-			RingBufferOptions: ebpf.RingBufferOptions{
-				RecordHandler: func(rec *ebpf.EventRecord) error {
-					r := record{Header: rec.Header, start: rec.Task.StartBootTime, comm: rec.Task.Comm()}
-					if rec.Header.Type == ebpf.RecordExec {
-						cur := rec.Params()
-						r.args = cur.Image().Args
-					}
-					c.records <- r
-					return nil
-				},
-				ErrChan: c.errs,
-			},
-		}},
+// startManager attaches the probes of the given event types.
+func startManager(tb testing.TB, opts ebpf.RingBufferOptions, reportSensor bool, types ...uint16) *ebpf.Manager {
+	tb.Helper()
+	m := &ebpf.Manager{
+		Probes:      All(),
+		RingBuffers: []*ebpf.RingBuffer{{Name: EventsRingBuffer, RingBufferOptions: opts}},
 	}
 	editors, err := MapSpecEditors()
-	require.NoError(t, err)
-	require.NoError(t, c.manager.Init(bytes.NewReader(bytecode.Probe), ebpf.Options{
-		ActivatedProbes: Selectors(syscalls),
-		MapSpecEditors:  editors,
+	require.NoError(tb, err)
+	excluded, err := ExcludedFunctions()
+	require.NoError(tb, err)
+	require.NoError(tb, m.Init(bytes.NewReader(bytecode.Probe), ebpf.Options{
+		ActivatedProbes:   Selectors(types...),
+		ExcludedFunctions: excluded,
+		Constants:         map[string]any{ReportSensor: reportSensor},
+		MapSpecEditors:    editors,
 	}))
-	t.Cleanup(func() { assert.NoError(t, c.manager.Close()) })
-	require.NoError(t, c.manager.Start())
+	tb.Cleanup(func() { assert.NoError(tb, m.Close()) })
+	require.NoError(tb, m.Start())
+	return m
+}
+
+func startCapture(t *testing.T, reportSensor bool, types ...uint16) *capture {
+	t.Helper()
+	c := &capture{records: make(chan record, 1<<16), errs: make(chan error, 64)}
+	c.manager = startManager(t, ebpf.RingBufferOptions{
+		RecordHandler: func(rec *ebpf.EventRecord) error {
+			r := record{Header: rec.Header, start: rec.Task.StartBootTime, comm: rec.Task.Comm()}
+			if rec.Header.Image != 0 {
+				r.image = ebpftest.DecodeImage(rec)
+			}
+			c.records <- r
+			return nil
+		},
+		ErrChan: c.errs,
+	}, reportSensor, types...)
 	return c
 }
 
@@ -100,22 +110,39 @@ func (c *capture) await(t *testing.T, what string, match func(record) bool) reco
 	}
 }
 
+// executes returns the predicate of the execution of the true command with the
+// given argument. The processes are recognised by their arguments, because the
+// identifiers in the records belong to the initial namespace.
+func executes(marker string) func(record) bool {
+	return func(rec record) bool {
+		return rec.Type == unix.SYS_EXECVE && len(rec.image.Args) == 2 && rec.image.Args[1] == marker
+	}
+}
+
+func newMarker() string { return strconv.FormatInt(time.Now().UnixNano(), 10) }
+
 func TestTaskIterator(t *testing.T) {
-	c := startCapture(t)
+	c := startCapture(t, false)
+
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	exe, err := os.Executable()
+	require.NoError(t, err)
 
 	// every run has to start over
 	for range 3 {
-		var self *ebpf.Image
+		var self *ebpftest.Image
 		var header ebpf.Header
 		threads := 0
 		require.NoError(t, c.manager.RunIterator(TaskIterator, func(rec *ebpf.EventRecord) error {
 			switch rec.Header.Type {
 			case ebpf.RecordProcess:
-				cur := rec.Params()
-				if img := cur.Image(); assert.NoError(t, cur.Err()) && assert.ObjectsAreEqual(os.Args, img.Args) {
+				img := ebpftest.DecodeImage(rec)
+				if img.SensorPID == uint32(os.Getpid()) {
 					self, header = &img, rec.Header
 				}
 			case ebpf.RecordThread:
+				assert.Zero(t, rec.Header.Image)
 				if self != nil && rec.Header.PID == header.PID {
 					threads++
 				}
@@ -125,39 +152,46 @@ func TestTaskIterator(t *testing.T) {
 		require.NotNil(t, self, "the test process is missing")
 		assert.Equal(t, header.PID, header.TID)
 		assert.Positive(t, threads)
-		assert.Equal(t, os.Environ(), self.Envs)
-		wd, err := os.Getwd()
-		require.NoError(t, err)
-		assert.Equal(t, wd, self.Cwd)
-		exe, err := os.Executable()
-		require.NoError(t, err)
 		assert.Equal(t, exe, self.Exe)
+		assert.Equal(t, os.Args, self.Args)
+		assert.Equal(t, os.Environ(), self.Envs)
+		assert.Equal(t, wd, self.Cwd)
+		assert.NotZero(t, self.CapEffective)
 	}
 }
 
 func TestProcessLifecycle(t *testing.T) {
-	c := startCapture(t)
+	c := startCapture(t, false)
+	// tells the programs in which namespace the test process lives
+	require.NoError(t, c.manager.RunIterator(TaskIterator, func(*ebpf.EventRecord) error { return nil }))
 
-	marker := strconv.FormatInt(time.Now().UnixNano(), 10)
-	require.NoError(t, exec.Command("true", marker).Run())
+	marker := newMarker()
+	cmd := exec.Command("true", marker)
+	require.NoError(t, cmd.Run())
 
-	// The process is recognised by its arguments, since the identifiers in the
-	// records belong to the initial namespace. Its fork has gone by at this
-	// point, hence the records are kept.
+	// the fork has gone by once the execution shows up, hence the records are kept
 	var seen []record
 	execve := c.await(t, "exec", func(rec record) bool {
 		seen = append(seen, rec)
-		return rec.Type == ebpf.RecordExec && len(rec.args) == 2 && rec.args[1] == marker
+		return executes(marker)(rec)
 	})
 	exit := c.await(t, "exit", func(rec record) bool {
-		return rec.Type == ebpf.RecordProcessExit && rec.PID == execve.PID
+		return rec.Type == unix.SYS_EXIT_GROUP && rec.PID == execve.PID
 	})
 	var fork record
 	for _, rec := range seen {
-		if rec.Type == ebpf.RecordFork && rec.PID == execve.PID && rec.TID == execve.PID {
+		if rec.Type == unix.SYS_CLONE && rec.PID == execve.PID && rec.TID == execve.PID {
 			fork = rec
 		}
 	}
+
+	pid := uint32(cmd.Process.Pid)
+	assert.Equal(t, pid, fork.image.SensorPID)
+	assert.Equal(t, pid, execve.image.SensorPID)
+	assert.Empty(t, fork.image.Envs, "the environment is inherited")
+	assert.Equal(t, cmd.Environ(), execve.image.Envs)
+	assert.Equal(t, uint16(unix.SYS_EXECVE), execve.Syscall)
+	assert.Equal(t, uint16(unix.SYS_EXIT_GROUP), exit.Syscall)
 
 	assert.Equal(t, "true", execve.comm)
 	assert.NotZero(t, execve.start)
@@ -168,7 +202,7 @@ func TestProcessLifecycle(t *testing.T) {
 }
 
 func TestOnlySelectedSyscallsAreObserved(t *testing.T) {
-	c := startCapture(t, unix.SYS_KILL)
+	c := startCapture(t, true, unix.SYS_KILL)
 
 	open := func() {
 		f, err := os.Open(os.DevNull)
@@ -176,34 +210,50 @@ func TestOnlySelectedSyscallsAreObserved(t *testing.T) {
 		require.NoError(t, f.Close())
 	}
 	kill := func() { require.NoError(t, unix.Kill(os.Getpid(), 0)) }
-	expect := func(typ, other uint32) {
-		rec := c.await(t, "syscall", func(rec record) bool {
+	expect := func(typ, other uint16) {
+		c.await(t, "syscall", func(rec record) bool {
 			assert.NotEqual(t, other, rec.Type)
 			return rec.Type == typ
 		})
-		assert.Equal(t, rec.Type, typ)
 	}
 
 	open()
 	kill()
 	expect(unix.SYS_KILL, unix.SYS_OPENAT)
 
-	require.NoError(t, c.manager.UpdateActivatedProbes(Selectors([]uint32{unix.SYS_OPENAT})))
+	require.NoError(t, c.manager.UpdateActivatedProbes(Selectors(unix.SYS_OPENAT)))
 	kill()
 	open()
 	expect(unix.SYS_OPENAT, unix.SYS_KILL)
 
 	stats, err := c.manager.Stats()
 	require.NoError(t, err)
-	assert.Positive(t, stats.Events)
-	assert.Zero(t, stats.Drops())
+	assert.Zero(t, stats)
+}
+
+// The sensor makes syscalls to deliver the events. If they were reported, they
+// would keep it busy forever.
+func TestSyscallsOfSensorAreNotObserved(t *testing.T) {
+	c := startCapture(t, false, unix.SYS_KILL)
+
+	require.NoError(t, unix.Kill(os.Getpid(), 0))
+	self := c.await(t, "syscall", func(rec record) bool { return rec.Type == unix.SYS_KILL })
+	require.NoError(t, c.manager.RunIterator(TaskIterator, func(*ebpf.EventRecord) error { return nil }))
+
+	require.NoError(t, unix.Kill(os.Getpid(), 0))
+	marker := newMarker()
+	require.NoError(t, exec.Command("true", marker).Run())
+	c.await(t, "exec", func(rec record) bool {
+		assert.False(t, rec.Type == unix.SYS_KILL && rec.PID == self.PID)
+		return executes(marker)(rec)
+	})
 }
 
 // Close has to hand over the records that are still in the ring buffer.
 func TestCloseDrainsRingBuffer(t *testing.T) {
-	c := startCapture(t)
+	c := startCapture(t, false)
 
-	marker := strconv.FormatInt(time.Now().UnixNano(), 10)
+	marker := newMarker()
 	require.NoError(t, exec.Command("true", marker).Run())
 	require.NoError(t, c.manager.Close())
 	close(c.records)
@@ -211,11 +261,47 @@ func TestCloseDrainsRingBuffer(t *testing.T) {
 	var pid uint32
 	var exited bool
 	for rec := range c.records {
-		if len(rec.args) == 2 && rec.args[1] == marker {
+		if executes(marker)(rec) {
 			pid = rec.PID
 		}
-		exited = exited || (rec.Type == ebpf.RecordProcessExit && rec.PID == pid && pid != 0)
+		exited = exited || (rec.Type == unix.SYS_EXIT_GROUP && rec.PID == pid && pid != 0)
 	}
 	assert.True(t, exited)
 	require.NoError(t, c.manager.Close())
+}
+
+// BenchmarkSyscallOverhead measures how much the programs slow down the syscalls
+// of a workload, depending on whether somebody is interested in them.
+func BenchmarkSyscallOverhead(b *testing.B) {
+	path, err := unix.BytePtrFromString("/usr/lib/os-release")
+	require.NoError(b, err)
+	calls := map[string]func(){
+		"getppid": func() { _, _, _ = syscall.RawSyscall(unix.SYS_GETPPID, 0, 0, 0) },
+		"open+close": func() {
+			cwd := unix.AT_FDCWD
+			fd, _, _ := syscall.RawSyscall6(unix.SYS_OPENAT, uintptr(cwd), uintptr(unsafe.Pointer(path)), unix.O_RDONLY, 0, 0, 0)
+			_, _, _ = syscall.RawSyscall(unix.SYS_CLOSE, fd, 0, 0)
+		},
+	}
+	run := func(b *testing.B) {
+		for _, name := range []string{"getppid", "open+close"} {
+			b.Run(name, func(b *testing.B) {
+				for b.Loop() {
+					calls[name]()
+				}
+			})
+		}
+	}
+
+	b.Run("detached", run)
+	for name, typ := range map[string]uint16{"attached": unix.SYS_KILL, "reported": unix.SYS_OPENAT} {
+		b.Run(name, func(b *testing.B) {
+			handler := ebpf.RingBufferOptions{RecordHandler: func(*ebpf.EventRecord) error { return nil }}
+			m := startManager(b, handler, true, typ)
+			run(b)
+			stats, err := m.Stats()
+			require.NoError(b, err)
+			assert.Zero(b, stats)
+		})
+	}
 }

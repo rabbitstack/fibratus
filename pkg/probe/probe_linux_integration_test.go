@@ -22,7 +22,9 @@ package probe
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -95,10 +97,31 @@ func startProbe(t *testing.T) (*Probe, *recorder) {
 	return p, h
 }
 
-func find(t *testing.T, p *Probe, pid uint32) *pstypes.PS {
+// The tests may run in a container, whereas the events carry the identifiers of
+// the initial PID namespace. The state tells what the process is called in here.
+
+func pidOf(evt *event.Event) int {
+	if evt.PS == nil {
+		return 0
+	}
+	return int(evt.PS.SensorPID)
+}
+
+func lookup(p *Probe, pid int) *pstypes.PS {
+	var found *pstypes.PS
+	p.psnap.Purge(func(proc *pstypes.PS) bool {
+		if int(proc.SensorPID) == pid {
+			found = proc
+		}
+		return false
+	})
+	return found
+}
+
+func find(t *testing.T, p *Probe, pid int) *pstypes.PS {
 	t.Helper()
-	proc, ok := p.psnap.Find(pid)
-	require.Truef(t, ok, "process %d is missing", pid)
+	proc := lookup(p, pid)
+	require.NotNilf(t, proc, "process %d is missing", pid)
 	return proc
 }
 
@@ -119,7 +142,7 @@ func await(t *testing.T, h *recorder, what string, match func(*event.Event) bool
 }
 
 func of(typ event.Type, pid int) func(*event.Event) bool {
-	return func(evt *event.Event) bool { return evt.Type == typ && evt.PID == uint32(pid) }
+	return func(evt *event.Event) bool { return evt.Type == typ && pidOf(evt) == pid }
 }
 
 // The processes running before the probe started have to be known, including
@@ -131,8 +154,7 @@ func TestProbeCapturesRunningProcesses(t *testing.T) {
 
 	p, _ := startProbe(t)
 
-	proc, ok := p.psnap.Find(uint32(sleeper.Process.Pid))
-	require.True(t, ok, "the running process is missing")
+	proc := find(t, p, sleeper.Process.Pid)
 	assert.Equal(t, "sleep", proc.Name)
 	assert.Equal(t, []string{"sleep", "60"}, proc.Args)
 	assert.Equal(t, "sleep 60", proc.Cmdline)
@@ -142,13 +164,10 @@ func TestProbeCapturesRunningProcesses(t *testing.T) {
 	assert.Equal(t, wd, proc.Cwd)
 	assert.True(t, strings.HasSuffix(proc.Exe, "/sleep"), proc.Exe)
 	assert.WithinDuration(t, time.Now(), proc.StartTime, time.Hour)
-	assert.Equal(t, uint32(os.Getpid()), proc.Ppid)
 	require.NotNil(t, proc.Parent, "parent is not linked")
-	assert.Equal(t, uint32(os.Getpid()), proc.Parent.PID)
-
-	init, ok := p.psnap.Find(1)
-	require.True(t, ok)
-	assert.NotZero(t, init.StartBootTime)
+	assert.Equal(t, uint32(os.Getpid()), proc.Parent.SensorPID)
+	assert.Equal(t, proc.Ppid, proc.Parent.PID)
+	assert.NotZero(t, find(t, p, 1).StartBootTime)
 }
 
 func TestProbeProcessLifecycle(t *testing.T) {
@@ -163,14 +182,14 @@ func TestProbeProcessLifecycle(t *testing.T) {
 	exit := await(t, h, "exit", of(event.Exit, pid))
 
 	assert.True(t, clone.IsCreateProcess())
-	assert.Equal(t, uint32(os.Getpid()), clone.Params.GetUint32ByName(params.ProcessParentID))
+	assert.Equal(t, clone.PS.Ppid, clone.Params.GetUint32ByName(params.ProcessParentID))
 
 	assert.Equal(t, "sh -c exit 3", execve.GetParamAsString(params.Cmdline))
 	assert.True(t, strings.HasSuffix(execve.GetParamAsString(params.Exe), "sh"))
 	require.NotNil(t, execve.PS)
 	assert.Equal(t, []string{"sh", "-c", "exit 3"}, execve.PS.Args)
 	require.NotNil(t, execve.PS.Parent)
-	assert.Equal(t, uint32(os.Getpid()), execve.PS.Parent.PID)
+	assert.Equal(t, uint32(os.Getpid()), execve.PS.Parent.SensorPID)
 
 	// the raw wait status of exit(3)
 	assert.Equal(t, int64(3<<8), exit.Params.GetInt64ByName(params.ExitStatus))
@@ -193,8 +212,7 @@ func TestProbeForgetsExitedProcess(t *testing.T) {
 	require.NoError(t, cmd.Run())
 	await(t, h, "exit", of(event.Exit, cmd.Process.Pid))
 
-	_, ok := p.psnap.Find(uint32(cmd.Process.Pid))
-	assert.False(t, ok)
+	assert.Nil(t, lookup(p, cmd.Process.Pid))
 }
 
 func TestProbeFailedExecve(t *testing.T) {
@@ -297,7 +315,7 @@ func TestProbeDropsOwnEvents(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 
 	for _, evt := range h.all() {
-		assert.NotEqual(t, uint32(os.Getpid()), evt.PID, "%s", evt.Type)
+		assert.NotEqual(t, os.Getpid(), pidOf(evt), "%s", evt.Type)
 	}
 }
 
@@ -321,18 +339,16 @@ print(os.getpid(), flush=True)
 	_, err = out.Read(buf)
 	require.NoError(t, err)
 
-	pid := uint32(cmd.Process.Pid)
-	proc, ok := p.psnap.Find(pid)
-	require.True(t, ok)
+	pid := cmd.Process.Pid
+	proc := find(t, p, pid)
 	assert.Equal(t, "python3", proc.Name)
 	require.Eventually(t, func() bool { proc.RLock(); defer proc.RUnlock(); return len(proc.Threads) >= 3 },
 		5*time.Second, 20*time.Millisecond)
 
 	require.NoError(t, cmd.Wait())
-	exit := await(t, h, "exit", of(event.Exit, int(pid)))
+	exit := await(t, h, "exit", of(event.Exit, pid))
 	assert.Equal(t, int64(0), exit.Params.GetInt64ByName(params.ExitStatus))
-	_, ok = p.psnap.Find(pid)
-	assert.False(t, ok)
+	assert.Nil(t, lookup(p, pid))
 }
 
 // A restart must not leak state across instances of the same probe.
@@ -364,55 +380,85 @@ func runPython(t *testing.T, script string, args ...string) int {
 	return cmd.Process.Pid
 }
 
-// Paths are reported in absolute form, whatever they are relative to.
+// Paths are reported in absolute form, whatever they are relative to. The links
+// that lead to a file are followed, unless the syscall fails to find it.
 func TestProbeResolvesPaths(t *testing.T) {
 	_, h := startProbe(t)
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "sub"), 0o755))
 	require.NoError(t, os.Symlink("/etc/passwd", filepath.Join(dir, "link")))
+	require.NoError(t, os.Symlink("sub", filepath.Join(dir, "alias")))
 
 	pid := runPython(t, `
+def fails(fn, *args, **kwargs):
+    try: fn(*args, **kwargs)
+    except OSError: return
+    raise AssertionError("the call is supposed to fail")
 os.chdir(sys.argv[1])
 d = os.open("sub", os.O_RDONLY | os.O_DIRECTORY)
 os.close(os.open("../sub/a", os.O_CREAT | os.O_RDWR, 0o640, dir_fd=d))
 os.rename("a", "b", src_dir_fd=d, dst_dir_fd=d)
-os.unlink("b", dir_fd=d)
-os.open("link", os.O_RDONLY)
-try: os.open("missing", os.O_RDONLY, dir_fd=d)
-except OSError: pass
+os.rename("alias/b", "alias/c")
+os.unlink("./alias//c")
+os.close(os.open("link", os.O_RDONLY))
+fails(os.open, "../sub/missing", os.O_RDONLY, dir_fd=d)
+fails(os.unlink, "alias/missing")
+fails(os.rename, "alias/missing", "alias/other")
+fails(os.open, "relative", os.O_RDONLY, dir_fd=1000)
 libc.creat(b"created", 0o600)
 os.unlink("created")
+r, w = os.pipe()
+os.close(os.open("/proc/self/fd/%d" % r, os.O_RDONLY))
 deep = "d" * 200
 for _ in range(15): os.mkdir(deep); os.chdir(deep)
 os.close(os.open("leaf", os.O_CREAT | os.O_RDWR))
 `, dir)
 
-	sub := filepath.Join(dir, "sub")
-	path := func(typ event.Type, raw string) *event.Event {
-		return await(t, h, typ.String()+" "+raw, func(e *event.Event) bool {
-			return e.PID == uint32(pid) && e.Type == typ && e.GetParamAsString(params.FileRawPath) == raw
-		})
+	deep := strings.Repeat("/"+strings.Repeat("d", 200), 15) + "/leaf"
+	var events []*event.Event
+	await(t, h, "last file", func(e *event.Event) bool { return e.GetParamAsString(params.FilePath) == dir+deep })
+	for _, evt := range h.all() {
+		path := evt.GetParamAsString(params.FilePath)
+		if pidOf(evt) == pid && evt.Type != event.Mmap &&
+			(strings.HasPrefix(path, dir) || path == "/etc/passwd" || path == "relative" || strings.HasPrefix(path, "pipe:")) {
+			events = append(events, evt)
+		}
 	}
 
-	open := path(event.Openat, "../sub/a")
-	assert.Equal(t, filepath.Join(sub, "a"), open.GetParamAsString(params.FilePath))
-	assert.Contains(t, open.GetParamAsString(params.FileFlags), "O_RDWR|O_CREAT")
-	assert.Equal(t, "0640", open.GetParamAsString(params.FileMode))
-	assert.Equal(t, dir, open.PS.Cwd, "the change of directory is not reflected")
+	var got []string
+	for _, evt := range events {
+		path := strings.ReplaceAll(evt.GetParamAsString(params.FilePath), dir, "")
+		if evt.Type == event.Rename {
+			path += " " + strings.ReplaceAll(evt.GetParamAsString(params.FileNewPath), dir, "")
+		}
+		got = append(got, fmt.Sprintf("%s %s %d", evt.Type, path, min(0, evt.Params.GetInt64ByName(params.Retval))))
+	}
+	require.Len(t, got, 14)
+	assert.Regexp(t, `^openat pipe:\[\d+\] 0$`, got[12])
+	got[12] = "pipe"
+	assert.Equal(t, []string{
+		"openat /sub 0",
+		"openat /sub/a 0",
+		"rename /sub/a /sub/b 0",
+		"rename /sub/b /sub/c 0",
+		"unlink /sub/c 0",
+		"openat /etc/passwd 0",
+		"openat /sub/missing -2",
+		"unlink /alias/missing -2",
+		"rename /alias/missing /alias/other -2",
+		"openat relative -9",
+		"openat /created 0",
+		"unlink /created 0",
+		"pipe",
+		"openat " + deep + " 0",
+	}, got)
 
-	rename := path(event.Rename, "a")
-	assert.Equal(t, filepath.Join(sub, "a"), rename.GetParamAsString(params.FilePath))
-	assert.Equal(t, filepath.Join(sub, "b"), rename.GetParamAsString(params.FileNewPath))
-	assert.Equal(t, filepath.Join(sub, "b"), path(event.Unlink, "b").GetParamAsString(params.FilePath))
-	assert.Equal(t, "/etc/passwd", path(event.Openat, "link").GetParamAsString(params.FilePath), "links are followed")
-
-	missing := path(event.Openat, "missing")
-	assert.Equal(t, filepath.Join(sub, "missing"), missing.GetParamAsString(params.FilePath))
-	assert.Equal(t, -int64(syscall.ENOENT), missing.Params.GetInt64ByName(params.Retval))
-	assert.Equal(t, filepath.Join(dir, "created"), path(event.Openat, "created").GetParamAsString(params.FilePath))
-
-	leaf := path(event.Openat, "leaf").GetParamAsString(params.FilePath)
-	assert.Equal(t, filepath.Join(dir, strings.Repeat(strings.Repeat("d", 200)+"/", 15), "leaf"), leaf)
+	assert.Contains(t, events[1].GetParamAsString(params.FileFlags), "O_RDWR|O_CREAT")
+	assert.Equal(t, "0640", events[1].GetParamAsString(params.FileMode))
+	assert.Equal(t, dir, events[1].PS.Cwd, "the change of directory is not reflected")
+	assert.Equal(t, "O_WRONLY|O_CREAT|O_TRUNC", events[10].GetParamAsString(params.FileFlags))
+	assert.Equal(t, "85", events[10].GetParamAsString(params.SyscallID))
 }
 
 func TestProbeSocketFamilies(t *testing.T) {
@@ -434,7 +480,7 @@ except OSError: pass
 
 	find := func(typ event.Type, param, value string) *event.Event {
 		return await(t, h, typ.String()+" "+value, func(e *event.Event) bool {
-			return e.PID == uint32(pid) && e.Type == typ && e.GetParamAsString(param) == value
+			return pidOf(e) == pid && e.Type == typ && e.GetParamAsString(param) == value
 		})
 	}
 	for _, typ := range []event.Type{event.Connect, event.Accept} {
@@ -475,7 +521,7 @@ libc.syscall(234, os.getpid(), os.getpid(), 0)
 
 	find := func(typ event.Type, param, value string) *event.Event {
 		return await(t, h, typ.String()+" "+value, func(e *event.Event) bool {
-			return e.PID == uint32(pid) && e.Type == typ && e.GetParamAsString(param) == value
+			return pidOf(e) == pid && e.Type == typ && e.GetParamAsString(param) == value
 		})
 	}
 	mmap := find(event.Mmap, params.FilePath, "/etc/passwd")
@@ -508,9 +554,10 @@ subprocess.run(["true", "vforked"])
 	execve := await(t, h, "execve", func(e *event.Event) bool {
 		return e.Type == event.Execve && e.GetParamAsString(params.Cmdline) == "true vforked" && e.Params.GetInt64ByName(params.Retval) == 0
 	})
-	clone := await(t, h, "clone", of(event.Clone, int(execve.PID)))
+	clone := await(t, h, "clone", of(event.Clone, pidOf(execve)))
 	assert.Less(t, clone.Num, execve.Num)
-	assert.Equal(t, uint32(parent), execve.PS.Ppid)
+	require.NotNil(t, execve.PS.Parent)
+	assert.Equal(t, uint32(parent), execve.PS.Parent.SensorPID)
 	assert.Contains(t, clone.PS.Exe, "python")
 	assert.NotEmpty(t, clone.GetParamAsString(params.CloneFlags))
 }
@@ -529,7 +576,7 @@ os.wait()
 	execve := await(t, h, "daemon", func(e *event.Event) bool {
 		return e.Type == event.Execve && e.GetParamAsString(params.Cmdline) == "true daemon" && e.Params.GetInt64ByName(params.Retval) == 0
 	})
-	clone := await(t, h, "clone", of(event.Clone, int(execve.PID)))
+	clone := await(t, h, "clone", of(event.Clone, pidOf(execve)))
 	origin := clone.Params.GetUint32ByName(params.ProcessParentID)
 	assert.NotEqual(t, origin, execve.Params.GetUint32ByName(params.ProcessParentID), "the child has been handed over")
 	assert.Equal(t, origin, execve.PS.Ppid)
@@ -547,17 +594,17 @@ time.sleep(60)
 `)
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	pid := uint32(cmd.Process.Pid)
+	pid := cmd.Process.Pid
 
 	execve := await(t, h, "execve", func(e *event.Event) bool {
-		return e.PID == pid && e.Type == event.Execve && e.GetParamAsString(params.Cmdline) == "sleep 61" && e.Params.GetInt64ByName(params.Retval) == 0
+		return pidOf(e) == pid && e.Type == event.Execve && e.GetParamAsString(params.Cmdline) == "sleep 61" && e.Params.GetInt64ByName(params.Retval) == 0
 	})
-	assert.Equal(t, pid, execve.Tid)
+	assert.Equal(t, execve.PID, execve.Tid)
 	proc := find(t, p, pid)
 	assert.Equal(t, "sleep", proc.Name)
 	assert.Empty(t, proc.Threads)
 	for _, e := range h.all() {
-		assert.False(t, e.PID == pid && e.Type == event.Exit, "the process is still running")
+		assert.False(t, pidOf(e) == pid && e.Type == event.Exit, "the process is still running")
 	}
 }
 
@@ -573,57 +620,205 @@ threading.Thread(target=work).start()
 libc.syscall(60, 0)
 `)
 	require.NoError(t, cmd.Start())
-	pid := uint32(cmd.Process.Pid)
+	pid := cmd.Process.Pid
 	time.Sleep(700 * time.Millisecond)
 
 	// the image is gone from the main thread, but the scan still finds it
+	proc := find(t, p, pid)
 	snap, err := p.scan()
 	require.NoError(t, err)
-	require.Contains(t, snap.procs, pid)
-	assert.Contains(t, snap.procs[pid].Exe, "python")
-	find(t, p, pid)
+	require.Contains(t, snap.procs, proc.PID)
+	assert.Contains(t, snap.procs[proc.PID].Exe, "python")
 
 	_ = cmd.Wait()
-	exit := await(t, h, "exit", of(event.Exit, int(pid)))
+	exit := await(t, h, "exit", of(event.Exit, pid))
 	assert.Equal(t, int64(5<<8), exit.Params.GetInt64ByName(params.ExitStatus))
 	open := await(t, h, "openat", func(e *event.Event) bool {
-		return e.PID == pid && e.Type == event.Openat && e.GetParamAsString(params.FilePath) == "/etc/hostname"
+		return pidOf(e) == pid && e.Type == event.Openat && e.GetParamAsString(params.FilePath) == "/etc/hostname"
 	})
 	assert.Less(t, open.Num, exit.Num)
 }
 
-// elf32 is a 32-bit program that calls getpid and exits with status 7.
-var elf32 = []byte{
-	0x7f, 'E', 'L', 'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	2, 0, 3, 0, 1, 0, 0, 0, 0x54, 0x80, 0x04, 0x08, 0x34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x34, 0, 0x20, 0, 1, 0, 0, 0, 0, 0, 0, 0,
-	1, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x04, 0x08, 0, 0x80, 0x04, 0x08, 0x67, 0, 0, 0, 0x67, 0, 0, 0, 5, 0, 0, 0, 0, 0x10, 0, 0,
-	0xb8, 20, 0, 0, 0, 0xcd, 0x80, // getpid()
-	0xb8, 1, 0, 0, 0, 0xbb, 7, 0, 0, 0, 0xcd, 0x80, // exit(7)
+// program32 assembles a static 32-bit program that makes one syscall after the
+// other. It spares the tests a compiler with support for 32-bit programs.
+type program32 struct {
+	code, data []byte
 }
 
-// The kernel rewrites the syscall number when a program of another architecture
-// is executed.
+const (
+	base32     = 0x08048000
+	codeOff32  = 52 + 32 // ELF header and the only program header
+	dataOff32  = 0x800
+	imageLen32 = 0x1000
+)
+
+// bytes places the data in the image and returns its address.
+func (p *program32) bytes(b []byte) uint32 {
+	addr := base32 + dataOff32 + uint32(len(p.data))
+	p.data = append(p.data, b...)
+	return addr
+}
+
+func (p *program32) str(s string) uint32 { return p.bytes(append([]byte(s), 0)) }
+
+func (p *program32) words(words ...uint32) uint32 {
+	var b []byte
+	for _, w := range words {
+		b = binary.LittleEndian.AppendUint32(b, w)
+	}
+	return p.bytes(b)
+}
+
+func (p *program32) syscall(nr uint32, args ...uint32) {
+	// mov eax, ebx, ecx, edx, esi, edi and ebp
+	for i, v := range append([]uint32{nr}, args...) {
+		p.code = append(p.code, []byte{0xb8, 0xbb, 0xb9, 0xba, 0xbe, 0xbf, 0xbd}[i])
+		p.code = binary.LittleEndian.AppendUint32(p.code, v)
+	}
+	p.code = append(p.code, 0xcd, 0x80) // int 0x80
+}
+
+func (p *program32) elf() []byte {
+	le := binary.LittleEndian
+	b := append([]byte{0x7f, 'E', 'L', 'F', 1, 1, 1}, make([]byte, 9)...)
+	b = le.AppendUint16(b, 2) // ET_EXEC
+	b = le.AppendUint16(b, 3) // EM_386
+	for _, v := range []uint32{1, base32 + codeOff32, 52, 0, 0} {
+		b = le.AppendUint32(b, v)
+	}
+	for _, v := range []uint16{52, 32, 1, 0, 0, 0} {
+		b = le.AppendUint16(b, v)
+	}
+	// PT_LOAD of the whole file with all permissions
+	for _, v := range []uint32{1, 0, base32, base32, imageLen32, imageLen32, 7, 0x1000} {
+		b = le.AppendUint32(b, v)
+	}
+	b = append(b, make([]byte, imageLen32-len(b))...)
+	copy(b[codeOff32:dataOff32], p.code)
+	copy(b[dataOff32:], p.data)
+	return b
+}
+
+// The 32-bit syscalls have numbers, registers and structures of their own.
 func TestProbe32BitProgram(t *testing.T) {
-	p, h := startProbe(t)
-	path := filepath.Join(t.TempDir(), "elf32")
-	require.NoError(t, os.WriteFile(path, elf32, 0o755))
+	_, h := startProbe(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	const (
+		atFDCWD  = 0xffffff9c
+		loopback = 0x0100007f
+	)
+	var p program32
+	addr := p.words(syscall.AF_INET|1<<24, loopback, 0, 0) // port 1
+	args := p.words(p.str("nope"), p.str("-x"), 0)
+	p.syscall(5, p.str("/etc/passwd"), 0)                 // open, returns 3
+	p.syscall(295, atFDCWD, p.str("a"), 0o101, 0o600)     // openat, returns 4
+	p.syscall(38, p.str("a"), p.str("b"))                 // rename
+	p.syscall(10, p.str("b"))                             // unlink
+	p.syscall(90, p.words(0, 4096, 1, 2, 3, 0))           // mmap
+	p.syscall(192, 0, 4096, 1, 2, 3, 1)                   // mmap2, whose offset is a page number
+	p.syscall(102, 1, p.words(syscall.AF_INET, 1, 0))     // socketcall(SYS_SOCKET), returns 5
+	p.syscall(102, 3, p.words(5, addr, 16))               // socketcall(SYS_CONNECT)
+	p.syscall(362, 5, addr, 16)                           // connect
+	p.syscall(172, 4, 1)                                  // prctl(PR_SET_DUMPABLE)
+	p.syscall(37, 0xffc00000, 15)                         // kill
+	p.syscall(11, p.str("/nope"), args, 0)                // execve
+	p.syscall(347, 0x400000, 0, 0, p.words(0x1234, 5), 1) // process_vm_readv
+	p.syscall(26, 16, 0x400000)                           // ptrace(PTRACE_ATTACH)
+	p.syscall(2)                                          // fork
+	p.syscall(1, 7)                                       // exit
+
+	path := filepath.Join(dir, "elf32")
+	require.NoError(t, os.WriteFile(path, p.elf(), 0o755))
 	cmd := exec.Command(path, "arg")
-	err := cmd.Run()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 7 {
+	cmd.Dir = dir
+	err = cmd.Run()
+	var status *exec.ExitError
+	if !errors.As(err, &status) || status.ExitCode() != 7 {
 		t.Skipf("no support for 32-bit programs: %v", err)
 	}
+	pid := cmd.Process.Pid
 
-	evt := await(t, h, "execve", func(e *event.Event) bool {
-		return e.PID == uint32(cmd.Process.Pid) && e.Type == event.Execve
+	// the kernel rewrites the syscall number when a program of another
+	// architecture is executed
+	execve := await(t, h, "execve", of(event.Execve, pid))
+	assert.Equal(t, path, execve.GetParamAsString(params.Exe))
+	assert.Equal(t, path+" arg", execve.GetParamAsString(params.Cmdline))
+	assert.Equal(t, "59", execve.GetParamAsString(params.SyscallID))
+	assert.Equal(t, "60", await(t, h, "exit", of(event.Exit, pid)).GetParamAsString(params.SyscallID))
+
+	tests := []struct {
+		typ  event.Type
+		nr   string
+		want map[string]string
+	}{
+		{event.Openat, "2", map[string]string{params.FilePath: "/etc/passwd", params.FD: "3"}},
+		{event.Openat, "257", map[string]string{params.FilePath: dir + "/a", params.FileFlags: "O_WRONLY|O_CREAT", params.FileMode: "0600"}},
+		{event.Rename, "82", map[string]string{params.FilePath: dir + "/a", params.FileNewPath: dir + "/b", params.Retval: "0"}},
+		{event.Unlink, "87", map[string]string{params.FilePath: dir + "/b", params.Retval: "0"}},
+		{event.Mmap, "9", map[string]string{params.FilePath: "/etc/passwd", params.MemRegionSize: "4096", params.MmapOffset: "0"}},
+		{event.Mmap, "9", map[string]string{params.FilePath: "/etc/passwd", params.MemProtect: "PROT_READ", params.MmapFlags: "MAP_PRIVATE", params.MmapOffset: "4096"}},
+		{event.Connect, "42", map[string]string{params.NetDIP: "127.0.0.1", params.NetDport: "1", params.FD: "5", params.Retval: "-111"}},
+		{event.Connect, "42", map[string]string{params.NetDIP: "127.0.0.1", params.NetDport: "1", params.FD: "5", params.Retval: "-111"}},
+		{event.Prctl, "157", map[string]string{params.PrctlOption: "PR_SET_DUMPABLE", params.PrctlArg2: "1"}},
+		{event.Kill, "62", map[string]string{params.TargetProcessID: "-4194304", params.Signal: "SIGTERM", params.Retval: "-3"}},
+		{event.Execve, "59", map[string]string{params.Exe: "/nope", params.Cmdline: "nope -x", params.Retval: "-2"}},
+		{event.ProcessVMRead, "310", map[string]string{params.TargetProcessID: "4194304", params.MemBaseAddress: "1234", params.MemRegionSize: "5"}},
+		{event.Ptrace, "101", map[string]string{params.PtraceRequest: "PTRACE_ATTACH", params.TargetProcessID: "4194304", params.Retval: "-3"}},
+	}
+	var events []*event.Event
+	for _, evt := range h.all() {
+		if pidOf(evt) == pid && evt.Num > execve.Num && evt.Type != event.Exit {
+			events = append(events, evt)
+		}
+	}
+	require.Len(t, events, len(tests))
+	for i, tt := range tests {
+		evt := events[i]
+		assert.Equal(t, tt.typ, evt.Type)
+		assert.Equal(t, tt.nr, evt.GetParamAsString(params.SyscallID), evt.Type)
+		for name, want := range tt.want {
+			assert.Equal(t, want, evt.GetParamAsString(name), "%s %s", evt.Type, name)
+		}
+	}
+
+	fork := await(t, h, "fork", func(e *event.Event) bool {
+		return e.Type == event.Clone && e.PS != nil && e.PS.Exe == path
 	})
-	assert.Equal(t, path, evt.GetParamAsString(params.Exe))
-	assert.Equal(t, path+" arg", evt.GetParamAsString(params.Cmdline))
-	await(t, h, "exit", of(event.Exit, cmd.Process.Pid))
+	assert.Equal(t, "57", fork.GetParamAsString(params.SyscallID))
+	assert.Equal(t, execve.PID, fork.PS.Ppid)
+}
 
-	stats, err := p.manager.Stats()
-	require.NoError(t, err)
-	assert.Positive(t, stats.CompatSyscalls)
+// A 64-bit program can make 32-bit syscalls too, which take their numbers from
+// the other table. It is a way to deceive sensors that only look at the number.
+func TestProbe32BitSyscallsOf64BitProgram(t *testing.T) {
+	_, h := startProbe(t)
+	path := filepath.Join(t.TempDir(), "victim")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+
+	cmd := python(t, `
+MAP_32BIT = 0x40
+mem = mmap.mmap(-1, 4096, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | MAP_32BIT, prot=7)
+addr = ctypes.addressof(ctypes.c_char.from_buffer(mem))
+# call32(nr, ebx, ecx, edx)
+mem.write(bytes.fromhex("53 89f8 89f3 4189ca 89d1 4489d2 cd80 5b c3"))
+mem.seek(1024)
+mem.write(sys.argv[1].encode() + bytes(1))
+call32 = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint)(addr)
+assert call32(5, addr + 1024, os.O_RDWR, 0) >= 0
+assert call32(10, addr + 1024, 0, 0) == 0
+`, path)
+	if err := cmd.Run(); err != nil {
+		t.Skipf("no support for 32-bit syscalls: %v", err)
+	}
+
+	for typ, nr := range map[event.Type]string{event.Openat: "2", event.Unlink: "87"} {
+		evt := await(t, h, typ.String(), func(e *event.Event) bool {
+			return pidOf(e) == cmd.Process.Pid && e.Type == typ && e.GetParamAsString(params.FilePath) == path
+		})
+		assert.Equal(t, nr, evt.GetParamAsString(params.SyscallID))
+	}
 }
 
 func TestProbeLargeArguments(t *testing.T) {
@@ -666,7 +861,13 @@ func assertStateMatchesKernel(t *testing.T, p *Probe) {
 	snap, err := p.scan()
 	require.NoError(t, err)
 	state := make(map[uint32]string)
-	p.psnap.Purge(func(proc *pstypes.PS) bool { state[proc.PID] = proc.Exe; return false })
+	p.psnap.Purge(func(proc *pstypes.PS) bool {
+		// the scan doesn't reach the processes outside of the container
+		if proc.SensorPID != 0 {
+			state[proc.PID] = proc.Exe
+		}
+		return false
+	})
 	want := make(map[uint32]string)
 	for pid, proc := range snap.procs {
 		want[pid] = proc.Exe
@@ -681,8 +882,8 @@ func TestProbeRecoversFromLostEvents(t *testing.T) {
 	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
 
 	p, _ := startProbe(t)
-	pid := uint32(sleeper.Process.Pid)
-	require.NoError(t, p.psnap.RemoveProcess(pid))
+	pid := sleeper.Process.Pid
+	require.NoError(t, p.psnap.RemoveProcess(find(t, p, pid).PID))
 	p.psnap.Put(&pstypes.PS{PID: 1 << 23, Exe: "/bin/ghost", StartBootTime: 1})
 
 	p.resync()

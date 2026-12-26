@@ -25,7 +25,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
 
@@ -60,18 +59,5 @@ func TestFormatFlags(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) { assert.Equal(t, tt.want, tt.format(tt.value)) })
-	}
-}
-
-func TestCommonParamPositions(t *testing.T) {
-	want := map[int]string{
-		ProcessIDIndex: ProcessID, ThreadIDIndex: ThreadID, ProcessParentIDIndex: ProcessParentID, ProcessNameIndex: ProcessName,
-		UIDIndex: UID, GIDIndex: GID, EUIDIndex: EUID, EGIDIndex: EGID,
-		SyscallIDIndex: SyscallID, RetvalIndex: Retval, StartBootTimeIndex: StartBootTime, TruncatedIndex: Truncated,
-	}
-	require.Len(t, want, CommonLen)
-	require.Len(t, SyscallCommonDescriptor, CommonLen)
-	for i, name := range want {
-		assert.Equal(t, name, SyscallCommonDescriptor[i].Name)
 	}
 }

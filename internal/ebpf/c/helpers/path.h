@@ -18,32 +18,34 @@
 /* Components and mount crossings. PATH_BUF_LEN is usually hit first. */
 #define PATH_MAX_DEPTH 1024
 
+/* Longest name of a file outside of the directory tree. */
+#define PSEUDO_NAME_LEN 128
+
 struct path_walk
 {
   struct dentry *dentry;
-  struct vfsmount *mnt;
+  struct dentry *root; /* where the walk leaves the mount */
+  struct mount *mount;
   u32 slot;
-  u32 pos; /* first byte of the path assembled so far */
-  u32 done;
-  u32 _pad;
+  u32 pos;    /* first byte of the path assembled so far */
+  u32 done;   /* the walk has reached the top */
+  u32 pseudo; /* the file hangs off no directory */
 };
 
 #define path__walk_component UNIQUE(path__walk_component)
 
-/* Prepend one component. Returns 1 to end the walk. */
+/* Prepends one component. Returns 1 to end the walk. */
 static long path__walk_component(u32 i, struct path_walk *w)
 {
   struct dentry *dentry = w->dentry;
-  struct vfsmount *mnt  = w->mnt;
   struct dentry *parent;
-  const unsigned char *name;
+  struct qstr name = {};
   struct arena *arena;
   u32 len, pos;
 
-  if (dentry == BPF_CORE_READ(mnt, mnt_root))
+  if (dentry == w->root)
   {
-    const u64 off       = bpf_core_field_offset(struct mount, mnt);
-    struct mount *mount = (void *)mnt - off;
+    struct mount *mount = w->mount;
     struct mount *up    = BPF_CORE_READ(mount, mnt_parent);
 
     if (!up || up == mount)
@@ -52,7 +54,8 @@ static long path__walk_component(u32 i, struct path_walk *w)
       return 1;
     }
     w->dentry = BPF_CORE_READ(mount, mnt_mountpoint);
-    w->mnt    = (void *)up + off;
+    w->root   = BPF_CORE_READ(up, mnt.mnt_root);
+    w->mount  = up;
     return 0;
   }
 
@@ -60,9 +63,9 @@ static long path__walk_component(u32 i, struct path_walk *w)
   if (!arena)
     return 1;
 
+  BPF_CORE_READ_INTO(&name, dentry, d_name);
   parent = BPF_CORE_READ(dentry, d_parent);
-  name   = BPF_CORE_READ(dentry, d_name.name);
-  len    = BPF_CORE_READ(dentry, d_name.len);
+  len    = name.len;
   pos    = w->pos;
   if (len > 255 || pos < len + 1)
     return 1;
@@ -71,7 +74,7 @@ static long path__walk_component(u32 i, struct path_walk *w)
   barrier_var(pos);
   pos &= PATH_BUF_LEN - 1;
   len &= 255;
-  if (len && bpf_probe_read_kernel(&arena->path[pos], len, name))
+  if (len && bpf_probe_read_kernel(&arena->path[pos], len, name.name))
     return 1;
   pos -= 1;
   barrier_var(pos);
@@ -82,69 +85,118 @@ static long path__walk_component(u32 i, struct path_walk *w)
   w->dentry = parent;
   if (dentry == parent)
   {
-    /* pseudo files, such as memfd, hang off no directory */
-    w->done = 1;
+    w->done   = 1;
+    w->pseudo = i == 0;
     return 1;
   }
   return 0;
 }
 
-/**
- * @brief Append the absolute path of a kernel struct path. If it is too long,
- * the leading components are lost and the event is flagged as truncated.
+/*
+ * Pipes, sockets and the like exist outside of the directory tree. They are
+ * named after their kind and inode, in the same way as in /proc/<pid>/fd. The
+ * name found by the walk stands for the ones that have a name of their own,
+ * such as memfd. Returns the offset of the first byte.
  */
-static __always_inline void arena__store_path_param(struct arena *arena,
-                                                    const struct path *path)
+static __always_inline u32 path__name_pseudo(struct arena *arena,
+                                             struct dentry *dentry, u32 start)
 {
-  struct path_walk w = { .slot = arena->slot, .pos = PATH_BUF_LEN - 1 };
-  u32 pos, start, n;
+  struct inode *inode = BPF_CORE_READ(dentry, d_inode);
+  u64 ino             = BPF_CORE_READ(inode, i_ino);
+  struct ns_common *ns;
+  const char *name;
 
-  w.dentry = BPF_CORE_READ(path, dentry);
-  w.mnt    = BPF_CORE_READ(path, mnt);
-  if (!w.dentry || !w.mnt)
+  switch (BPF_CORE_READ(dentry, d_sb, s_magic))
   {
-    arena__store_empty_param(arena);
-    return;
+  case PIPEFS_MAGIC:
+    BPF_SNPRINTF((char *)arena->path, PSEUDO_NAME_LEN, "pipe:[%llu]", ino);
+    return 0;
+  case SOCKFS_MAGIC:
+    BPF_SNPRINTF((char *)arena->path, PSEUDO_NAME_LEN, "socket:[%llu]", ino);
+    return 0;
+  case NSFS_MAGIC:
+    ns   = BPF_CORE_READ(inode, i_private);
+    name = BPF_CORE_READ(ns, ops, name);
+    BPF_SNPRINTF((char *)arena->path, PSEUDO_NAME_LEN, "%s:[%llu]", name, ino);
+    return 0;
+  case ANON_INODE_FS_MAGIC:
+    name = (const char *)BPF_CORE_READ(dentry, d_name.name);
+    BPF_SNPRINTF((char *)arena->path, PSEUDO_NAME_LEN, "anon_inode:%s", name);
+    return 0;
+  default:
+    return start;
   }
+}
+
+/*
+ * Assembles the absolute path of the dentry in arena->path and returns the
+ * offset of its first byte. If the path is too long, the leading components
+ * are lost and the record is flagged as truncated.
+ */
+static __always_inline u32 path__resolve(struct arena *arena,
+                                         struct dentry *dentry,
+                                         struct vfsmount *mnt)
+{
+  struct path_walk w = {
+    .dentry = dentry,
+    .root   = BPF_CORE_READ(mnt, mnt_root),
+    .mount  = (void *)mnt - bpf_core_field_offset(struct mount, mnt),
+    .slot   = arena->slot,
+    .pos    = PATH_BUF_LEN - 1,
+  };
+  u32 start;
 
   arena->path[PATH_BUF_LEN - 1] = '\0';
   bpf_loop(PATH_MAX_DEPTH, path__walk_component, &w, 0);
   if (!w.done)
-    arena__set_flag(arena, EVT_FLAG_TRUNCATED);
+    arena->flags |= EVT_FLAG_TRUNCATED;
 
   start = w.pos;
+  if (w.pseudo)
+    start = path__name_pseudo(arena, dentry, start);
   if (start == PATH_BUF_LEN - 1)
   {
-    arena->path[PATH_BUF_LEN - 2] = '/';
-    start                         = PATH_BUF_LEN - 2;
+    /* no component at all is the root directory */
+    start              = PATH_BUF_LEN - 2;
+    arena->path[start] = '/';
   }
   barrier_var(start);
-  start &= PATH_BUF_LEN - 1;
-  n = PATH_BUF_LEN - start;
-  barrier_var(n);
-  if (n == 0 || n > PATH_BUF_LEN)
-    n = 1;
+  return start & (PATH_BUF_LEN - 1);
+}
 
-  pos = arena__pos(arena);
-  /* the string helper stops at the terminator, so it never reads the slack */
-  if (bpf_probe_read_kernel_str(&arena->data[pos], n, &arena->path[start])
-      <= 0)
+/* Appends the absolute path of a kernel struct path. */
+static __always_inline void arena__store_path_param(struct arena *arena,
+                                                    const struct path *path)
+{
+  struct dentry *dentry = BPF_CORE_READ(path, dentry);
+  struct vfsmount *mnt  = BPF_CORE_READ(path, mnt);
+  u32 pos, start;
+
+  if (!dentry || !mnt)
   {
     arena__store_empty_param(arena);
     return;
   }
-  arena->pos = pos + n;
+
+  start = path__resolve(arena, dentry, mnt);
+  pos   = arena__pos(arena);
+  arena__commit_str(arena,
+                    pos,
+                    bpf_probe_read_kernel_str(&arena->data[pos],
+                                              PATH_BUF_LEN,
+                                              &arena->path[start]),
+                    PATH_BUF_LEN + 1);
 }
 
-/**
- * @brief Append the path of an open file, or an empty string for NULL.
+/*
+ * Appends what an open file refers to, or an empty string for NULL. Userspace
+ * doesn't track the descriptors, so they have to be resolved in here.
  */
 static __always_inline void arena__store_file_param(struct arena *arena,
                                                     struct file *file)
 {
   if (file)
-    arena__store_path_param(arena,
-                            __builtin_preserve_access_index(&file->f_path));
+    arena__store_path_param(arena, &file->f_path);
   else
     arena__store_empty_param(arena);
 }
@@ -155,31 +207,62 @@ static __always_inline void arena__store_cwd_param(struct arena *arena,
   struct fs_struct *fs = task->fs;
 
   if (fs)
-    arena__store_path_param(arena, __builtin_preserve_access_index(&fs->pwd));
+    arena__store_path_param(arena, &fs->pwd);
   else
     arena__store_empty_param(arena);
 }
 
-/**
- * @brief Append two strings: the path as given by the caller and the directory
- * it is relative to. The latter is empty for absolute paths.
+/*
+ * Appends the path as the caller spelled it, prefixed by the directory that
+ * the kernel starts at. That is the descriptor or the working directory for a
+ * relative path, and the root of the process otherwise. AT_EMPTY_PATH stands
+ * for the descriptor itself.
+ *
+ * The file may be somewhere else, because the symbolic links are not followed.
+ * Only use it if the kernel didn't get to resolve the path.
  */
 static __always_inline void
 arena__store_path_at_param(struct arena *arena, struct task_struct *task,
-                           s32 dirfd, unsigned long ptr)
+                           s32 dirfd, u64 ptr, u32 flags)
 {
-  u32 pos = arena__pos(arena);
+  struct fs_struct *fs = task->fs;
+  u32 start            = arena__pos(arena);
+  char first           = '\0';
+  bool found;
+  u32 end;
 
-  arena__store_user_str_param(arena, ptr);
-  barrier_var(pos);
-  pos &= ARENA_SIZE - 1;
-
-  if (arena->data[pos] == '/')
+  if (ptr && bpf_probe_read_user(&first, sizeof(first), (const void *)ptr))
+    arena->flags |= EVT_FLAG_UNREADABLE;
+  if (!first && !(flags & AT_EMPTY_PATH))
+  {
     arena__store_empty_param(arena);
+    return;
+  }
+
+  if (first == '/' && fs)
+    arena__store_path_param(arena, &fs->root);
   else if (dirfd == AT_FDCWD)
     arena__store_cwd_param(arena, task);
   else
     arena__store_file_param(arena, extract__file(task, dirfd));
+  if (!first)
+    return;
+
+  /* the string takes the place of the terminator */
+  arena->flags |= EVT_FLAG_USER_PATH;
+  end   = arena->pos - 1;
+  found = end != start; /* there is no directory behind a bad descriptor */
+  if (end == start + 1)
+    end = start; /* the root directory already is a separator */
+  barrier_var(end);
+  end &= ARENA_SIZE - 1;
+  if (first != '/' && found)
+  {
+    arena->data[end] = '/';
+    end++;
+  }
+  arena->pos = end;
+  arena__store_user_str_param(arena, ptr);
 }
 
 #endif /* PATH_H */

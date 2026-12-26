@@ -25,8 +25,18 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// connectProbes returns the probes of the connect syscall. The hook captures the
+// address before another thread has a chance to alter it.
 func connectProbes() []*ebpf.Probe {
 	return []*ebpf.Probe{
-		onSyscallExit("connect", unix.SYS_CONNECT, "sys_connect"),
+		onSyscallExit("connect", unix.SYS_CONNECT),
+		hook("security_socket_connect"),
+	}
+}
+
+func connectSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{
+		allOf("sys_connect"),
+		bestEffort("security_socket_connect"),
 	}
 }

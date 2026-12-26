@@ -97,51 +97,53 @@ func newTestProbe(t *testing.T, cfg *config.Config) (*Probe, *feed) {
 
 const second = uint64(time.Second)
 
-func newRecord(typ uint32, pid, ppid uint32, start uint64, comm string, pars ...any) ebpftest.Record {
+func newRecord(typ event.Type, pid, ppid uint32, start uint64, comm string, pars ...any) ebpftest.Record {
 	return ebpftest.Record{
-		Header: ebpf.Header{Type: typ, PID: pid, TID: pid},
-		Task:   ebpf.Task{PPID: ppid, StartBootTime: start},
+		Header: ebpf.Header{Type: uint16(typ), PID: pid, TID: pid, PPID: ppid},
+		Task:   ebpf.Task{StartBootTime: start},
 		Comm:   comm,
 		Params: pars,
 	}
 }
 
 func procRecord(pid, ppid uint32, start uint64, comm, exe, cwd string, args ...string) ebpftest.Record {
-	return newRecord(ebpf.RecordProcess, pid, ppid, start, comm, ebpftest.Image(exe, cwd, args, []string{"USER=" + comm})...)
+	r := newRecord(event.Type(ebpf.RecordProcess), pid, ppid, start, comm)
+	r.Image = &ebpftest.Image{Exe: exe, Args: args, Cwd: cwd, SensorPID: pid, Envs: []string{"USER=" + comm}}
+	return r
 }
 
 func execRecord(pid, ppid uint32, start uint64, comm, exe, cwd string, args ...string) ebpftest.Record {
 	r := procRecord(pid, ppid, start, comm, exe, cwd, args...)
-	r.Header.Type = ebpf.RecordExec
+	r.Header.Type = uint16(event.Execve)
 	return r
 }
 
 // forkRecord describes a child that runs the image of its parent.
 func forkRecord(pid, ppid uint32, start uint64, comm string) ebpftest.Record {
-	image := ebpftest.Image("/bin/"+comm, "/", []string{comm}, nil)
-	r := newRecord(ebpf.RecordFork, pid, ppid, start, comm, append([]any{uint64(unix.SIGCHLD), uint32(unix.SYS_CLONE)}, image...)...)
+	r := newRecord(event.Clone, pid, ppid, start, comm, uint64(unix.SIGCHLD))
+	r.Image = &ebpftest.Image{Exe: "/bin/" + comm, Args: []string{comm}, Cwd: "/", SensorPID: pid}
 	r.Header.Ret = int64(pid)
 	return r
 }
 
 func threadRecord(pid, tid uint32, start uint64) ebpftest.Record {
-	r := newRecord(ebpf.RecordFork, pid, 1, start, "worker", uint64(unix.CLONE_THREAD), uint32(unix.SYS_CLONE3))
+	r := newRecord(event.Clone, pid, 1, start, "worker", uint64(unix.CLONE_THREAD))
 	r.Header.TID, r.Header.Ret = tid, int64(pid)
 	return r
 }
 
 func exitRecord(pid uint32, start uint64, comm string, status int64) ebpftest.Record {
-	r := newRecord(ebpf.RecordProcessExit, pid, 1, start, comm)
+	r := newRecord(event.Exit, pid, 1, start, comm)
 	r.Header.Ret = status
 	return r
 }
 
 func killRecord(pid uint32, start uint64, comm string) ebpftest.Record {
-	return newRecord(unix.SYS_KILL, pid, 1, start, comm, int32(1), int32(0))
+	return newRecord(event.Kill, pid, 1, start, comm, int32(1), int32(0))
 }
 
 func chdirRecord(pid uint32, start uint64, cwd string) ebpftest.Record {
-	return newRecord(unix.SYS_CHDIR, pid, 1, start, "", cwd)
+	return newRecord(event.Chdir, pid, 1, start, "", cwd)
 }
 
 // scanOf builds the result of a scan that finds the given processes.
@@ -217,10 +219,24 @@ func TestCloseRightAfterStartingPipeline(t *testing.T) {
 }
 
 func TestEnabledTypes(t *testing.T) {
+	enabled := func(p *Probe) []event.Type {
+		require.NoError(t, p.Init())
+		var types []event.Type
+		for _, typ := range p.enabledTypes() {
+			types = append(types, event.Type(typ))
+		}
+		return types
+	}
+
 	t.Run("everything", func(t *testing.T) {
 		p, _ := newTestProbe(t, testConfig())
-		require.NoError(t, p.Init())
-		assert.ElementsMatch(t, event.AllTypes(), p.enabledTypes())
+		var all []event.Type
+		for _, typ := range event.AllTypes() {
+			if !typ.OnlyState() {
+				all = append(all, typ)
+			}
+		}
+		assert.ElementsMatch(t, all, enabled(p))
 	})
 
 	t.Run("disabled by config", func(t *testing.T) {
@@ -231,37 +247,20 @@ func TestEnabledTypes(t *testing.T) {
 		cfg.EventSource.ExcludedEvents = []string{"prctl", "execve"}
 		cfg.EventSource.Init()
 		p, _ := newTestProbe(t, cfg)
-		assert.ElementsMatch(t,
-			[]event.Type{event.Execve, event.Exit, event.Clone, event.Kill, event.Ptrace},
-			p.enabledTypes())
+		assert.ElementsMatch(t, []event.Type{event.Exit, event.Clone, event.Kill, event.Ptrace}, enabled(p))
 	})
 
 	t.Run("narrowed by rules", func(t *testing.T) {
 		p, _ := newTestProbe(t, testConfig())
 		applyRules(t, p, "evt.name = 'connect'")
-		require.NoError(t, p.Init())
-		assert.ElementsMatch(t,
-			[]event.Type{event.Execve, event.Exit, event.Clone, event.Connect},
-			p.enabledTypes())
+		assert.ElementsMatch(t, []event.Type{event.Execve, event.Exit, event.Clone, event.Connect}, enabled(p))
 	})
-}
-
-// The syscalls the process state depends on are instrumented no matter what.
-func TestInstrumentedSyscalls(t *testing.T) {
-	p, _ := newTestProbe(t, testConfig())
-	applyRules(t, p, "evt.name = 'unlink'")
-	require.NoError(t, p.Init())
-	nrs := p.syscalls()
-	for _, nr := range []uint32{unix.SYS_CHDIR, unix.SYS_FCHDIR, unix.SYS_EXECVE, unix.SYS_CLONE3, unix.SYS_UNLINK, unix.SYS_UNLINKAT} {
-		assert.Contains(t, nrs, nr)
-	}
-	assert.NotContains(t, nrs, uint32(unix.SYS_MMAP))
 }
 
 // Processes captured out of order still have to be connected to their parents.
 func TestSeed(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
-	thread := newRecord(ebpf.RecordThread, testPID+1, testPID, 2*second, "bash")
+	thread := newRecord(event.Type(ebpf.RecordThread), testPID+1, testPID, 2*second, "bash")
 	thread.Header.TID = testPID + 9
 	f.baseline = []ebpftest.Record{
 		procRecord(testPID+1, testPID, 2*second, "bash", "/usr/bin/bash", "/root", "bash", "-c", "echo hello world"),
@@ -288,7 +287,8 @@ func TestScanOfProcessWithoutMainThread(t *testing.T) {
 	other := first
 	first.Header.TID, other.Header.TID = testPID+1, testPID+2
 
-	snap := scanOf(t, p, 0, 0, newRecord(ebpf.RecordThread, testPID+7, 1, second, "orphan"), first, other)
+	orphan := newRecord(event.Type(ebpf.RecordThread), testPID+7, 1, second, "orphan")
+	snap := scanOf(t, p, 0, 0, orphan, first, other)
 	require.Len(t, snap.procs, 1)
 	assert.Equal(t, "/bin/app", snap.procs[testPID].Exe)
 	assert.Len(t, snap.procs[testPID].Threads, 2)
@@ -374,7 +374,7 @@ func TestFailedExecveKeepsImage(t *testing.T) {
 	p.AddEventHandler(h)
 	f.baseline = []ebpftest.Record{procRecord(testPID, 0, second, "bash", "/usr/bin/bash", "/", "bash")}
 
-	failed := newRecord(unix.SYS_EXECVE, testPID, 1, second, "bash", int32(unix.AT_FDCWD), "missing", "/tmp", ebpftest.Strs{"missing", "-x"})
+	failed := newRecord(event.Execve, testPID, 1, second, "bash", "/tmp/missing", ebpftest.Strs{"missing", "-x"})
 	failed.Header.Ret = -int64(unix.ENOENT)
 	run(t, p, f, failed)
 
@@ -389,7 +389,7 @@ func TestThreadLifecycle(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	f.baseline = []ebpftest.Record{procRecord(testPID, 1, second, "server", "/bin/server", "/", "server")}
 
-	gone := newRecord(ebpf.RecordThreadExit, testPID, 1, second, "worker")
+	gone := newRecord(event.ExitThread, testPID, 1, second, "worker")
 	gone.Header.TID = testPID + 1
 
 	run(t, p, f,
@@ -445,7 +445,7 @@ func TestIdentityFollowsMainThread(t *testing.T) {
 }
 
 func mmapRecord(pid uint32, addr int64, size uint64, fd int32, flags uint32, path string) ebpftest.Record {
-	r := newRecord(unix.SYS_MMAP, pid, 1, second, "app", uint64(addr), size, uint32(unix.PROT_READ), flags, fd, uint64(0), path)
+	r := newRecord(event.Mmap, pid, 1, second, "app", path, uint64(addr), size, uint32(unix.PROT_READ), flags, fd, uint64(0))
 	r.Header.Ret = addr
 	return r
 }
@@ -647,12 +647,12 @@ func TestEventExclusion(t *testing.T) {
 	self := uint32(os.Getpid())
 	run(t, p, f,
 		forkRecord(testPID, 1, second, "quiet"),
-		newRecord(unix.SYS_PRCTL, testPID, 1, second, "quiet"),
+		newRecord(event.Prctl, testPID, 1, second, "quiet"),
 		killRecord(testPID+1, second, "noisy"),
 		forkRecord(self, 1, second, "fibratus"),
 		killRecord(self, second, "fibratus"),
 		killRecord(testPID, second, "quiet"),
-		newRecord(unix.SYS_READ, testPID, 1, second, "bogus"),
+		newRecord(event.Unknown, testPID, 1, second, "bogus"),
 	)
 
 	events := h.all()
@@ -678,9 +678,12 @@ func TestMalformedRecordIsRejected(t *testing.T) {
 	p.seed(scanOf(t, p, 0, 0, f.baseline...))
 	p.startPipeline()
 
-	for _, typ := range []uint32{ebpf.RecordExec, ebpf.RecordFork, unix.SYS_CHDIR, unix.SYS_KILL} {
-		require.ErrorIs(t, p.ProcessEvent(newRecord(typ, testPID, 1, second, "x").Decode(t)), ebpf.ErrShortParams)
+	for _, typ := range []event.Type{event.Execve, event.Clone, event.Chdir, event.Kill} {
+		require.ErrorIs(t, p.ProcessEvent(newRecord(typ, testPID, 1, second, "x").Decode(t)), event.ErrShortBuffer)
 	}
+	broken := execRecord(testPID, 1, second, "x", "/bin/x", "/", "x").Decode(t)
+	broken.Header.Image = broken.Header.Len
+	require.ErrorIs(t, p.ProcessEvent(broken), event.ErrShortBuffer)
 	send(t, p, forkRecord(testPID, 1, second, "sh"))
 	require.NoError(t, p.Close())
 	assert.Len(t, h.all(), 1)
@@ -692,8 +695,7 @@ func BenchmarkProcessEvent(b *testing.B) {
 	defer p.Close()
 	p.startPipeline()
 	p.psnap.Put(&pstypes.PS{PID: testPID, StartBootTime: second, Exe: "/bin/app"})
-	rec := newRecord(unix.SYS_OPENAT, testPID, 1, second, "app", int32(unix.AT_FDCWD), uint64(0), uint32(0),
-		"/etc/passwd", "", "/etc/passwd").Decode(b)
+	rec := newRecord(event.Openat, testPID, 1, second, "app", "/etc/passwd", int32(unix.AT_FDCWD), uint64(0), uint32(0)).Decode(b)
 	b.ReportAllocs()
 	for b.Loop() {
 		rec.Header.Timestamp = bootTime()

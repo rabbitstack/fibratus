@@ -22,7 +22,8 @@
 package event
 
 import (
-	"github.com/rabbitstack/fibratus/internal/ebpf"
+	"strconv"
+
 	"github.com/rabbitstack/fibratus/pkg/util/colorizer"
 	"golang.org/x/sys/unix"
 )
@@ -33,80 +34,62 @@ type Source uint8
 const (
 	// RawSyscallTracepoint identifies events from the raw syscall tracepoint.
 	RawSyscallTracepoint Source = iota
+	// SchedTracepoint identifies events from the scheduler tracepoints.
+	SchedTracepoint
 )
 
-// Type identifies a Linux event type.
+const (
+	// OnlyState determines if the event type is only used for state management.
+	OnlyState InfoFlags = 1 << iota
+)
+
+// Type identifies a Linux event type. An event is named after a syscall and goes
+// by its number in the x86-64 table. The syscalls that serve the same purpose
+// share an event. For example, open, creat and openat2 are reported as openat,
+// and the syscall_id parameter tells which of them it was.
+//
+// The eBPF programs stamp the records with the type. The numbers have to match
+// enum event_type in internal/ebpf/c/definitions/events.h.
 type Type uint16
 
 const (
-	Unknown Type = iota
-	Execve
-	Exit
-	Clone
-	Openat
-	Unlink
-	Rename
-	Connect
-	Accept
-	Mmap
-	ProcessVMRead
-	ProcessVMWrite
-	Kill
-	Ptrace
-	Prctl
-	MaxEvent
+	// Unknown is the zero type. It is the number of the read syscall, which has no
+	// event.
+	Unknown        Type = 0
+	Mmap           Type = unix.SYS_MMAP
+	Connect        Type = unix.SYS_CONNECT
+	Accept         Type = unix.SYS_ACCEPT
+	Clone          Type = unix.SYS_CLONE
+	Execve         Type = unix.SYS_EXECVE
+	ExitThread     Type = unix.SYS_EXIT
+	Kill           Type = unix.SYS_KILL
+	Chdir          Type = unix.SYS_CHDIR
+	Rename         Type = unix.SYS_RENAME
+	Unlink         Type = unix.SYS_UNLINK
+	Ptrace         Type = unix.SYS_PTRACE
+	Prctl          Type = unix.SYS_PRCTL
+	Exit           Type = unix.SYS_EXIT_GROUP
+	Openat         Type = unix.SYS_OPENAT
+	ProcessVMRead  Type = unix.SYS_PROCESS_VM_READV
+	ProcessVMWrite Type = unix.SYS_PROCESS_VM_WRITEV
+
+	// MaxEvent exceeds the numbers of all syscalls.
+	MaxEvent Type = 512
 )
 
-// syscalls maps the event types to the native syscalls that produce them. The
-// successful executions, forks and exits don't come from syscalls.
-var syscalls = [MaxEvent][]uint32{
-	Execve:         {unix.SYS_EXECVE, unix.SYS_EXECVEAT},
-	Clone:          {unix.SYS_CLONE, unix.SYS_CLONE3, unix.SYS_FORK, unix.SYS_VFORK},
-	Openat:         {unix.SYS_OPENAT, unix.SYS_OPENAT2, unix.SYS_OPEN, unix.SYS_CREAT},
-	Unlink:         {unix.SYS_UNLINK, unix.SYS_UNLINKAT},
-	Rename:         {unix.SYS_RENAME, unix.SYS_RENAMEAT, unix.SYS_RENAMEAT2},
-	Connect:        {unix.SYS_CONNECT},
-	Accept:         {unix.SYS_ACCEPT, unix.SYS_ACCEPT4},
-	Mmap:           {unix.SYS_MMAP},
-	ProcessVMRead:  {unix.SYS_PROCESS_VM_READV},
-	ProcessVMWrite: {unix.SYS_PROCESS_VM_WRITEV},
-	Kill:           {unix.SYS_KILL, unix.SYS_TKILL, unix.SYS_TGKILL},
-	Ptrace:         {unix.SYS_PTRACE},
-	Prctl:          {unix.SYS_PRCTL},
-}
-
-// recordTypes is the inverse of syscalls, extended with the records that don't
-// stem from a syscall. It is indexed by the record type.
-var recordTypes = func() [ebpf.RecordExec + 1]Type {
-	var types [ebpf.RecordExec + 1]Type
-	for typ, nrs := range syscalls {
-		for _, nr := range nrs {
-			types[nr] = Type(typ)
-		}
-	}
-	types[ebpf.RecordProcessExit] = Exit
-	types[ebpf.RecordFork] = Clone
-	types[ebpf.RecordExec] = Execve
-	return types
-}()
-
-// RecordType returns the event type of the eBPF record type. Unknown is
-// returned for records that don't constitute an event.
-func RecordType(typ uint32) Type {
-	if typ >= uint32(len(recordTypes)) {
-		return Unknown
-	}
-	return recordTypes[typ]
-}
-
-// Syscalls returns the numbers of the syscalls that produce the event type.
-func (t Type) Syscalls() []uint32 { return syscalls[t] }
+// IsKnown reports whether there is an event of this type.
+func (t Type) IsKnown() bool { return t < MaxEvent && table[t].Name != "" }
 
 // String returns the event type string representation.
-func (t Type) String() string { return table[t].Name }
+func (t Type) String() string {
+	if !t.IsKnown() {
+		return "unknown(" + strconv.Itoa(int(t)) + ")"
+	}
+	return table[t].Name
+}
 
 // OnlyState determines whether the event type is solely used for state management.
-func (t Type) OnlyState() bool { return false }
+func (t Type) OnlyState() bool { return t < MaxEvent && table[t].Flags&OnlyState != 0 }
 
 func (t Type) color() string {
 	return colorizer.SpanBold(colorizer.White, t.String())

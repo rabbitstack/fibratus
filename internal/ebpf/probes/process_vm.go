@@ -27,7 +27,15 @@ import (
 
 func processVMProbes() []*ebpf.Probe {
 	return []*ebpf.Probe{
-		onSyscallExit("process_vm_readv", unix.SYS_PROCESS_VM_READV, "sys_process_vm"),
-		onSyscallExit("process_vm_writev", unix.SYS_PROCESS_VM_WRITEV, "sys_process_vm"),
+		onSyscallExit("process_vm_readv", unix.SYS_PROCESS_VM_READV),
+		onSyscallExit("process_vm_writev", unix.SYS_PROCESS_VM_WRITEV),
 	}
+}
+
+func processVMReadSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{allOf("sys_process_vm_readv")}
+}
+
+func processVMWriteSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{allOf("sys_process_vm_writev")}
 }

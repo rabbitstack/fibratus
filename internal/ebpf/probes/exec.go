@@ -25,10 +25,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// execProbes returns the probes that observe the execution of programs. The
+// tracepoint reports the programs that were started, and the syscalls report the
+// failures.
 func execProbes() []*ebpf.Probe {
 	return []*ebpf.Probe{
 		hook("sched_process_exec"),
-		onSyscallExit("execve", unix.SYS_EXECVE, "sys_execve"),
-		onSyscallExit("execveat", unix.SYS_EXECVEAT, "sys_execveat"),
+		onSyscallExit("execve", unix.SYS_EXECVE),
+		onSyscallExit("execveat", unix.SYS_EXECVEAT),
 	}
+}
+
+func execSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{allOf("sched_process_exec", "sys_execve", "sys_execveat")}
 }

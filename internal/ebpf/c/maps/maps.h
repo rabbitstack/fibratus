@@ -9,40 +9,55 @@
 #include <helpers/common.h>
 
 /*
- * maps.h -- eBPF map interfaces.
+ * maps.h -- the maps and the variables the programs share.
  *
- * Every map the programs use, plus the accessors. Nothing outside of this
- * file should depend on how a map is keyed.
+ * Every source includes them, so they are declared weak and merged when the
+ * sources are linked. Nothing outside of this file should depend on how a map
+ * is keyed.
  */
 
-/* == output ring buffer ================================================= */
+/* == events ============================================================= */
 
-#ifndef RINGBUF_SIZE
-#define RINGBUF_SIZE (8 * 1024 * 1024) /* 8 MiB, must be a power of 2 */
-#endif
+#define RINGBUF_SIZE (8 * 1024 * 1024) /* power of two */
 
 struct
 {
   __uint(type, BPF_MAP_TYPE_RINGBUF);
   __uint(max_entries, RINGBUF_SIZE);
-} ringbuf __weak SEC(".maps");
+} events __weak SEC(".maps");
 
-static __always_inline void *maps__get_ringbuf_map(void) { return &ringbuf; }
+/*
+ * Waking the reader up is by far the most expensive part of an event. The
+ * reader keeps polling as long as there are events, so it is only woken if
+ * nobody has done so for a while.
+ */
+#define RINGBUF_WAKEUP_INTERVAL (5 * 1000 * 1000) /* ns */
 
-/* == arenas ==============================================================
+u64 last_wakeup __weak;
+
+/* The flags to commit a record with, given its timestamp. */
+static __always_inline u64 maps__wakeup_flags(u64 ts)
+{
+  /* races are harmless, they cause a superfluous wake-up at worst */
+  if (ts - last_wakeup < RINGBUF_WAKEUP_INTERVAL)
+    return BPF_RB_NO_WAKEUP;
+  last_wakeup = ts;
+  return BPF_RB_FORCE_WAKEUP;
+}
+
+/* == arenas ============================================================= */
+
+/*
+ * A record of variable size is assembled in an arena before its size is known.
+ * The largest ones, exec and rename, fit with room to spare.
  *
- * A variable-size event is assembled in the arena before its size is known.
- * The largest events, exec and rename, fit with room to spare.
- *
- * Tracepoint programs can be preempted on recent kernels, so another task may
- * need an arena while the one of this CPU is taken. Each CPU owns
- * ARENAS_PER_CPU of them. Slot 0 belongs to the task iterator, which sleeps
- * and never runs concurrently with itself.
+ * Programs can be preempted, so another task may need an arena while the one
+ * of this CPU is taken. Each CPU owns ARENAS_PER_CPU of them. Slot 0 belongs
+ * to the task iterator, which sleeps and never runs concurrently with itself.
  *
  * This is a regular array, because a per-CPU map limits values to 32 KiB. The
  * loader sizes it according to the number of possible CPUs.
  */
-
 #define ARENA_SIZE (32 * 1024) /* power of two */
 #define ARENAS_PER_CPU 2
 #define ARENA_ITER_SLOT 0
@@ -50,11 +65,10 @@ static __always_inline void *maps__get_ringbuf_map(void) { return &ringbuf; }
 struct arena
 {
   u32 in_use;
-  u32 slot; /* own index, lets the bpf_loop callbacks find the arena */
-  u32 pos;  /* offset of the first free byte in data */
-  /* Unused. It exposes the enumeration in the type information, which a test
-   * compares with the constants in userspace. */
-  enum custom_event_type _types;
+  u32 slot;  /* own index, lets the bpf_loop callbacks find the arena */
+  u32 pos;   /* offset of the first free byte in data */
+  u16 image; /* offset of the process image in data, or zero */
+  u16 flags; /* enum event_flags */
   union
   {
     struct
@@ -62,13 +76,18 @@ struct arena
       struct event_hdr hdr;
       struct task_ctx task;
     };
-    /* The slack allows the verifier to prove that a write starting anywhere
-     * below ARENA_SIZE is in bounds. */
+    /*
+     * The slack allows the verifier to prove that a write starting anywhere
+     * below ARENA_SIZE is in bounds.
+     */
     u8 data[ARENA_SIZE + PATH_BUF_LEN];
   };
-  /* Paths are resolved from the last component to the first, so they are
-   * built backwards in here. */
-  u8 path[PATH_BUF_LEN + 256];
+  /*
+   * Paths are resolved from the last component to the first, so they are built
+   * backwards in the first half. The second half is slack, which lets a string
+   * that starts anywhere in the first one be read in full size.
+   */
+  u8 path[2 * PATH_BUF_LEN];
 };
 
 struct
@@ -84,16 +103,17 @@ static __always_inline struct arena *maps__get_arena(u32 slot)
   return bpf_map_lookup_elem(&arenas, &slot);
 }
 
-/* == statistics ==========================================================
- *
- * Every CPU has its own counters, which userspace adds up.
+/* == statistics ========================================================= */
+
+/*
+ * Counters of the records that didn't make it. Every CPU has its own, and
+ * userspace adds them up. Mirror every change in internal/ebpf/stats.go.
  */
 struct stats
 {
-  u64 n_evts[EVT_MAX];  /* attempted, whether or not they were delivered */
-  u64 n_drops[EVT_MAX]; /* the ring buffer was full */
-  u64 n_arena_busy;     /* events lost because no arena was available */
-  u64 n_compat;         /* 32-bit and x32 syscalls, which are not decoded */
+  u64 ringbuf_full; /* the ring buffer was full */
+  u64 arena_busy;   /* no arena was available */
+  u64 state_lost;   /* how many of these the process state depends on */
 };
 
 struct
@@ -102,55 +122,43 @@ struct
   __uint(max_entries, 1);
   __type(key, u32);
   __type(value, struct stats);
-} stats_map __weak SEC(".maps");
+} stats __weak SEC(".maps");
 
-static __always_inline struct stats *maps__get_stats(void)
+static __always_inline bool is_state_event(enum event_type type)
 {
-  u32 key = 0;
-  return bpf_map_lookup_elem(&stats_map, &key);
+  return type == EVT_CLONE || type == EVT_EXECVE || type == EVT_EXIT
+         || type == EVT_EXIT_THREAD || type == EVT_CHDIR;
 }
 
-/* The index is compared as a 64-bit value, because older verifiers forget the
- * bounds of 32-bit comparisons. */
-#define STATS_INC_TYPE(counter, type)                                         \
-  do                                                                          \
-  {                                                                           \
-    struct stats *__stats = maps__get_stats();                                \
-    u64 __idx             = (type);                                           \
-    barrier_var(__idx);                                                       \
-    if (__stats && __idx < EVT_MAX)                                           \
-      __stats->counter[__idx]++;                                              \
-  }                                                                           \
-  while (0)
-
-static __always_inline void stats__account_attempt(event_type type)
+static __always_inline void stats__ringbuf_full(enum event_type type)
 {
-  STATS_INC_TYPE(n_evts, type);
+  u32 key         = 0;
+  struct stats *s = bpf_map_lookup_elem(&stats, &key);
+
+  if (!s)
+    return;
+  s->ringbuf_full++;
+  if (is_state_event(type))
+    s->state_lost++;
 }
 
-static __always_inline void stats__account_drop(event_type type)
+static __always_inline void stats__arena_busy(enum event_type type)
 {
-  STATS_INC_TYPE(n_drops, type);
+  u32 key         = 0;
+  struct stats *s = bpf_map_lookup_elem(&stats, &key);
+
+  if (!s)
+    return;
+  s->arena_busy++;
+  if (is_state_event(type))
+    s->state_lost++;
 }
 
-static __always_inline void stats__account_arena_busy(void)
-{
-  struct stats *stats = maps__get_stats();
-  if (stats)
-    stats->n_arena_busy++;
-}
+/* == syscall table ====================================================== */
 
-static __always_inline void stats__account_compat(void)
-{
-  struct stats *stats = maps__get_stats();
-  if (stats)
-    stats->n_compat++;
-}
-
-/* == tail call table =====================================================
- *
- * Indexed by the syscall number. An empty slot means the syscall is not
- * instrumented or that nobody is interested in its events.
+/*
+ * The programs that run on the exit of a syscall, indexed by its number. An
+ * empty slot means that nobody is interested in the syscall.
  */
 struct
 {
@@ -158,11 +166,73 @@ struct
   __uint(max_entries, MAX_SYSCALL);
   __uint(key_size, sizeof(u32));
   __uint(value_size, sizeof(u32));
-} syscall_exit_tail_table __weak SEC(".maps");
+} syscall_exit_table __weak SEC(".maps");
 
-static __always_inline void *maps__get_syscall_exit_tail_table(void)
+/* == pending syscalls =================================================== */
+
+/*
+ * What the kernel acted on during a syscall, kept by the security hooks until
+ * the syscall returns. The key is the thread id, combined with the position in
+ * the case of the strings. If the maps are full, the programs make do with the
+ * arguments of the syscall.
+ */
+#define MAX_PENDING_STRS 256
+#define MAX_PENDING_ADDRS 1024
+
+struct pending_str
 {
-  return &syscall_exit_tail_table;
+  u8 str[PATH_BUF_LEN];
+};
+
+struct
+{
+  __uint(type, BPF_MAP_TYPE_HASH);
+  __uint(max_entries, MAX_PENDING_STRS);
+  __type(key, u64);
+  __type(value, struct pending_str);
+} pending_strs __weak SEC(".maps");
+
+union sockaddr_any
+{
+  u16 family;
+  struct sockaddr_in in;
+  struct sockaddr_in6 in6;
+  struct sockaddr_un un;
+};
+
+struct
+{
+  __uint(type, BPF_MAP_TYPE_HASH);
+  __uint(max_entries, MAX_PENDING_ADDRS);
+  __type(key, u32);
+  __type(value, union sockaddr_any);
+} pending_addrs __weak SEC(".maps");
+
+/* == sensor ============================================================= */
+
+/*
+ * The process that loaded the programs. Its pid doesn't match the one it knows
+ * itself by if it runs in a pid namespace. The task iterator fills this in, as
+ * the sensor is the one who reads it.
+ */
+struct sensor
+{
+  u64 pid_ns;       /* address of its pid namespace */
+  u32 pid_ns_level; /* nesting level of the pid namespace */
+  u32 tgid;         /* zero until the task iterator has run */
+};
+
+struct sensor sensor __weak;
+
+/*
+ * Whether to report the syscalls of the sensor. Shipping an event to an output
+ * involves syscalls, which would cause further events.
+ */
+const volatile bool report_sensor __weak = false;
+
+static __always_inline bool is_sensor(struct task_struct *task)
+{
+  return !report_sensor && (u32)task->tgid == sensor.tgid;
 }
 
 #endif /* MAPS_H */

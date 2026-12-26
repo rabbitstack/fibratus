@@ -38,6 +38,12 @@ type PS struct {
 	// PID is the thread group identifier. It is also the thread identifier of the main thread.
 	PID uint32 `json:"pid"`
 
+	// SensorPID is the identifier of the process in the PID namespace of the
+	// sensor. It is the one to use in syscalls, and it only differs from PID if
+	// the sensor doesn't run in the initial namespace. It is zero if the process
+	// is not visible to the sensor.
+	SensorPID uint32 `json:"-"`
+
 	// Ppid is the thread group identifier of the parent process.
 	Ppid uint32 `json:"ppid"`
 
@@ -98,6 +104,7 @@ func (ps *PS) Clone() *PS {
 	defer ps.RUnlock()
 	return &PS{
 		PID:           ps.PID,
+		SensorPID:     ps.SensorPID,
 		Ppid:          ps.Ppid,
 		Name:          ps.Name,
 		Cmdline:       ps.Cmdline,

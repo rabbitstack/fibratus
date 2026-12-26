@@ -27,7 +27,11 @@ import (
 
 func chdirProbes() []*ebpf.Probe {
 	return []*ebpf.Probe{
-		onSyscallExit("chdir", unix.SYS_CHDIR, "sys_chdir"),
-		onSyscallExit("fchdir", unix.SYS_FCHDIR, "sys_chdir"),
+		onSyscallExit("chdir", unix.SYS_CHDIR),
+		onSyscallExit("fchdir", unix.SYS_FCHDIR),
 	}
+}
+
+func chdirSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{allOf("sys_chdir", "sys_fchdir")}
 }

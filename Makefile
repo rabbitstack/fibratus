@@ -78,21 +78,15 @@ $(BPF_BUILD_DIR)/%.o: $(BPF_SOURCE_DIR)/%.bpf.c $(BPF_HEADERS) $(LIBBPF_STAMP) M
 	@mkdir -p $(@D)
 	$(CLANG) -target bpf $(BPF_CFLAGS) -DBPF_UNIT=$(basename $(notdir $*)) -c $< -o $@
 
-# The maps are declared weak, because every source includes them. The Go loader
-# doesn't understand weak bindings, so they are made global after linking.
+# The maps and the shared variables are declared weak, because every source
+# includes them. The Go loader doesn't understand weak bindings, so they are made
+# global after linking.
 $(PROBE_OBJECT): $(BPF_OBJECTS)
 	@mkdir -p $(@D)
 	$(BPFTOOL) gen object $(BPF_BUILD_DIR)/probe.o $^
-	@idx=$$($(LLVM_READELF) -S --wide $(BPF_BUILD_DIR)/probe.o | \
-		sed -n 's/^ *\[ *\([0-9][0-9]*\)\] \.maps .*/\1/p'); \
-	$(LLVM_READELF) -s --wide $(BPF_BUILD_DIR)/probe.o | \
-		awk -v idx="$$idx" '$$5 == "WEAK" && $$7 == idx {print $$8}' \
-		> $(BPF_BUILD_DIR)/weak.txt
+	@$(LLVM_READELF) -s --wide $(BPF_BUILD_DIR)/probe.o | \
+		awk '$$5 == "WEAK" {print $$8}' > $(BPF_BUILD_DIR)/weak.txt
 	$(LLVM_OBJCOPY) --globalize-symbols=$(BPF_BUILD_DIR)/weak.txt $(BPF_BUILD_DIR)/probe.o
-	@if $(LLVM_READELF) -s --wide $(BPF_BUILD_DIR)/probe.o | \
-		awk '$$5 == "WEAK" {f=1} END {exit !f}'; then \
-		echo "error: weak symbols remain in the linked object" >&2; exit 1; \
-	fi
 	cp $(BPF_BUILD_DIR)/probe.o $@
 
 .PHONY: check-clang

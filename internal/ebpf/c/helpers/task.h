@@ -2,14 +2,15 @@
 #define TASK_H
 
 #include <helpers/common.h>
+#include <maps/maps.h>
 
 /*
  * task.h -- extract kernel process descriptor information.
  *
- * Nothing in this file knows about events, the ring buffer, or the arena. The
- * task must be a BTF pointer, which programs get from the tracepoint or
- * iterator context, or from bpf_get_current_task_btf(). Fields are then read
- * directly, without paying for a helper call.
+ * Nothing in this file knows about records. The task must be a BTF pointer,
+ * which programs get from the tracepoint or iterator context, or from
+ * bpf_get_current_task_btf(). Fields are then read directly, without paying
+ * for a helper call.
  */
 
 /* Kernel 6.3 turned kernel_cap_struct from u32[2] into u64. */
@@ -18,15 +19,19 @@ struct kernel_cap_struct___old
   __u32 cap[2];
 };
 
-/* Kernel threads and io_uring workers never run user code. They are left out
- * of the process state and none of their lifecycle events are reported. */
+/*
+ * Kernel threads and io_uring workers never run user code. They are left out
+ * of the process state and none of their lifecycle events are reported.
+ */
 static __always_inline bool is_kernel_task(struct task_struct *task)
 {
   return task->flags & (PF_KTHREAD | PF_IO_WORKER);
 }
 
-/* The start time of the leader, not of the thread. It identifies the process
- * instance. */
+/*
+ * The start time of the leader, not of the thread. It identifies the process
+ * instance.
+ */
 static __always_inline u64 extract__start_boottime(struct task_struct *task)
 {
   return task->group_leader->start_boottime;
@@ -37,16 +42,35 @@ static __always_inline u32 extract__ppid(struct task_struct *task)
   return task->real_parent->tgid;
 }
 
-static __always_inline u64 extract__cgroup_id(struct task_struct *task)
+/*
+ * What the process is called at the given nesting level of the pid namespaces.
+ * Level zero is the initial namespace. The result is empty if the process
+ * isn't visible at that level.
+ */
+static __always_inline struct upid extract__upid(struct task_struct *task,
+                                                 u32 level)
 {
-  return task->cgroups->dfl_cgrp->kn->id;
+  struct pid *pid  = BPF_CORE_READ(task, group_leader, thread_pid);
+  struct upid upid = {};
+
+  if (pid && level <= BPF_CORE_READ(pid, level))
+    bpf_probe_read_kernel(&upid,
+                          sizeof(upid),
+                          (void *)pid
+                              + bpf_core_field_offset(struct pid, numbers)
+                              + (u64)level * bpf_core_type_size(struct upid));
+  return upid;
 }
 
-static __always_inline u32 extract__loginuid(struct task_struct *task)
+/*
+ * The pid of the process as the sensor sees it, or zero if it is out of sight.
+ * That is the one the sensor has to use in its own syscalls.
+ */
+static __always_inline u32 extract__sensor_pid(struct task_struct *task)
 {
-  if (bpf_core_field_exists(task->loginuid)) /* CONFIG_AUDIT */
-    return task->loginuid.val;
-  return (u32)-1;
+  struct upid upid = extract__upid(task, sensor.pid_ns_level);
+
+  return upid.ns && (u64)upid.ns == sensor.pid_ns ? upid.nr : 0;
 }
 
 static __always_inline u64 extract__cap_effective(struct task_struct *task)

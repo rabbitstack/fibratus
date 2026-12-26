@@ -25,9 +25,19 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// unlinkProbes returns the probes of the unlink and unlinkat syscalls. The hook
+// supplies the path that the kernel has resolved.
 func unlinkProbes() []*ebpf.Probe {
 	return []*ebpf.Probe{
-		onSyscallExit("unlink", unix.SYS_UNLINK, "sys_unlink"),
-		onSyscallExit("unlinkat", unix.SYS_UNLINKAT, "sys_unlinkat"),
+		onSyscallExit("unlink", unix.SYS_UNLINK),
+		onSyscallExit("unlinkat", unix.SYS_UNLINKAT),
+		hook("security_path_unlink"),
+	}
+}
+
+func unlinkSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{
+		allOf("sys_unlink", "sys_unlinkat"),
+		bestEffort("security_path_unlink"),
 	}
 }

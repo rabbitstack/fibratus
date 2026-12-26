@@ -27,9 +27,13 @@ import (
 
 func openProbes() []*ebpf.Probe {
 	return []*ebpf.Probe{
-		onSyscallExit("open", unix.SYS_OPEN, "sys_open"),
-		onSyscallExit("creat", unix.SYS_CREAT, "sys_creat"),
-		onSyscallExit("openat", unix.SYS_OPENAT, "sys_openat"),
-		onSyscallExit("openat2", unix.SYS_OPENAT2, "sys_openat2"),
+		onSyscallExit("open", unix.SYS_OPEN),
+		onSyscallExit("creat", unix.SYS_CREAT),
+		onSyscallExit("openat", unix.SYS_OPENAT),
+		onSyscallExit("openat2", unix.SYS_OPENAT2),
 	}
+}
+
+func openSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{allOf("sys_open", "sys_creat", "sys_openat", "sys_openat2")}
 }

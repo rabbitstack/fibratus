@@ -27,8 +27,12 @@ import (
 
 func killProbes() []*ebpf.Probe {
 	return []*ebpf.Probe{
-		onSyscallExit("kill", unix.SYS_KILL, "sys_kill"),
-		onSyscallExit("tkill", unix.SYS_TKILL, "sys_kill"),
-		onSyscallExit("tgkill", unix.SYS_TGKILL, "sys_tgkill"),
+		onSyscallExit("kill", unix.SYS_KILL),
+		onSyscallExit("tkill", unix.SYS_TKILL),
+		onSyscallExit("tgkill", unix.SYS_TGKILL),
 	}
+}
+
+func killSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{allOf("sys_kill", "sys_tkill", "sys_tgkill")}
 }

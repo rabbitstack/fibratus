@@ -32,9 +32,9 @@ import (
 )
 
 func rawRecord(pid uint32, params int) []byte {
-	b := make([]byte, headerSize+taskSize+params)
+	b := make([]byte, ParamsOffset+params)
 	b[16], b[17] = byte(pid), byte(pid>>8)
-	b[36], b[37] = byte(len(b)), byte(len(b)>>8)
+	b[28], b[29] = byte(len(b)), byte(len(b)>>8)
 	return b
 }
 
@@ -72,7 +72,7 @@ func TestReadRecords(t *testing.T) {
 	})
 	t.Run("malformed length", func(t *testing.T) {
 		b := rawRecord(1, 0)
-		b[36] = 1
+		b[28] = 1
 		require.Error(t, readRecords(bytes.NewReader(b), func(*EventRecord) error { return nil }))
 	})
 }

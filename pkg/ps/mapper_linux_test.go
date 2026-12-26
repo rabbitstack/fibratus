@@ -26,19 +26,27 @@ import (
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf/ebpftest"
+	"github.com/rabbitstack/fibratus/pkg/event"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
 
-func imageRecord(typ uint32, prefix ...any) ebpftest.Record {
+func imageRecord(typ uint16, pars ...any) ebpftest.Record {
 	return ebpftest.Record{
-		Header: ebpf.Header{Type: typ, PID: 10, TID: 10, Timestamp: 99},
-		Task:   ebpf.Task{PPID: 1, UID: 1000, GID: 1001, StartBootTime: uint64(time.Second)},
+		Header: ebpf.Header{Type: typ, PID: 10, TID: 10, PPID: 1, Timestamp: 99},
+		Task:   ebpf.Task{UID: 1000, GID: 1001, StartBootTime: uint64(time.Second)},
 		Comm:   "ls",
-		Params: append(prefix, ebpftest.Image("/bin/ls", "/root", []string{"ls", "-l", "a b"},
-			[]string{"HOME=/root", "EMPTY=", "bogus", "HOME=/evil", "A=b=c"})...),
+		Params: pars,
+		Image: &ebpftest.Image{
+			Exe:          "/bin/ls",
+			Args:         []string{"ls", "-l", "a b"},
+			Cwd:          "/root",
+			CapEffective: 1 << 21,
+			SensorPID:    7,
+			Envs:         []string{"HOME=/root", "EMPTY=", "bogus", "HOME=/evil", "A=b=c"},
+		},
 	}
 }
 
@@ -51,8 +59,8 @@ func TestMapperProc(t *testing.T) {
 		exec uint64
 	}{
 		"snapshot": {imageRecord(ebpf.RecordProcess), 0},
-		"exec":     {imageRecord(ebpf.RecordExec), 99},
-		"fork":     {imageRecord(ebpf.RecordFork, uint64(17), uint32(56)), 0},
+		"exec":     {imageRecord(uint16(event.Execve)), 99},
+		"fork":     {imageRecord(uint16(event.Clone), uint64(unix.SIGCHLD)), 0},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -64,6 +72,8 @@ func TestMapperProc(t *testing.T) {
 				Envs:          map[string]string{"HOME": "/root", "EMPTY": "", "A": "b=c"},
 				UID:           1000,
 				GID:           1001,
+				CapEffective:  1 << 21,
+				SensorPID:     7,
 				StartBootTime: uint64(time.Second),
 				StartTime:     clock.Time(uint64(time.Second)),
 				ExecBootTime:  tt.exec,
@@ -73,21 +83,22 @@ func TestMapperProc(t *testing.T) {
 	}
 }
 
-func TestMapperRejectsOtherRecords(t *testing.T) {
+func TestMapperRejectsRecordsWithoutImage(t *testing.T) {
 	m := NewMapper(ebpf.NewClock())
 
-	thread := imageRecord(ebpf.RecordFork, uint64(17), uint32(56))
-	thread.Header.TID++
+	thread := imageRecord(uint16(event.Clone), uint64(unix.CLONE_THREAD))
+	thread.Image = nil
 	_, err := m.Proc(thread.Decode(t))
-	require.ErrorContains(t, err, "thread")
+	require.ErrorContains(t, err, "no image")
 
-	_, err = m.Proc(imageRecord(unix.SYS_OPENAT).Decode(t))
-	require.ErrorContains(t, err, "no process image")
+	short := thread.Decode(t)
+	short.Header.Image = ebpf.ParamsOffset
+	_, err = m.Proc(short)
+	require.ErrorIs(t, err, event.ErrShortBuffer)
 
-	short := imageRecord(ebpf.RecordExec)
-	short.Params = short.Params[:3]
-	_, err = m.Proc(short.Decode(t))
-	require.ErrorIs(t, err, ebpf.ErrShortParams)
+	short.Header.Image = short.Header.Len + 1
+	_, err = m.Proc(short)
+	require.ErrorIs(t, err, event.ErrShortBuffer)
 }
 
 func TestMapperThread(t *testing.T) {
@@ -97,7 +108,7 @@ func TestMapperThread(t *testing.T) {
 
 func BenchmarkMapperProc(b *testing.B) {
 	m := NewMapper(ebpf.NewClock())
-	rec := imageRecord(ebpf.RecordExec).Decode(b)
+	rec := imageRecord(uint16(event.Execve)).Decode(b)
 	b.ReportAllocs()
 	for b.Loop() {
 		if _, err := m.Proc(rec); err != nil {

@@ -41,12 +41,8 @@ const (
 	DirFD = "dirfd"
 	// NewDirFD is the destination directory file descriptor for renameat.
 	NewDirFD = "new_dirfd"
-	// FileRawPath is the path as it was passed to the syscall.
-	FileRawPath = "file_raw_path"
 	// FileNewPath is the destination path of a rename.
 	FileNewPath = "file_new_path"
-	// FileNewRawPath is the destination path as it was passed to the syscall.
-	FileNewRawPath = "file_new_raw_path"
 	// FileFlags is the raw openat, unlinkat, or renameat2 flags bitmask.
 	FileFlags = "file_flags"
 	// FileMode is the file creation mode supplied to openat.

@@ -28,9 +28,33 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Strs is a length-prefixed sequence of NUL-terminated strings, such as the
+// Strs is a sequence of NUL-terminated strings preceded by its size, such as the
 // program arguments.
 type Strs []string
+
+// Image describes what a process is running.
+type Image struct {
+	Exe          string
+	Args         []string
+	Cwd          string
+	CapEffective uint64
+	SensorPID    uint32
+	Envs         []string
+}
+
+// DecodeImage reads the image the record carries. It is the inverse of what
+// Encode does.
+func DecodeImage(r *ebpf.EventRecord) Image {
+	var img Image
+	off := r.Header.Image
+	img.Exe, off = r.ReadString(off)
+	img.Args, off = r.ReadStrings(off)
+	img.Cwd, off = r.ReadString(off)
+	img.CapEffective = r.ReadUint64(off)
+	img.SensorPID = r.ReadUint32(off + 8)
+	img.Envs, _ = r.ReadStrings(off + 12)
+	return img
+}
 
 // Record describes a record to be encoded.
 type Record struct {
@@ -40,9 +64,12 @@ type Record struct {
 	// Params are encoded in order. Integers are stored with their natural
 	// width, strings are terminated by NUL.
 	Params []any
+	// Image follows the parameters, and the header refers to it.
+	Image *Image
 }
 
-// Encode returns the wire representation. The length in the header is computed.
+// Encode returns the wire representation. The length and the position of the
+// image are computed.
 func (r Record) Encode() []byte {
 	le := binary.LittleEndian
 
@@ -50,14 +77,14 @@ func (r Record) Encode() []byte {
 	b = le.AppendUint64(b, uint64(r.Header.Ret))
 	b = le.AppendUint32(b, r.Header.PID)
 	b = le.AppendUint32(b, r.Header.TID)
-	b = le.AppendUint32(b, r.Header.Type)
-	b = le.AppendUint32(b, r.Header.CPU)
-	b = le.AppendUint32(b, r.Header.Flags)
+	b = le.AppendUint32(b, r.Header.PPID)
 	b = le.AppendUint32(b, 0) // patched below
+	b = le.AppendUint16(b, r.Header.Type)
+	b = le.AppendUint16(b, r.Header.Syscall)
+	b = le.AppendUint16(b, r.Header.CPU)
+	b = le.AppendUint16(b, r.Header.Flags)
 
-	b = le.AppendUint64(b, r.Task.CgroupID)
 	b = le.AppendUint64(b, r.Task.StartBootTime)
-	b = le.AppendUint32(b, r.Task.PPID)
 	b = le.AppendUint32(b, r.Task.UID)
 	b = le.AppendUint32(b, r.Task.GID)
 	b = le.AppendUint32(b, r.Task.EUID)
@@ -65,9 +92,20 @@ func (r Record) Encode() []byte {
 	var comm [16]byte
 	copy(comm[:15], r.Comm)
 	b = append(b, comm[:]...)
-	b = le.AppendUint32(b, r.Task.LoginUID)
 
-	for _, p := range r.Params {
+	b = appendParams(b, r.Params...)
+	if img := r.Image; img != nil {
+		le.PutUint16(b[30:], uint16(len(b)))
+		b = appendParams(b, img.Exe, Strs(img.Args), img.Cwd, img.CapEffective, img.SensorPID, Strs(img.Envs))
+	}
+
+	le.PutUint16(b[28:], uint16(len(b)))
+	return b
+}
+
+func appendParams(b []byte, pars ...any) []byte {
+	le := binary.LittleEndian
+	for _, p := range pars {
 		switch v := p.(type) {
 		case uint16:
 			b = le.AppendUint16(b, v)
@@ -77,8 +115,6 @@ func (r Record) Encode() []byte {
 			b = le.AppendUint32(b, uint32(v))
 		case uint64:
 			b = le.AppendUint64(b, v)
-		case int64:
-			b = le.AppendUint64(b, uint64(v))
 		case []byte:
 			b = append(b, v...)
 		case string:
@@ -88,13 +124,11 @@ func (r Record) Encode() []byte {
 			for _, s := range v {
 				blob = append(append(blob, s...), 0)
 			}
-			b = append(le.AppendUint32(b, uint32(len(blob))), blob...)
+			b = append(le.AppendUint16(b, uint16(len(blob))), blob...)
 		default:
 			panic(fmt.Sprintf("unsupported parameter type %T", p))
 		}
 	}
-
-	le.PutUint32(b[36:], uint32(len(b)))
 	return b
 }
 
@@ -104,9 +138,4 @@ func (r Record) Decode(t testing.TB) *ebpf.EventRecord {
 	rec := &ebpf.EventRecord{}
 	require.NoError(t, rec.Decode(r.Encode()))
 	return rec
-}
-
-// Image returns the parameters that describe a process image.
-func Image(exe, cwd string, args, envs []string) []any {
-	return []any{uint64(0), exe, cwd, Strs(args), Strs(envs)}
 }

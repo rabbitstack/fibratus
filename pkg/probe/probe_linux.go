@@ -26,7 +26,6 @@ import (
 	"errors"
 	"expvar"
 	"fmt"
-	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -55,9 +54,9 @@ const (
 	ebpfSource = pipeline.SourceID(0)
 
 	// pipelineLag is the longest a record is assumed to take from being
-	// reserved in the ring buffer to being published. Unlike ETW sessions, the
-	// ring buffer wakes the consumer immediately, so it is short.
-	pipelineLag = 10 * time.Millisecond
+	// reserved in the ring buffer to being published. The programs wake the
+	// reader every 5 ms at most, and it polls the ring buffer in the meantime.
+	pipelineLag = 20 * time.Millisecond
 	// pipelineSlack absorbs the skew between records reserved concurrently on
 	// different CPUs.
 	pipelineSlack = time.Millisecond
@@ -88,7 +87,7 @@ var (
 	stateResyncs    = expvar.NewInt("ebpf.process.resyncs")
 	ringbufDrops    = expvar.NewInt("ebpf.ringbuf.drops")
 	arenaDrops      = expvar.NewInt("ebpf.arena.drops")
-	compatSyscalls  = expvar.NewInt("ebpf.syscalls.compat")
+	stateDrops      = expvar.NewInt("ebpf.process.drops")
 )
 
 // Probe is the Linux event producer. It consumes the records emitted by the
@@ -155,7 +154,7 @@ func (p *Probe) ApplyRuleSet(rs *rules.RuleSet) error {
 	if !p.started.Load() {
 		return nil
 	}
-	return p.manager.UpdateActivatedProbes(probes.Selectors(p.syscalls()))
+	return p.manager.UpdateActivatedProbes(probes.Selectors(p.enabledTypes()...))
 }
 
 // isDropped determines if the events of the type are dropped. When the rule
@@ -174,10 +173,11 @@ func isLifecycleType(t event.Type) bool {
 	return t == event.Execve || t == event.Clone || t == event.Exit
 }
 
-// enabledTypes returns the event types the kernel programs have to emit.
-func (p *Probe) enabledTypes() []event.Type {
+// enabledTypes returns the event types the kernel programs have to emit, apart
+// from what the process state needs.
+func (p *Probe) enabledTypes() []uint16 {
 	cfg := &p.config.EventSource
-	var types []event.Type
+	var types []uint16
 	for _, t := range event.AllTypes() {
 		var disabled bool
 		switch t {
@@ -188,21 +188,11 @@ func (p *Probe) enabledTypes() []event.Type {
 		case event.Mmap, event.ProcessVMRead, event.ProcessVMWrite:
 			disabled = !cfg.EnableMemEvents
 		}
-		if isLifecycleType(t) || (!disabled && !p.isDropped(t)) {
-			types = append(types, t)
+		if !disabled && !t.OnlyState() && !p.isDropped(t) {
+			types = append(types, uint16(t))
 		}
 	}
 	return types
-}
-
-// syscalls returns the syscalls the kernel programs have to instrument.
-func (p *Probe) syscalls() []uint32 {
-	// they keep the working directory in the process state current
-	nrs := []uint32{unix.SYS_CHDIR, unix.SYS_FCHDIR}
-	for _, t := range p.enabledTypes() {
-		nrs = append(nrs, t.Syscalls()...)
-	}
-	return nrs
 }
 
 // Start loads the instrumentation, captures the state of the running processes
@@ -225,9 +215,18 @@ func (p *Probe) start() error {
 	if err != nil {
 		return err
 	}
+	excluded, err := probes.ExcludedFunctions()
+	if err != nil {
+		return err
+	}
+	if len(excluded) > 0 {
+		log.Warnf("kernel %s lacks the hooks of the eBPF functions %v", kernel.Host(), excluded)
+	}
 	err = p.manager.Init(bytes.NewReader(bytecode.Probe), ebpf.Options{
-		ActivatedProbes: probes.Selectors(p.syscalls()),
-		MapSpecEditors:  editors,
+		ActivatedProbes:   probes.Selectors(p.enabledTypes()...),
+		ExcludedFunctions: excluded,
+		Constants:         map[string]any{probes.ReportSensor: !event.DropCurrentProc},
+		MapSpecEditors:    editors,
 	})
 	if err != nil {
 		return err
@@ -327,55 +326,34 @@ func (p *Probe) Close() error {
 }
 
 // sample mirrors the cumulative kernel counters into expvars and keeps the
-// clock current. It returns the number of records lost so far.
+// clock current. It returns the number of lost records that the process state
+// depends on.
 func (p *Probe) sample() uint64 {
 	p.clock.Sync()
 	stats, err := p.manager.Stats()
 	if err != nil {
 		return 0
 	}
-	ringbufDrops.Set(int64(stats.RingbufDrops))
+	ringbufDrops.Set(int64(stats.RingbufFull))
 	arenaDrops.Set(int64(stats.ArenaBusy))
-	compatSyscalls.Set(int64(stats.CompatSyscalls))
-	return stats.Drops()
+	stateDrops.Set(int64(stats.StateLost))
+	return stats.StateLost
 }
 
 // ProcessEvent is the entry point for every record delivered by the eBPF
 // source. The record is either decoded and committed to the pipeline or
 // discarded. It is not retained. It must not be called concurrently.
 func (p *Probe) ProcessEvent(rec *ebpf.EventRecord) error {
-	if isStateRecord(rec.Header.Type) {
-		return p.publish(rec)
-	}
-
-	t := event.RecordType(rec.Header.Type)
-	if t == event.Unknown {
+	t := event.Type(rec.Header.Type)
+	if !t.IsKnown() {
 		eventsUnknown.Add(1)
 		return nil
 	}
-	if !isLifecycleType(t) {
-		// Shipping events to outputs generates events of our own, which would
-		// feed back into the probe
-		if event.DropCurrentProc && rec.Header.PID == uint32(os.Getpid()) {
-			eventsExcluded.Add(1)
-			return nil
-		}
-		if p.isDropped(t) {
-			eventsExcluded.Add(1)
-			return nil
-		}
+	if !t.OnlyState() && !isLifecycleType(t) && p.isDropped(t) {
+		eventsExcluded.Add(1)
+		return nil
 	}
 
-	return p.publish(rec)
-}
-
-// isStateRecord reports whether the record only feeds the process state.
-func isStateRecord(typ uint32) bool {
-	return typ == ebpf.RecordThreadExit || typ == unix.SYS_CHDIR || typ == unix.SYS_FCHDIR
-}
-
-// publish turns the record into an event and commits it to the pipeline.
-func (p *Probe) publish(rec *ebpf.EventRecord) error {
 	evt := p.pipeline.Acquire(ebpfSource)
 	if evt == nil {
 		return pipeline.ErrClosed
@@ -393,27 +371,12 @@ func (p *Probe) publish(rec *ebpf.EventRecord) error {
 // record travels to the sink with the event, which merges it into the state of
 // the process.
 func (p *Probe) parse(evt *event.Event, rec *ebpf.EventRecord) error {
-	if isStateRecord(rec.Header.Type) {
-		// an event of unknown type carries state changes only
-		evt.PID, evt.Tid = rec.Header.PID, rec.Header.TID
-		evt.Timestamp = p.clock.Time(rec.Header.Timestamp).UnixNano()
-		if rec.Header.Type != ebpf.RecordThreadExit {
-			cur := rec.Params()
-			evt.PS = &pstypes.PS{Cwd: cur.Str(), StartBootTime: rec.Task.StartBootTime}
-			return cur.Err()
-		}
-		return nil
-	}
-
-	if err := evt.Parse(rec, p.clock); err != nil {
+	err := evt.Parse(rec, p.clock)
+	if err != nil || rec.Header.Image == 0 {
 		return err
 	}
-	if rec.Header.Type == ebpf.RecordExec || (rec.Header.Type == ebpf.RecordFork && evt.IsCreateProcess()) {
-		var err error
-		evt.PS, err = p.mapper.Proc(rec)
-		return err
-	}
-	return nil
+	evt.PS, err = p.mapper.Proc(rec)
+	return err
 }
 
 // Handle implements pipeline.Sink. It updates the process state and routes the
@@ -426,7 +389,7 @@ func (p *Probe) Handle(evt *event.Event) {
 		p.merge(snap)
 	}
 
-	if evt.Type == event.Unknown {
+	if evt.IsState() {
 		p.updateState(evt)
 		return
 	}
@@ -462,20 +425,22 @@ func (p *Probe) report(err error) {
 
 // updateState applies the changes carried by an event that is not surfaced.
 func (p *Probe) updateState(evt *event.Event) {
-	if evt.PS == nil {
+	switch evt.Type {
+	case event.ExitThread:
 		if err := p.psnap.RemoveThread(evt.PID, evt.Tid); err != nil {
 			p.report(err)
 		}
-		return
+	case event.Chdir:
+		cwd := evt.GetParamAsString(params.FilePath)
+		proc := p.find(evt.PID)
+		if cwd == "" || proc == nil || proc.Cwd == cwd || !sameInstance(proc, evt.Params.GetUint64ByName(params.StartBootTime)) {
+			return
+		}
+		// the state is read without locking, hence it is replaced
+		proc = proc.Clone()
+		proc.Cwd = cwd
+		p.psnap.Put(proc)
 	}
-	proc := p.find(evt.PID)
-	if proc == nil || !sameInstance(proc, evt.PS.StartBootTime) || evt.PS.Cwd == "" || proc.Cwd == evt.PS.Cwd {
-		return
-	}
-	// the state is read without locking, hence it is replaced
-	proc = proc.Clone()
-	proc.Cwd = evt.PS.Cwd
-	p.psnap.Put(proc)
 }
 
 // handleEvent applies the event to the process state and attaches the state to
@@ -693,9 +658,10 @@ func addMmap(evt *event.Event) {
 }
 
 // setExecveParams completes the executable path and command line parameters
-// from the process state.
+// from the process state. Executions carry their own, which differ from the ones
+// of the process if they fail.
 func setExecveParams(evt *event.Event) {
-	if evt.PS == nil || evt.Params.Contains(params.Exe) {
+	if evt.PS == nil || evt.Type == event.Execve {
 		return
 	}
 	evt.SetParam(params.Exe, params.Str(evt.PS.Exe))

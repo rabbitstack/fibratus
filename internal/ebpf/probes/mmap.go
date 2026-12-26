@@ -26,7 +26,9 @@ import (
 )
 
 func mmapProbes() []*ebpf.Probe {
-	return []*ebpf.Probe{
-		onSyscallExit("mmap", unix.SYS_MMAP, "sys_mmap"),
-	}
+	return []*ebpf.Probe{onSyscallExit("mmap", unix.SYS_MMAP)}
+}
+
+func mmapSelectors() []ebpf.ProbesSelector {
+	return []ebpf.ProbesSelector{allOf("sys_mmap")}
 }
