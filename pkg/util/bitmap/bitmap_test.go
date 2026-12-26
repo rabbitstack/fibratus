@@ -161,6 +161,30 @@ func TestBitmap(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "supports bits beyond the first word",
+			run: func(t *testing.T) {
+				var s Bitmap[uint16]
+
+				s.Clear(300)
+				for _, b := range []uint16{300, 64, 1} {
+					s.Set(b)
+				}
+				for b := range uint16(1024) {
+					if want := b == 300 || b == 64 || b == 1; s.Has(b) != want {
+						t.Errorf("Has(%d) = %v, want %v", b, !want, want)
+					}
+				}
+
+				s.Clear(300)
+				if s.Has(300) {
+					t.Errorf("Has(300) = true after Clear, want false")
+				}
+				if !s.Has(64) {
+					t.Errorf("Has(64) = false, want true")
+				}
+			},
+		},
 	}
 
 	for _, tt := range tests {

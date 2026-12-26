@@ -18,22 +18,30 @@
 
 package bitmap
 
-// Bitmap is a set of bits backed by a uint64. The type parameter
-// T represents the type used to identify bits. It may be any unsigned
-// integer type or an alias of one. Valid bit values range from 0 to 63.
-type Bitmap[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64] uint64
+// Bitmap is a set of bits. The type parameter T represents the
+// type used to identify bits. It may be any unsigned integer type
+// or an alias of one. The set occupies as much memory as its highest
+// bit requires, so it is meant for small identifiers.
+type Bitmap[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64] []uint64
 
 // Has reports whether the bit identified by b is set.
 func (s Bitmap[T]) Has(b T) bool {
-	return s&(1<<b) != 0
+	i := int(b / 64)
+	return i < len(s) && s[i]&(1<<(b%64)) != 0
 }
 
 // Set sets the bit identified by b.
 func (s *Bitmap[T]) Set(b T) {
-	*s |= 1 << b
+	i := int(b / 64)
+	if i >= len(*s) {
+		*s = append(*s, make([]uint64, i+1-len(*s))...)
+	}
+	(*s)[i] |= 1 << (b % 64)
 }
 
 // Clear clears the bit identified by b.
 func (s *Bitmap[T]) Clear(b T) {
-	*s &^= 1 << b
+	if i := int(b / 64); i < len(*s) {
+		(*s)[i] &^= 1 << (b % 64)
+	}
 }
