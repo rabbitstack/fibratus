@@ -24,6 +24,7 @@ int BPF_PROG(sched_process_fork, struct task_struct *parent,
   const bool is_thread     = child->pid != child->tgid;
   struct arena *arena;
   u64 flags;
+  u32 len;
 
   if (is_kernel_task(child))
     return 0;
@@ -49,6 +50,13 @@ int BPF_PROG(sched_process_fork, struct task_struct *parent,
   if (!is_thread)
     arena__store_image(arena, child, task, false, false);
 
-  arena__submit_event(arena, child, EVT_CLONE, nr, child->tgid);
+  len = arena__finalize(arena, child, EVT_CLONE, nr, child->tgid);
+  /*
+   * With CLONE_PARENT, the kernel makes the child a sibling of the process
+   * that forked. The process must not get to hide that it created the child.
+   */
+  if (!is_thread)
+    arena->hdr.ppid = task->tgid;
+  arena__output(arena, EVT_CLONE, len);
   return 0;
 }

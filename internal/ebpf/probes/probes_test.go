@@ -84,8 +84,9 @@ func TestSelectors(t *testing.T) {
 	assert.Contains(t, pairs(unix.SYS_RMDIR), pair("sys_unlinkat"))
 	assert.Equal(t, lifecycle, pairs(unix.SYS_READ), "there is no event for the syscall")
 
-	// the selectors have to refer to the declared probes, and reach all of them
-	selected := make(map[ebpf.ProbeIdentificationPair]bool)
+	// The selectors have to refer to the declared probes, and reach all of them.
+	// The one that identifies the sensor runs on demand.
+	selected := map[ebpf.ProbeIdentificationPair]bool{IdentifySensor: true}
 	for typ := range selectors {
 		for _, id := range pairs(typ) {
 			selected[id] = true

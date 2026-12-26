@@ -56,15 +56,24 @@ func (e *Event) Parse(r *ebpf.EventRecord, clock *ebpf.Clock) error {
 	return nil
 }
 
-// IsCreateProcess reports whether clone creates a new process.
+// IsCreateProcess reports whether a process was created.
 func (e *Event) IsCreateProcess() bool {
-	return e.Type == Clone && e.Params.GetUint64ByName(params.CloneFlags)&unix.CLONE_THREAD == 0
+	return e.Type == Clone && e.succeeded() && e.Params.GetUint64ByName(params.CloneFlags)&unix.CLONE_THREAD == 0
 }
 
-// IsCreateThread reports whether clone creates a thread in the current process.
+// IsCreateThread reports whether a thread was created in the current process.
 func (e *Event) IsCreateThread() bool {
-	return e.Type == Clone && e.Params.GetUint64ByName(params.CloneFlags)&unix.CLONE_THREAD != 0
+	return e.Type == Clone && e.succeeded() && e.Params.GetUint64ByName(params.CloneFlags)&unix.CLONE_THREAD != 0
 }
+
+// IsMapFile reports whether a file was mapped into memory. Anonymous mappings have
+// no file descriptor.
+func (e *Event) IsMapFile() bool {
+	return e.Type == Mmap && e.succeeded() && e.Params.Contains(params.FD)
+}
+
+// succeeded reports whether the syscall did what it was asked to.
+func (e *Event) succeeded() bool { return e.Params.GetInt64ByName(params.Retval) >= 0 }
 
 // IsTerminateProcess reports whether the event exits a process.
 func (e *Event) IsTerminateProcess() bool { return e.Type == Exit }

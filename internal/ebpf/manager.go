@@ -87,6 +87,8 @@ type Options struct {
 //	Start  attaches the activated probes and starts reading the ring buffers
 //	Close  detaches the probes, drains the ring buffers and releases everything
 //
+// RunProgram can prepare the maps between Init and Start.
+//
 // The exported fields must be set before Init and left alone afterwards. The
 // methods are safe for concurrent use, but record handlers must not call them,
 // as Close waits for the handlers to finish.
@@ -310,6 +312,32 @@ func (m *Manager) close() error {
 	m.state = reset
 
 	return errors.Join(errs...)
+}
+
+// RunProgram runs the function of a probe once and waits for its return. The
+// function sees the calling process as the current task. It must be in the
+// syscall section, as all others only run when their hook is hit.
+func (m *Manager) RunProgram(id ProbeIdentificationPair) error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.state == reset {
+		return ErrNotInitialized
+	}
+	p, err := m.GetProbe(id)
+	if err != nil {
+		return err
+	}
+	if p.program == nil {
+		return fmt.Errorf("running %s: %w", id, ErrExcluded)
+	}
+	ret, err := p.program.Run(nil)
+	if err != nil {
+		return fmt.Errorf("running %s: %w", id, err)
+	}
+	if ret != 0 {
+		return fmt.Errorf("running %s: exit code %d", id, int32(ret))
+	}
+	return nil
 }
 
 // RunIterator runs an iterator probe on the calling goroutine and hands the

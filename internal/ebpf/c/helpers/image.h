@@ -55,10 +55,13 @@ static __always_inline void arena__store_image(struct arena *arena,
   /* === Image 4: cap_effective ============================================ */
   arena__store_u64_param(arena, extract__cap_effective(task));
 
-  /* === Image 5: sensor_pid =============================================== */
+  /* === Image 5: exec_id ================================================== */
+  arena__store_u64_param(arena, extract__exec_id(task));
+
+  /* === Image 6: sensor_pid =============================================== */
   arena__store_u32_param(arena, extract__sensor_pid(task));
 
-  /* === Image 6: envs ===================================================== */
+  /* === Image 7: envs ===================================================== */
   arena__store_user_range_param(arena,
                                 owner,
                                 envs[0],

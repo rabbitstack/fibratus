@@ -53,6 +53,7 @@ const (
 // of their attachment, so every call returns new ones.
 func All() []*ebpf.Probe {
 	return slices.Concat(
+		sensorProbes(),
 		dispatcherProbes(),
 		iteratorProbes(),
 		acceptProbes(),

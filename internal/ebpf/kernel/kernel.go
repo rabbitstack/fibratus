@@ -38,6 +38,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// initialPIDNamespace is the inode number the kernel reserves for the PID
+// namespace it boots with.
+const initialPIDNamespace = 0xeffffffc
+
+// InInitialPIDNamespace reports whether the current process runs in the initial PID
+// namespace. In there, processes know each other by the identifiers the kernel uses.
+func InInitialPIDNamespace() bool {
+	var ns unix.Stat_t
+	return unix.Stat("/proc/self/ns/pid", &ns) == nil && ns.Ino == initialPIDNamespace
+}
+
 // Version is the upstream version a kernel is based on.
 type Version struct {
 	Major, Minor, Patch int

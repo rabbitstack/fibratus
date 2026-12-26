@@ -111,6 +111,7 @@ func TestManagerBeforeInit(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotInitialized)
 	_, err = m.Stats()
 	require.ErrorIs(t, err, ErrNotInitialized)
+	require.ErrorIs(t, m.RunProgram(pair("", "iter")), ErrNotInitialized)
 	require.ErrorContains(t, m.RunIterator(pair("", "iter"), nil), "not an attached iterator")
 	require.ErrorContains(t, m.RunIterator(pair("", "other"), nil), "unknown probe")
 	require.NoError(t, m.Close())

@@ -27,8 +27,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// minClockStep is the smallest adjustment of the wall clock that counts.
+const minClockStep = time.Millisecond
+
 // Clock converts the kernel timestamps, which are measured from boot, into
-// wall-clock time. It is safe for concurrent use.
+// wall-clock time and back. It is safe for concurrent use.
 type Clock struct {
 	// offset is CLOCK_REALTIME - CLOCK_BOOTTIME in nanoseconds
 	offset atomic.Int64
@@ -41,15 +44,27 @@ func NewClock() *Clock {
 	return c
 }
 
-// Sync samples the offset between the clocks. Call it periodically to follow
-// the adjustments of the wall clock.
+// Sync samples the offset between the clocks. Call it periodically to notice
+// when the wall clock is set.
 func (c *Clock) Sync() {
-	var wall, boot unix.Timespec
-	if unix.ClockGettime(unix.CLOCK_REALTIME, &wall) != nil || unix.ClockGettime(unix.CLOCK_BOOTTIME, &boot) != nil {
-		return
-	}
-	c.offset.Store(wall.Nano() - boot.Nano())
+	before := c.Now()
+	wall := read(unix.CLOCK_REALTIME)
+	after := c.Now()
+	c.update(wall-int64(before), time.Duration(after-before))
 }
+
+// update adopts the offset if the wall clock was set. Both clocks run at the same
+// pace otherwise, so a small difference is down to the time it takes to read them.
+// Following it would swap events that are converted before and after the update.
+func (c *Clock) update(offset int64, precision time.Duration) {
+	diff := time.Duration(offset - c.offset.Load())
+	if diff.Abs() >= minClockStep+precision {
+		c.offset.Store(offset)
+	}
+}
+
+// Now returns the time the kernel stamps records with, in nanoseconds since boot.
+func (c *Clock) Now() uint64 { return uint64(read(unix.CLOCK_BOOTTIME)) }
 
 // Time converts nanoseconds since boot into wall-clock time. Zero yields the
 // zero time.
@@ -58,4 +73,20 @@ func (c *Clock) Time(ns uint64) time.Time {
 		return time.Time{}
 	}
 	return time.Unix(0, int64(ns)+c.offset.Load())
+}
+
+// BootTime converts wall-clock time into nanoseconds since boot. The zero time
+// yields zero.
+func (c *Clock) BootTime(t time.Time) uint64 {
+	if t.IsZero() {
+		return 0
+	}
+	return uint64(t.UnixNano() - c.offset.Load())
+}
+
+// read returns the time of the clock. It can't fail for a clock the kernel has.
+func read(clock int32) int64 {
+	var ts unix.Timespec
+	_ = unix.ClockGettime(clock, &ts)
+	return ts.Nano()
 }

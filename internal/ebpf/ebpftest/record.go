@@ -38,6 +38,7 @@ type Image struct {
 	Args         []string
 	Cwd          string
 	CapEffective uint64
+	ExecID       uint64
 	SensorPID    uint32
 	Envs         []string
 }
@@ -51,8 +52,9 @@ func DecodeImage(r *ebpf.EventRecord) Image {
 	img.Args, off = r.ReadStrings(off)
 	img.Cwd, off = r.ReadString(off)
 	img.CapEffective = r.ReadUint64(off)
-	img.SensorPID = r.ReadUint32(off + 8)
-	img.Envs, _ = r.ReadStrings(off + 12)
+	img.ExecID = r.ReadUint64(off + 8)
+	img.SensorPID = r.ReadUint32(off + 16)
+	img.Envs, _ = r.ReadStrings(off + 20)
 	return img
 }
 
@@ -96,7 +98,7 @@ func (r Record) Encode() []byte {
 	b = appendParams(b, r.Params...)
 	if img := r.Image; img != nil {
 		le.PutUint16(b[30:], uint16(len(b)))
-		b = appendParams(b, img.Exe, Strs(img.Args), img.Cwd, img.CapEffective, img.SensorPID, Strs(img.Envs))
+		b = appendParams(b, img.Exe, Strs(img.Args), img.Cwd, img.CapEffective, img.ExecID, img.SensorPID, Strs(img.Envs))
 	}
 
 	le.PutUint16(b[28:], uint16(len(b)))

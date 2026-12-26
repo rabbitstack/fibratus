@@ -73,7 +73,8 @@ type Header struct {
 	PID uint32
 	// TID is the thread identifier.
 	TID uint32
-	// PPID is the thread group identifier of the current parent.
+	// PPID is the thread group identifier of the current parent. In the record of
+	// a new process, it is the one of the process that created it.
 	PPID uint32
 	// Len is the total size of the record.
 	Len uint16

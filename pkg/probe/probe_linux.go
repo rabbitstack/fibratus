@@ -26,7 +26,6 @@ import (
 	"errors"
 	"expvar"
 	"fmt"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,9 +43,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/rules"
-	"github.com/rabbitstack/fibratus/pkg/util/va"
 	log "github.com/sirupsen/logrus"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -61,15 +58,6 @@ const (
 	// different CPUs.
 	pipelineSlack = time.Millisecond
 
-	// maxRecentExits is the number of process exits remembered to discard
-	// duplicate reports.
-	maxRecentExits = 1024
-	// maxMmaps bounds the file mappings retained per process.
-	maxMmaps = 4096
-	// maxAncestors bounds the length of the parent chain a process retains.
-	// Without a bound, a program that keeps forking and exiting would pin the
-	// state of every one of its predecessors.
-	maxAncestors = 64
 	// statsInterval is how often kernel counters and clock offsets are sampled.
 	statsInterval = time.Second
 	// resyncInterval is the shortest time between two scans of the running
@@ -121,13 +109,10 @@ type Probe struct {
 
 	errs chan error
 
-	// recentExits is owned by the pipeline sink
-	recentExits exitSet
-
 	// missed is set when an event refers to a process absent from the state
 	missed atomic.Bool
 	// repair is the scan waiting to be merged into the state by the sink
-	repair atomic.Pointer[snapshot]
+	repair atomic.Pointer[ps.Scan]
 }
 
 // Init prepares the probe to start. The events the kernel programs emit are the
@@ -233,17 +218,20 @@ func (p *Probe) start() error {
 		return err
 	}
 	log.Infof("loaded eBPF programs on kernel %s", kernel.Host())
+	if err := p.manager.RunProgram(probes.IdentifySensor); err != nil {
+		return err
+	}
 
 	// The programs are attached before the running processes are captured. Records
 	// gather in the ring buffer in the meantime, so nothing is lost in between.
 	if err := p.manager.Start(); err != nil {
 		return err
 	}
-	snap, err := p.scan()
+	scan, err := p.scan()
 	if err != nil {
 		return fmt.Errorf("capturing process state: %w", err)
 	}
-	p.seed(snap)
+	p.psnap.Merge(scan)
 	log.Infof("process state captured: processes=%d", p.psnap.Size())
 
 	p.startPipeline()
@@ -341,6 +329,29 @@ func (p *Probe) sample() uint64 {
 	return stats.StateLost
 }
 
+// scan captures the state of the running processes. It is safe to call while
+// events are being processed.
+func (p *Probe) scan() (*ps.Scan, error) {
+	scan := ps.NewScan(p.mapper)
+	scan.Start = p.clock.Now()
+	if err := p.manager.RunIterator(probes.TaskIterator, scan.Add); err != nil {
+		return nil, err
+	}
+	scan.End = p.clock.Now()
+	return scan, nil
+}
+
+// resync scans the running processes to repair the state after events were
+// lost. The result is merged by the sink, which owns the state.
+func (p *Probe) resync() {
+	scan, err := p.scan()
+	if err != nil {
+		p.report(fmt.Errorf("resynchronizing process state: %w", err))
+		return
+	}
+	p.repair.Store(scan)
+}
+
 // ProcessEvent is the entry point for every record delivered by the eBPF
 // source. The record is either decoded and committed to the pipeline or
 // discarded. It is not retained. It must not be called concurrently.
@@ -385,9 +396,11 @@ func (p *Probe) parse(evt *event.Event, rec *ebpf.EventRecord) error {
 func (p *Probe) Handle(evt *event.Event) {
 	// The scan reflects the state at the time it finished, so it is merged once
 	// all earlier events have been handled.
-	if snap := p.repair.Load(); snap != nil && evt.Time().After(p.clock.Time(snap.end)) {
+	if scan := p.repair.Load(); scan != nil && evt.Time().After(p.clock.Time(scan.End)) {
 		p.repair.Store(nil)
-		p.merge(snap)
+		added, updated, removed := p.psnap.Merge(scan)
+		stateResyncs.Add(1)
+		log.Infof("process state resynchronized: added=%d updated=%d removed=%d", added, updated, removed)
 	}
 
 	if evt.IsState() {
@@ -426,126 +439,42 @@ func (p *Probe) report(err error) {
 
 // updateState applies the changes carried by an event that is not surfaced.
 func (p *Probe) updateState(evt *event.Event) {
+	proc := p.findProcess(evt)
 	switch evt.Type {
 	case event.ExitThread:
-		if err := p.psnap.RemoveThread(evt.PID, evt.Tid); err != nil {
-			p.report(err)
-		}
+		p.psnap.RemoveThread(proc, evt.Tid)
 	case event.Chdir:
-		cwd := evt.GetParamAsString(params.FilePath)
-		proc := p.find(evt.PID)
-		if cwd == "" || proc == nil || proc.Cwd == cwd || !sameInstance(proc, evt.Params.GetUint64ByName(params.StartBootTime)) {
-			return
-		}
-		// the state is read without locking, hence it is replaced
-		proc = proc.Clone()
-		proc.Cwd = cwd
-		p.psnap.Put(proc)
+		p.psnap.SetCwd(proc, evt.GetParamAsString(params.FilePath), p.clock.BootTime(evt.Time()))
 	}
 }
 
 // handleEvent applies the event to the process state and attaches the state to
 // the event. It reports false if the event must be discarded.
 func (p *Probe) handleEvent(evt *event.Event) bool {
-	proc := evt.PS
-	evt.PS = nil
-
-	ok := true
-	succeeded := evt.Params.GetInt64ByName(params.Retval) >= 0
-
 	switch {
-	case evt.Type == event.Execve && proc != nil:
-		p.execProcess(evt, proc)
-	case evt.Type == event.Clone && proc != nil:
-		p.forkProcess(evt, proc)
-	case evt.Type == event.Clone && succeeded && evt.IsCreateThread():
-		evt.PS = p.findProcess(evt)
-		if evt.PS != nil {
-			if err := p.psnap.AddThread(pstypes.Thread{Tid: evt.Tid, Pid: evt.PID}); err != nil {
-				p.report(err)
-			}
-		}
-	case evt.Type == event.Mmap && succeeded:
-		evt.PS = p.findProcess(evt)
-		addMmap(evt)
+	case evt.Type == event.Execve && evt.PS != nil:
+		p.psnap.Exec(evt.PS)
+	case evt.Type == event.Clone && evt.PS != nil:
+		p.psnap.Fork(evt.PS)
 	case evt.Type == event.Exit:
-		ok = p.exitProcess(evt)
+		proc, ok := p.psnap.Exit(evt.PID, evt.Params.GetUint64ByName(params.StartBootTime))
+		if !ok {
+			return false
+		}
+		if proc == nil {
+			proc = p.mapper.PartialProc(evt)
+		}
+		evt.PS = proc
 	default:
 		evt.PS = p.findProcess(evt)
-	}
-
-	if ok {
-		setExecveParams(evt)
-	}
-
-	return ok
-}
-
-// execProcess replaces the process state after a successful execve. Threads and
-// memory mappings don't survive the new image, but the parent does. It remains
-// the process that created this one, even if it has exited since.
-func (p *Probe) execProcess(evt *event.Event, proc *pstypes.PS) {
-	if prev := p.find(evt.PID); prev != nil && sameInstance(prev, proc.StartBootTime) {
-		proc.Ppid, proc.Parent = prev.Ppid, prev.Parent
-	} else {
-		p.link(proc)
-	}
-	if err := p.psnap.AddProcess(proc); err != nil {
-		p.report(err)
-	}
-	evt.PS = proc
-}
-
-// forkProcess adds the child created by a successful clone. Until it executes
-// something else, the child runs the image of its parent.
-func (p *Probe) forkProcess(evt *event.Event, proc *pstypes.PS) {
-	if known := p.find(proc.PID); known != nil && known.StartBootTime == proc.StartBootTime {
-		// The process was captured by a scan that ran after the fork
-		evt.PS = known
-		return
-	}
-
-	p.link(proc)
-	// with CLONE_PARENT, the parent of the child isn't the process that forked
-	siblings := evt.Params.GetUint64ByName(params.CloneFlags)&unix.CLONE_PARENT != 0
-	if parent := p.find(proc.Ppid); parent != nil && !siblings {
-		// A program is free to overwrite its arguments in memory, so the ones
-		// recorded on execution are preferred.
-		if len(parent.Args) > 0 && parent.Exe == proc.Exe {
-			proc.Args, proc.Cmdline = parent.Args, parent.Cmdline
+		switch {
+		case evt.IsCreateThread():
+			p.psnap.AddThread(evt.PS, evt.Tid)
+		case evt.IsMapFile():
+			evt.PS = p.psnap.AddMmap(evt.PS, p.mapper.Mmap(evt))
 		}
-		proc.Envs = parent.Envs
-		parent.RLock()
-		proc.Mmaps = slices.Clone(parent.Mmaps)
-		parent.RUnlock()
 	}
-
-	if err := p.psnap.AddProcess(proc); err != nil {
-		p.report(err)
-	}
-	evt.PS = proc
-}
-
-// exitProcess removes the process. It reports false for a duplicate report of
-// an exit, which happens when the last threads of a process die concurrently.
-func (p *Probe) exitProcess(evt *event.Event) bool {
-	key := exitKey{pid: evt.PID, start: evt.Params.GetUint64ByName(params.StartBootTime)}
-	if key.start != 0 && !p.recentExits.add(key) {
-		return false
-	}
-
-	proc := p.find(evt.PID)
-	if proc == nil || !sameInstance(proc, key.start) {
-		// the identifier may already belong to a newer process
-		evt.PS = p.newProcess(evt)
-		return true
-	}
-
-	evt.PS = proc
-	if err := p.psnap.RemoveProcess(evt.PID); err != nil {
-		p.report(err)
-	}
-
+	setExecveParams(evt)
 	return true
 }
 
@@ -553,159 +482,30 @@ func (p *Probe) exitProcess(evt *event.Event) bool {
 // process that is missing, because its creation was lost, is reconstructed from
 // what the event tells about it. The next scan completes the rest.
 func (p *Probe) findProcess(evt *event.Event) *pstypes.PS {
-	start := evt.Params.GetUint64ByName(params.StartBootTime)
-	if proc := p.find(evt.PID); proc != nil && sameInstance(proc, start) {
-		return p.refreshIdentity(evt, proc)
+	proc, ok := p.psnap.FindInstance(evt.PID, evt.Params.GetUint64ByName(params.StartBootTime))
+	if !ok {
+		processMisses.Add(1)
+		p.missed.Store(true)
+		proc = p.mapper.PartialProc(evt)
+		p.psnap.Put(proc)
+		return proc
 	}
-	if evt.PID == 0 {
-		return nil
-	}
-
-	processMisses.Add(1)
-	p.missed.Store(true)
-
-	proc := p.newProcess(evt)
-	p.link(proc)
-	p.psnap.Put(proc)
-
-	return proc
-}
-
-// refreshIdentity keeps the user and group current. The credentials belong to
-// threads, so only those of the main thread stand for the process.
-func (p *Probe) refreshIdentity(evt *event.Event, proc *pstypes.PS) *pstypes.PS {
+	// the credentials belong to threads, and the main one stands for the process
 	if evt.Tid != evt.PID {
 		return proc
 	}
-	uid, gid := evt.Params.GetUint32ByName(params.UID), evt.Params.GetUint32ByName(params.GID)
-	if proc.UID == uid && proc.GID == gid {
-		return proc
-	}
-	proc = proc.Clone()
-	proc.UID, proc.GID = uid, gid
-	p.psnap.Put(proc)
-	return proc
-}
-
-// find returns the process with the given identifier, or nil.
-func (p *Probe) find(pid uint32) *pstypes.PS {
-	proc, _ := p.psnap.Find(pid)
-	return proc
-}
-
-// newProcess builds the process state from the parameters common to all events.
-func (p *Probe) newProcess(evt *event.Event) *pstypes.PS {
-	start := evt.Params.GetUint64ByName(params.StartBootTime)
-	return &pstypes.PS{
-		PID:           evt.PID,
-		Ppid:          evt.Params.GetUint32ByName(params.ProcessParentID),
-		Name:          evt.GetParamAsString(params.ProcessName),
-		UID:           evt.Params.GetUint32ByName(params.UID),
-		GID:           evt.Params.GetUint32ByName(params.GID),
-		StartBootTime: start,
-		StartTime:     p.clock.Time(start),
-		Threads:       make(map[uint32]pstypes.Thread),
-	}
-}
-
-// link attaches the parent state to the process.
-func (p *Probe) link(proc *pstypes.PS) {
-	proc.Parent = nil
-	if proc.Ppid == 0 || proc.Ppid == proc.PID {
-		return
-	}
-	parent := p.find(proc.Ppid)
-	if parent == nil {
-		return
-	}
-	// a parent can't be younger than its child, unless the identifier was reused
-	if proc.StartBootTime != 0 && parent.StartBootTime > proc.StartBootTime {
-		return
-	}
-	proc.Parent = parent
-
-	ancestor := proc
-	for i := 0; i < maxAncestors && ancestor != nil; i++ {
-		ancestor = ancestor.Parent
-	}
-	if ancestor != nil {
-		ancestor.Parent = nil
-	}
-}
-
-// sameInstance reports whether the state belongs to the process instance with
-// the given start time. A zero start time on either side matches anything.
-func sameInstance(proc *pstypes.PS, startBootTime uint64) bool {
-	return startBootTime == 0 || proc.StartBootTime == 0 || proc.StartBootTime == startBootTime
-}
-
-// addMmap records a file backed mapping on the process state. Anonymous
-// mappings are frequent (heap, stacks, JIT) and unmapping isn't observed, so
-// only the useful set of shared objects and mapped files is retained.
-func addMmap(evt *event.Event) {
-	if evt.PS == nil ||
-		evt.Params.GetUint64ByName(params.MmapFlags)&unix.MAP_ANONYMOUS != 0 ||
-		!evt.Params.Contains(params.FD) || evt.Params.GetInt64ByName(params.FD) < 0 {
-		return
-	}
-	mmap := pstypes.Mmap{
-		BaseAddress: va.Address(evt.Params.GetUint64ByName(params.MemBaseAddress)),
-		Size:        evt.Params.GetUint64ByName(params.MemRegionSize),
-		Protection:  evt.Params.GetUint32ByName(params.MemProtect),
-		Type:        "file",
-		File:        evt.GetParamAsString(params.FilePath),
-	}
-	evt.PS.PutMmap(mmap, maxMmaps)
+	return p.psnap.SetUser(proc, evt.Params.GetUint32ByName(params.UID), evt.Params.GetUint32ByName(params.GID))
 }
 
 // setExecveParams completes the executable path and command line parameters
 // from the process state. Executions carry their own, which differ from the ones
 // of the process if they fail.
 func setExecveParams(evt *event.Event) {
-	if evt.PS == nil || evt.Type == event.Execve {
+	if evt.Type == event.Execve {
 		return
 	}
 	evt.SetParam(params.Exe, params.Str(evt.PS.Exe))
 	evt.SetParam(params.Cmdline, params.Str(evt.PS.Cmdline))
-}
-
-// exitKey identifies a process instance.
-type exitKey struct {
-	pid   uint32
-	start uint64
-}
-
-// exitSet remembers the most recent process exits.
-type exitSet struct {
-	seen map[exitKey]struct{}
-	ring []exitKey
-	next int
-}
-
-// add inserts the key and reports whether it wasn't already present.
-func (s *exitSet) add(k exitKey) bool {
-	if s.seen == nil {
-		s.seen = make(map[exitKey]struct{}, maxRecentExits)
-		s.ring = make([]exitKey, 0, maxRecentExits)
-	}
-	if _, ok := s.seen[k]; ok {
-		return false
-	}
-	if len(s.ring) < maxRecentExits {
-		s.ring = append(s.ring, k)
-	} else {
-		delete(s.seen, s.ring[s.next])
-		s.ring[s.next] = k
-		s.next = (s.next + 1) % maxRecentExits
-	}
-	s.seen[k] = struct{}{}
-	return true
-}
-
-// has reports whether the key is present.
-func (s *exitSet) has(k exitKey) bool {
-	_, ok := s.seen[k]
-	return ok
 }
 
 // GetPipeline returns the pipeline, so the application can supervise it.

@@ -228,14 +228,14 @@ struct
 
 /*
  * The process that loaded the programs. Its pid doesn't match the one it knows
- * itself by if it runs in a pid namespace. The task iterator fills this in, as
- * the sensor is the one who reads it.
+ * itself by if it runs in a pid namespace. The identify_sensor program fills
+ * this in before any other program is attached.
  */
 struct sensor
 {
   u64 pid_ns;       /* address of its pid namespace */
   u32 pid_ns_level; /* nesting level of the pid namespace */
-  u32 tgid;         /* zero until the task iterator has run */
+  u32 tgid;
 };
 
 struct sensor sensor __weak;

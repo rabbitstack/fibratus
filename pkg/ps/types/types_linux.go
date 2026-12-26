@@ -24,17 +24,25 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/fnv"
-	"maps"
-	"slices"
 	"sync"
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 )
 
-// PS encapsulates Linux process state and its allocated resources.
+const (
+	// maxAncestors bounds the length of the parent chain a process retains.
+	// Without a bound, a program that keeps forking and exiting would pin the
+	// state of every one of its predecessors.
+	maxAncestors = 64
+	// maxThreads bounds the threads retained per process.
+	maxThreads = 1 << 15
+)
+
+// PS is the state of a process as of some point in time. It never changes once it
+// was handed to the snapshotter, so it can be read without locking. Changes are
+// made on a clone, which takes the place of the original.
 type PS struct {
-	sync.RWMutex
 	// PID is the thread group identifier. It is also the thread identifier of the main thread.
 	PID uint32 `json:"pid"`
 
@@ -44,10 +52,13 @@ type PS struct {
 	// is not visible to the sensor.
 	SensorPID uint32 `json:"-"`
 
-	// Ppid is the thread group identifier of the parent process.
+	// Ppid is the thread group identifier of the process that created this one. It
+	// stays the same if the parent exits and the kernel hands the orphan over to
+	// another process.
 	Ppid uint32 `json:"ppid"`
 
-	// Name is the process name.
+	// Name is the process name as of the last execution. The process can't disguise
+	// itself by changing it later on.
 	Name string `json:"name"`
 
 	// Cmdline is the full process command line.
@@ -64,7 +75,8 @@ type PS struct {
 	// StartTime is the wall-clock time when the process started.
 	StartTime time.Time `json:"started"`
 
-	// StartBootTime is the process start time measured from system boot.
+	// StartBootTime is the process start time measured from system boot. Together
+	// with the PID, it identifies the process even if the PID gets reused.
 	StartBootTime uint64 `json:"start_boot_time"`
 
 	// UID is the real user identifier of the process.
@@ -82,46 +94,64 @@ type PS struct {
 	// Envs contains process environment variables indexed by name.
 	Envs map[string]string `json:"envs"`
 
-	// Parent references the parent process state when it is available.
+	// Parent is the state of the parent at the time it created the process, if it
+	// is known. Use SetParent to change it.
 	Parent *PS `json:"parent"`
 
-	// Threads contains the threads that belong to this process.
-	Threads map[uint32]Thread `json:"-"`
+	// Threads contains the threads of the process, except for the main one. It is
+	// the only part of the state that changes. The clones share it.
+	Threads *Threads `json:"-"`
 
-	// Mmaps contains the process memory mappings, including shared objects.
+	// Mmaps contains the files mapped into the memory of the process, including
+	// shared objects.
 	Mmaps []Mmap `json:"mmaps"`
 
-	// ExecBootTime is the time of the last program execution measured from system
-	// boot. It is zero if no execution was observed.
-	ExecBootTime uint64 `json:"-"`
+	// ExecID counts the programs executed by the process and its ancestors. It
+	// grows with every execution, so it tells which of two states is the newer
+	// one. It is zero if the program is unknown.
+	ExecID uint64 `json:"-"`
+
+	// CaptureBootTime is when the kernel captured the working directory, measured
+	// from system boot. The process was running back then.
+	CaptureBootTime uint64 `json:"-"`
+
+	// ancestors is the length of the parent chain
+	ancestors int
 }
 
-// Clone returns a copy of the process state that doesn't share the threads nor
-// the memory mappings with the original. The process state is read without
-// locking, so scalar fields are changed on a copy that replaces the original.
+// Clone returns a copy of the process state that can be changed. The copy shares
+// the threads with the original.
 func (ps *PS) Clone() *PS {
-	ps.RLock()
-	defer ps.RUnlock()
-	return &PS{
-		PID:           ps.PID,
-		SensorPID:     ps.SensorPID,
-		Ppid:          ps.Ppid,
-		Name:          ps.Name,
-		Cmdline:       ps.Cmdline,
-		Exe:           ps.Exe,
-		Cwd:           ps.Cwd,
-		Args:          ps.Args,
-		StartTime:     ps.StartTime,
-		StartBootTime: ps.StartBootTime,
-		UID:           ps.UID,
-		GID:           ps.GID,
-		CapEffective:  ps.CapEffective,
-		Username:      ps.Username,
-		Envs:          ps.Envs,
-		Parent:        ps.Parent,
-		Threads:       maps.Clone(ps.Threads),
-		Mmaps:         slices.Clone(ps.Mmaps),
-		ExecBootTime:  ps.ExecBootTime,
+	clone := *ps
+	return &clone
+}
+
+// SetParent links the process to its parent. If the chain of the ancestors gets
+// too long, only the nearest ones are kept. The states of the ancestors belong to
+// other processes too, so the chain is cut on a copy.
+func (ps *PS) SetParent(parent *PS) {
+	if parent == nil {
+		ps.Parent, ps.ancestors = nil, 0
+		return
+	}
+	if parent.ancestors+1 > maxAncestors {
+		// Cutting more than necessary spares the next generations the copy.
+		parent = parent.withAncestors(maxAncestors / 2)
+	}
+	ps.Parent, ps.ancestors = parent, parent.ancestors+1
+}
+
+// withAncestors returns a copy of the state that only has the n nearest ancestors.
+func (ps *PS) withAncestors(n int) *PS {
+	first := ps.Clone()
+	for cur := first; ; cur = cur.Parent {
+		cur.ancestors = n
+		if n == 0 {
+			cur.Parent = nil
+			return first
+		}
+		cur.Parent = cur.Parent.Clone()
+		n--
 	}
 }
 
@@ -154,12 +184,68 @@ func (ps *PS) Ancestors() []string {
 	return ancestors
 }
 
-// Thread stores identifiers for a Linux thread.
-type Thread struct {
-	// Tid is the thread identifier.
-	Tid uint32
-	// Pid is the thread group identifier to which the thread belongs.
-	Pid uint32
+// Threads is a set of thread identifiers. It is safe for concurrent use. A nil set
+// is empty and stays so.
+type Threads struct {
+	mu   sync.RWMutex
+	tids map[uint32]struct{}
+}
+
+// NewThreads creates a set with the given threads.
+func NewThreads(tids ...uint32) *Threads {
+	t := &Threads{}
+	for _, tid := range tids {
+		t.Add(tid)
+	}
+	return t
+}
+
+// Add adds the thread. It is discarded if the process already has the maximum
+// number of threads.
+func (t *Threads) Add(tid uint32) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.tids) >= maxThreads {
+		return
+	}
+	if t.tids == nil {
+		t.tids = make(map[uint32]struct{})
+	}
+	t.tids[tid] = struct{}{}
+}
+
+// Remove removes the thread.
+func (t *Threads) Remove(tid uint32) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.tids, tid)
+}
+
+// Contains reports whether the thread belongs to the process.
+func (t *Threads) Contains(tid uint32) bool {
+	if t == nil {
+		return false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	_, ok := t.tids[tid]
+	return ok
+}
+
+// Len returns the number of threads.
+func (t *Threads) Len() int {
+	if t == nil {
+		return 0
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return len(t.tids)
 }
 
 // Mmap stores information about a process memory mapping.
@@ -179,86 +265,4 @@ type Mmap struct {
 // ProtectMask returns the mapping protection in mask notation.
 func (m *Mmap) ProtectMask() string {
 	return ""
-}
-
-// maxThreads bounds the threads retained per process.
-const maxThreads = 1 << 15
-
-// AddThread adds a thread to the process state. The thread is discarded if the
-// process already holds the maximum number of threads.
-func (ps *PS) AddThread(thread Thread) {
-	ps.Lock()
-	defer ps.Unlock()
-	if ps.Threads == nil {
-		ps.Threads = make(map[uint32]Thread)
-	}
-	if len(ps.Threads) >= maxThreads {
-		return
-	}
-	ps.Threads[thread.Tid] = thread
-}
-
-// SetThreads replaces the threads of the process state.
-func (ps *PS) SetThreads(threads map[uint32]Thread) {
-	ps.Lock()
-	defer ps.Unlock()
-	ps.Threads = threads
-}
-
-// RemoveThread removes a thread from the process state.
-func (ps *PS) RemoveThread(tid uint32) {
-	ps.Lock()
-	defer ps.Unlock()
-	delete(ps.Threads, tid)
-}
-
-// AddMmap adds a memory mapping to the process state.
-func (ps *PS) AddMmap(mmap Mmap) {
-	ps.Lock()
-	defer ps.Unlock()
-	ps.Mmaps = append(ps.Mmaps, mmap)
-}
-
-// PutMmap adds a memory mapping, replacing the one at the same base address.
-// The mapping is discarded if the process already holds limit mappings.
-func (ps *PS) PutMmap(mmap Mmap, limit int) {
-	ps.Lock()
-	defer ps.Unlock()
-	for i := range ps.Mmaps {
-		if ps.Mmaps[i].BaseAddress == mmap.BaseAddress {
-			// readers may hold the previous slice
-			ps.Mmaps = slices.Clone(ps.Mmaps)
-			ps.Mmaps[i] = mmap
-			return
-		}
-	}
-	if len(ps.Mmaps) < limit {
-		ps.Mmaps = append(ps.Mmaps, mmap)
-	}
-}
-
-// RemoveMmap removes the memory mapping at the specified address.
-func (ps *PS) RemoveMmap(addr va.Address) {
-	ps.Lock()
-	defer ps.Unlock()
-	for i, mmap := range ps.Mmaps {
-		if mmap.BaseAddress == addr {
-			// readers may hold the previous slice
-			ps.Mmaps = slices.Concat(ps.Mmaps[:i], ps.Mmaps[i+1:])
-			return
-		}
-	}
-}
-
-// FindMmap returns a copy of the memory mapping at the specified address, or nil
-// if there is none.
-func (ps *PS) FindMmap(addr va.Address) *Mmap {
-	ps.RLock()
-	defer ps.RUnlock()
-	for _, mmap := range ps.Mmaps {
-		if mmap.BaseAddress == addr {
-			return &mmap
-		}
-	}
-	return nil
 }

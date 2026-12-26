@@ -44,6 +44,7 @@ func imageRecord(typ uint16, pars ...any) ebpftest.Record {
 			Args:         []string{"ls", "-l", "a b"},
 			Cwd:          "/root",
 			CapEffective: 1 << 21,
+			ExecID:       5,
 			SensorPID:    7,
 			Envs:         []string{"HOME=/root", "EMPTY=", "bogus", "HOME=/evil", "A=b=c"},
 		},
@@ -54,30 +55,27 @@ func TestMapperProc(t *testing.T) {
 	clock := ebpf.NewClock()
 	m := NewMapper(clock)
 
-	tests := map[string]struct {
-		rec  ebpftest.Record
-		exec uint64
-	}{
-		"snapshot": {imageRecord(ebpf.RecordProcess), 0},
-		"exec":     {imageRecord(uint16(event.Execve)), 99},
-		"fork":     {imageRecord(uint16(event.Clone), uint64(unix.SIGCHLD)), 0},
+	tests := map[string]ebpftest.Record{
+		"scan": imageRecord(ebpf.RecordProcess),
+		"exec": imageRecord(uint16(event.Execve)),
+		"fork": imageRecord(uint16(event.Clone), uint64(unix.SIGCHLD)),
 	}
-	for name, tt := range tests {
+	for name, rec := range tests {
 		t.Run(name, func(t *testing.T) {
-			proc, err := m.Proc(tt.rec.Decode(t))
+			proc, err := m.Proc(rec.Decode(t))
 			require.NoError(t, err)
 			assert.Equal(t, &pstypes.PS{
 				PID: 10, Ppid: 1, Name: "ls", Exe: "/bin/ls", Cwd: "/root", Cmdline: "ls -l a b",
-				Args:          []string{"ls", "-l", "a b"},
-				Envs:          map[string]string{"HOME": "/root", "EMPTY": "", "A": "b=c"},
-				UID:           1000,
-				GID:           1001,
-				CapEffective:  1 << 21,
-				SensorPID:     7,
-				StartBootTime: uint64(time.Second),
-				StartTime:     clock.Time(uint64(time.Second)),
-				ExecBootTime:  tt.exec,
-				Threads:       map[uint32]pstypes.Thread{},
+				Args:            []string{"ls", "-l", "a b"},
+				Envs:            map[string]string{"HOME": "/root", "EMPTY": "", "A": "b=c"},
+				UID:             1000,
+				GID:             1001,
+				CapEffective:    1 << 21,
+				ExecID:          5,
+				SensorPID:       7,
+				StartBootTime:   uint64(time.Second),
+				StartTime:       clock.Time(uint64(time.Second)),
+				CaptureBootTime: 99,
 			}, proc)
 		})
 	}
@@ -101,9 +99,46 @@ func TestMapperRejectsRecordsWithoutImage(t *testing.T) {
 	require.ErrorIs(t, err, event.ErrShortBuffer)
 }
 
-func TestMapperThread(t *testing.T) {
-	rec := ebpftest.Record{Header: ebpf.Header{Type: ebpf.RecordThread, PID: 10, TID: 11}}
-	assert.Equal(t, pstypes.Thread{Pid: 10, Tid: 11}, NewMapper(ebpf.NewClock()).Thread(rec.Decode(t)))
+// eventOf parses the record the way the probe does.
+func eventOf(t *testing.T, rec ebpftest.Record, clock *ebpf.Clock) *event.Event {
+	t.Helper()
+	evt := &event.Event{}
+	require.NoError(t, evt.Parse(rec.Decode(t), clock))
+	return evt
+}
+
+func TestMapperPartialProc(t *testing.T) {
+	clock := ebpf.NewClock()
+	evt := eventOf(t, ebpftest.Record{
+		Header: ebpf.Header{Type: uint16(event.Kill), PID: 10, TID: 11, PPID: 1, Timestamp: uint64(time.Minute)},
+		Task:   ebpf.Task{UID: 1000, GID: 1001, StartBootTime: uint64(time.Second)},
+		Comm:   "sshd",
+		Params: []any{int32(1), int32(9)},
+	}, clock)
+
+	want := &pstypes.PS{
+		PID: 10, Ppid: 1, SensorPID: 10, Name: "sshd", UID: 1000, GID: 1001,
+		StartBootTime:   uint64(time.Second),
+		StartTime:       clock.Time(uint64(time.Second)),
+		CaptureBootTime: uint64(time.Minute),
+	}
+	assert.Equal(t, want, (&Mapper{clock: clock}).PartialProc(evt))
+
+	// it takes a scan to find out by which identifier the sensor knows the process
+	want.SensorPID = 0
+	assert.Equal(t, want, (&Mapper{clock: clock, nested: true}).PartialProc(evt))
+}
+
+func TestMapperMmap(t *testing.T) {
+	clock := ebpf.NewClock()
+	evt := eventOf(t, ebpftest.Record{
+		Header: ebpf.Header{Type: uint16(event.Mmap), PID: 10, TID: 10, Ret: 0x7000, Timestamp: 99},
+		Params: []any{"/lib/a.so", uint64(0x7000), uint64(4096), uint32(unix.PROT_READ), uint32(unix.MAP_PRIVATE), int32(3), uint64(0)},
+	}, clock)
+	require.True(t, evt.IsMapFile())
+	assert.Equal(t, pstypes.Mmap{
+		BaseAddress: 0x7000, Size: 4096, Protection: unix.PROT_READ, Type: "file", File: "/lib/a.so",
+	}, NewMapper(clock).Mmap(evt))
 }
 
 func BenchmarkMapperProc(b *testing.B) {

@@ -98,12 +98,10 @@ func (e *Event) MarshalJSON() []byte {
 		Tags:        tags,
 	}
 	if e.PS != nil {
-		e.PS.RLock()
 		payload.PS = &processSummary{
 			PID: e.PS.PID, Ppid: e.PS.Ppid, Name: e.PS.Name, Exe: e.PS.Exe,
 			Cmdline: e.PS.Cmdline, Cwd: e.PS.Cwd, UID: e.PS.UID, GID: e.PS.GID,
 		}
-		e.PS.RUnlock()
 	}
 
 	b, err := json.Marshal(payload)

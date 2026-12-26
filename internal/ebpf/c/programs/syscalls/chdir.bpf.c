@@ -2,7 +2,8 @@
  * chdir.bpf.c -- chdir and fchdir syscalls
  *
  * They only keep the working directory in the process state current. Failures
- * don't change it, hence they are of no interest.
+ * don't change it, hence they are of no interest. Neither are the threads that
+ * have unshared their working directory from the rest of the process.
  */
 
 #include <helpers/arena.h>
@@ -12,9 +13,13 @@
 
 static __always_inline int submit_chdir(const struct syscall *sc)
 {
+  struct fs_struct *fs = sc->task->group_leader->fs;
   struct arena *arena;
 
   if (sc->ret != 0)
+    return 0;
+  /* a leader that exited early has none */
+  if (fs && fs != sc->task->fs)
     return 0;
   arena = arena__get(EVT_CHDIR);
   if (!arena)

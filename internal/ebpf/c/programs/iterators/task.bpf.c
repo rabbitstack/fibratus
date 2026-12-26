@@ -13,18 +13,6 @@
 #include <helpers/common.h>
 #include <helpers/image.h>
 
-/* The task that reads the iterator belongs to the sensor. */
-static __always_inline void identify_sensor(void)
-{
-  struct task_struct *task = bpf_get_current_task_btf();
-  u32 level                = BPF_CORE_READ(task, thread_pid, level);
-  struct upid upid         = extract__upid(task, level);
-
-  sensor.pid_ns       = (u64)upid.ns;
-  sensor.pid_ns_level = level;
-  sensor.tgid         = task->tgid;
-}
-
 SEC("iter.s/task")
 int iter_task(struct bpf_iter__task *ctx)
 {
@@ -33,9 +21,6 @@ int iter_task(struct bpf_iter__task *ctx)
   enum event_type type;
   struct arena *arena;
   u32 len;
-
-  if (ctx->meta->seq_num == 0)
-    identify_sensor();
 
   if (!task || is_kernel_task(task))
     return 0;

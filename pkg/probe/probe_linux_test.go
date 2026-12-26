@@ -22,7 +22,12 @@ package probe
 
 import (
 	"context"
+	"maps"
+	"math/rand/v2"
 	"os"
+	"path"
+	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -108,20 +113,21 @@ func newRecord(typ event.Type, pid, ppid uint32, start uint64, comm string, pars
 
 func procRecord(pid, ppid uint32, start uint64, comm, exe, cwd string, args ...string) ebpftest.Record {
 	r := newRecord(event.Type(ebpf.RecordProcess), pid, ppid, start, comm)
-	r.Image = &ebpftest.Image{Exe: exe, Args: args, Cwd: cwd, SensorPID: pid, Envs: []string{"USER=" + comm}}
+	r.Image = &ebpftest.Image{Exe: exe, Args: args, Cwd: cwd, ExecID: 1, SensorPID: pid, Envs: []string{"USER=" + comm}}
 	return r
 }
 
 func execRecord(pid, ppid uint32, start uint64, comm, exe, cwd string, args ...string) ebpftest.Record {
 	r := procRecord(pid, ppid, start, comm, exe, cwd, args...)
 	r.Header.Type = uint16(event.Execve)
+	r.Image.ExecID++
 	return r
 }
 
 // forkRecord describes a child that runs the image of its parent.
 func forkRecord(pid, ppid uint32, start uint64, comm string) ebpftest.Record {
 	r := newRecord(event.Clone, pid, ppid, start, comm, uint64(unix.SIGCHLD))
-	r.Image = &ebpftest.Image{Exe: "/bin/" + comm, Args: []string{comm}, Cwd: "/", SensorPID: pid}
+	r.Image = &ebpftest.Image{Exe: "/bin/" + comm, Args: []string{comm}, Cwd: "/", ExecID: 1, SensorPID: pid}
 	r.Header.Ret = int64(pid)
 	return r
 }
@@ -147,20 +153,21 @@ func chdirRecord(pid uint32, start uint64, cwd string) ebpftest.Record {
 }
 
 // scanOf builds the result of a scan that finds the given processes.
-func scanOf(t *testing.T, p *Probe, start, end uint64, records ...ebpftest.Record) *snapshot {
+func scanOf(t *testing.T, p *Probe, start, end uint64, records ...ebpftest.Record) *ps.Scan {
 	t.Helper()
-	snap := &snapshot{procs: make(map[uint32]*pstypes.PS), start: start, end: end}
+	scan := ps.NewScan(p.mapper)
+	scan.Start, scan.End = start, end
 	for _, r := range records {
-		require.NoError(t, snap.add(r.Decode(t), p.mapper))
+		require.NoError(t, scan.Add(r.Decode(t)))
 	}
-	return snap
+	return scan
 }
 
 // send delivers the record stamped with the current time, as the pipeline orders
 // events by it.
 func send(t *testing.T, p *Probe, r ebpftest.Record) {
 	t.Helper()
-	r.Header.Timestamp = bootTime()
+	r.Header.Timestamp = p.clock.Now()
 	require.NoError(t, p.ProcessEvent(r.Decode(t)))
 }
 
@@ -168,7 +175,7 @@ func send(t *testing.T, p *Probe, r ebpftest.Record) {
 // probe, which hands over everything in flight.
 func run(t *testing.T, p *Probe, f *feed, records ...ebpftest.Record) {
 	t.Helper()
-	p.seed(scanOf(t, p, 0, 0, f.baseline...))
+	p.psnap.Merge(scanOf(t, p, 0, 0, f.baseline...))
 	p.startPipeline()
 	for _, rec := range records {
 		send(t, p, rec)
@@ -258,7 +265,7 @@ func TestEnabledTypes(t *testing.T) {
 }
 
 // Processes captured out of order still have to be connected to their parents.
-func TestSeed(t *testing.T) {
+func TestRunningProcesses(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	thread := newRecord(event.Type(ebpf.RecordThread), testPID+1, testPID, 2*second, "bash")
 	thread.Header.TID = testPID + 9
@@ -274,38 +281,32 @@ func TestSeed(t *testing.T) {
 	assert.Equal(t, "/root", child.Cwd)
 	assert.Equal(t, []string{"bash", "-c", "echo hello world"}, child.Args)
 	assert.Equal(t, map[string]string{"USER": "bash"}, child.Envs)
-	assert.Contains(t, child.Threads, testPID+9)
+	assert.True(t, child.Threads.Contains(testPID+9))
 	assert.False(t, child.StartTime.IsZero())
 	require.NotNil(t, child.Parent, "parent captured after the child is not linked")
 	assert.Equal(t, "init", child.Parent.Name)
 }
 
-// A process whose main thread exited is described by the remaining threads.
-func TestScanOfProcessWithoutMainThread(t *testing.T) {
-	p, _ := newTestProbe(t, testConfig())
-	first := procRecord(testPID, 1, second, "app", "/bin/app", "/", "app")
-	other := first
-	first.Header.TID, other.Header.TID = testPID+1, testPID+2
-
-	orphan := newRecord(event.Type(ebpf.RecordThread), testPID+7, 1, second, "orphan")
-	snap := scanOf(t, p, 0, 0, orphan, first, other)
-	require.Len(t, snap.procs, 1)
-	assert.Equal(t, "/bin/app", snap.procs[testPID].Exe)
-	assert.Len(t, snap.procs[testPID].Threads, 2)
-}
-
 // The records of processes created while the state was captured are still in the
 // ring buffer. They are older than the captured state.
-func TestStaleForkKeepsCapturedState(t *testing.T) {
+func TestEventsCatchUpWithCapturedState(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	h := &recorder{}
 	p.AddEventHandler(h)
-	f.baseline = []ebpftest.Record{procRecord(testPID, 1, second, "ls", "/bin/ls", "/", "ls")}
+	captured := procRecord(testPID, 1, second, "ls", "/bin/ls", "/", "ls")
+	captured.Image.ExecID = 2
+	f.baseline = []ebpftest.Record{captured}
 
-	run(t, p, f, forkRecord(testPID, 1, second, "bash"))
+	run(t, p, f,
+		forkRecord(testPID, 1, second, "bash"),
+		execRecord(testPID, 1, second, "ls", "/bin/ls", "/", "ls"),
+	)
 
-	assert.Equal(t, "/bin/ls", find(t, p, testPID).Exe)
-	assert.Same(t, find(t, p, testPID), h.all()[0].PS)
+	events := h.all()
+	require.Len(t, events, 2)
+	assert.Equal(t, "/bin/bash", events[0].PS.Exe)
+	assert.Equal(t, "/bin/ls", events[1].PS.Exe)
+	assert.Same(t, find(t, p, testPID), events[1].PS)
 }
 
 func TestProcessLifecycle(t *testing.T) {
@@ -348,26 +349,6 @@ func TestProcessLifecycle(t *testing.T) {
 	assert.Less(t, fork.Num, execve.Num)
 }
 
-// The parent remains the process that created the child. Once it exits, the
-// kernel hands the child over to a reaper, which says nothing about its origin.
-func TestExecKeepsOriginalParent(t *testing.T) {
-	p, f := newTestProbe(t, testConfig())
-	const parent, child = testPID, testPID + 1
-	f.baseline = []ebpftest.Record{procRecord(parent, 0, second, "dropper", "/tmp/dropper", "/", "dropper")}
-
-	run(t, p, f,
-		forkRecord(child, parent, 2*second, "dropper"),
-		exitRecord(parent, second, "dropper", 0),
-		execRecord(child, 1, 2*second, "nc", "/bin/nc", "/", "nc"),
-	)
-
-	proc := find(t, p, child)
-	assert.Equal(t, "/bin/nc", proc.Exe)
-	assert.Equal(t, parent, proc.Ppid)
-	require.NotNil(t, proc.Parent)
-	assert.Equal(t, "dropper", proc.Parent.Name)
-}
-
 func TestFailedExecveKeepsImage(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	h := &recorder{}
@@ -392,15 +373,20 @@ func TestThreadLifecycle(t *testing.T) {
 	gone := newRecord(event.ExitThread, testPID, 1, second, "worker")
 	gone.Header.TID = testPID + 1
 
+	failed := threadRecord(testPID, testPID, second)
+	failed.Header.Ret = -int64(unix.EAGAIN)
+
 	run(t, p, f,
 		threadRecord(testPID, testPID+1, second),
 		threadRecord(testPID, testPID+2, second),
 		gone,
+		failed,
 	)
 
 	proc := find(t, p, testPID)
 	assert.Equal(t, "server", proc.Name, "a thread must not replace its process")
-	assert.Equal(t, map[uint32]pstypes.Thread{testPID + 2: {Pid: testPID, Tid: testPID + 2}}, proc.Threads)
+	assert.Equal(t, 1, proc.Threads.Len())
+	assert.True(t, proc.Threads.Contains(testPID+2))
 }
 
 func TestWorkingDirectory(t *testing.T) {
@@ -413,7 +399,6 @@ func TestWorkingDirectory(t *testing.T) {
 		killRecord(testPID, second, "sh"),
 		chdirRecord(testPID, second, "/tmp"),
 		killRecord(testPID, second, "sh"),
-		chdirRecord(testPID, 9*second, "/reused"),
 		chdirRecord(testPID+1, second, "/unknown"),
 	)
 
@@ -422,6 +407,7 @@ func TestWorkingDirectory(t *testing.T) {
 	assert.Equal(t, "/", events[0].PS.Cwd, "published state must not change")
 	assert.Equal(t, "/tmp", events[1].PS.Cwd)
 	assert.Equal(t, "/tmp", find(t, p, testPID).Cwd)
+	assert.Equal(t, "/unknown", find(t, p, testPID+1).Cwd)
 }
 
 func TestIdentityFollowsMainThread(t *testing.T) {
@@ -448,20 +434,6 @@ func mmapRecord(pid uint32, addr int64, size uint64, fd int32, flags uint32, pat
 	r := newRecord(event.Mmap, pid, 1, second, "app", path, uint64(addr), size, uint32(unix.PROT_READ), flags, fd, uint64(0))
 	r.Header.Ret = addr
 	return r
-}
-
-func TestExecveDiscardsThreadsAndMappings(t *testing.T) {
-	p, f := newTestProbe(t, testConfig())
-	run(t, p, f,
-		forkRecord(testPID, 1, second, "old"),
-		threadRecord(testPID, testPID+1, second),
-		mmapRecord(testPID, 0x7000, 10, 3, unix.MAP_PRIVATE, "/lib/a.so"),
-		execRecord(testPID, 1, second, "new", "/bin/new", "/", "new"),
-	)
-
-	proc := find(t, p, testPID)
-	assert.Empty(t, proc.Threads)
-	assert.Empty(t, proc.Mmaps)
 }
 
 func TestMmapState(t *testing.T) {
@@ -528,50 +500,6 @@ func TestUnknownProcessIsReconstructed(t *testing.T) {
 	assert.True(t, p.missed.Load(), "a scan has to complete the state")
 }
 
-func TestMerge(t *testing.T) {
-	p, _ := newTestProbe(t, testConfig())
-	const start, end = 100 * second, 101 * second
-	parent := &pstypes.PS{PID: 1, Name: "origin"}
-	put := func(pid uint32, boot, exec uint64, exe string) {
-		p.psnap.Put(&pstypes.PS{PID: pid, Ppid: 1, StartBootTime: boot, ExecBootTime: exec, Exe: exe, Parent: parent,
-			Threads: map[uint32]pstypes.Thread{pid + 50: {Tid: pid + 50, Pid: pid}}})
-	}
-	put(10, second, 0, "/bin/same")
-	put(11, second, 0, "/bin/missed-exec")
-	put(12, second, start+1, "/bin/executed-during-scan")
-	put(13, second, 0, "/bin/reused")
-	put(14, end+1, 0, "/bin/newer")
-	put(15, second, 0, "/bin/gone")
-	put(16, start+1, 0, "/bin/started-during-scan")
-	p.recentExits.add(exitKey{pid: 18, start: second})
-
-	proc := func(pid, ppid uint32, boot uint64, exe string) ebpftest.Record {
-		return procRecord(pid, ppid, boot, "x", exe, "/", "x")
-	}
-	p.merge(scanOf(t, p, start, end,
-		proc(10, 1, second, "/bin/same"),
-		proc(11, 99, second, "/bin/new"),
-		proc(12, 1, second, "/bin/old"),
-		proc(13, 1, 50*second, "/bin/other"),
-		proc(14, 1, second, "/bin/older"),
-		proc(17, 10, second, "/bin/missing"),
-		proc(18, 1, second, "/bin/exited"),
-	))
-
-	exes := make(map[uint32]string)
-	p.psnap.Purge(func(proc *pstypes.PS) bool { exes[proc.PID] = proc.Exe; return false })
-	assert.Equal(t, map[uint32]string{
-		10: "/bin/same", 11: "/bin/new", 12: "/bin/executed-during-scan", 13: "/bin/other",
-		14: "/bin/newer", 16: "/bin/started-during-scan", 17: "/bin/missing",
-	}, exes)
-
-	assert.Empty(t, find(t, p, 10).Threads, "threads whose exit was lost must go")
-	assert.Equal(t, uint32(1), find(t, p, 11).Ppid, "a missed exec doesn't change the parent")
-	assert.Same(t, parent, find(t, p, 11).Parent)
-	require.NotNil(t, find(t, p, 17).Parent)
-	assert.Equal(t, "/bin/same", find(t, p, 17).Parent.Exe)
-}
-
 // The scan is merged by the sink, once it handled the events that precede it.
 func TestRepairIsMergedInOrder(t *testing.T) {
 	p, _ := newTestProbe(t, testConfig())
@@ -582,7 +510,7 @@ func TestRepairIsMergedInOrder(t *testing.T) {
 	send(t, p, killRecord(testPID, second, "app"))
 	require.Eventually(t, func() bool { return len(h.all()) == 1 }, 5*time.Second, time.Millisecond)
 
-	now := bootTime()
+	now := p.clock.Now()
 	p.repair.Store(scanOf(t, p, now, now, procRecord(testPID, 1, second, "app", "/bin/app", "/", "app")))
 	time.Sleep(time.Millisecond)
 	send(t, p, killRecord(testPID, second, "app"))
@@ -595,15 +523,283 @@ func TestRepairIsMergedInOrder(t *testing.T) {
 	assert.Nil(t, p.repair.Load())
 }
 
-func TestAncestorChainIsBounded(t *testing.T) {
-	p, f := newTestProbe(t, testConfig())
-	var records []ebpftest.Record
-	for i := range uint32(maxAncestors * 3) {
-		records = append(records, forkRecord(testPID+i+1, testPID+i, uint64(i+1)*second, "daemon"))
-	}
-	run(t, p, f, records...)
+// kernelModel imitates the processes of a system. Whatever happens is described by
+// the record the programs would report.
+type kernelModel struct {
+	rnd   *rand.Rand
+	now   uint64
+	tid   uint32
+	procs map[uint32]*modelProc
+}
 
-	assert.LessOrEqual(t, len(find(t, p, testPID+maxAncestors*3).Ancestors()), maxAncestors)
+type modelProc struct {
+	pid, ppid, creator, uid uint32
+	start, execID           uint64
+	exe, cwd                string
+	threads                 []uint32
+	// when the user and the threads last changed
+	uidAt, threadsAt uint64
+	// The probe can't tell who created the process if the event was lost. Nor does it
+	// know in which order a scan and the events saw the user and the threads change.
+	creatorUnsure, uidUnsure, threadsUnsure bool
+}
+
+// merged tells the process that the scan was merged.
+func (proc *modelProc) merged(scan *ps.Scan) {
+	proc.uidUnsure = proc.uidAt >= scan.Start
+	proc.threadsUnsure = proc.threadsAt >= scan.Start
+}
+
+// modelPIDs is the size of the PID space. It is small to have them reused often.
+const modelPIDs = 24
+
+func newKernelModel(seed uint64) *kernelModel {
+	k := &kernelModel{rnd: rand.New(rand.NewPCG(seed, 0)), now: second, tid: testPID + modelPIDs}
+	k.procs = map[uint32]*modelProc{testPID: {pid: testPID, start: 1, execID: 1, exe: "/sbin/init", cwd: "/"}}
+	return k
+}
+
+func (k *kernelModel) record(proc *modelProc, typ event.Type, pars ...any) ebpftest.Record {
+	rec := newRecord(typ, proc.pid, proc.ppid, proc.start, path.Base(proc.exe), pars...)
+	rec.Header.Timestamp, rec.Task.UID = k.now, proc.uid
+	return rec
+}
+
+func (k *kernelModel) recordImage(proc *modelProc, typ event.Type, pars ...any) ebpftest.Record {
+	rec := k.record(proc, typ, pars...)
+	rec.Image = &ebpftest.Image{Exe: proc.exe, Args: []string{proc.exe}, Cwd: proc.cwd, ExecID: proc.execID, SensorPID: proc.pid}
+	return rec
+}
+
+// visit returns what the task iterator makes of the process.
+func (k *kernelModel) visit(proc *modelProc) []ebpftest.Record {
+	records := []ebpftest.Record{k.recordImage(proc, event.Type(ebpf.RecordProcess))}
+	for _, tid := range proc.threads {
+		rec := k.record(proc, event.Type(ebpf.RecordThread))
+		rec.Header.TID = tid
+		records = append(records, rec)
+	}
+	return records
+}
+
+// step has a random process do something.
+func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
+	k.now += 10
+	pids := slices.Sorted(maps.Keys(k.procs))
+	proc := k.procs[pids[k.rnd.IntN(len(pids))]]
+
+	switch k.rnd.IntN(9) {
+	case 0, 1:
+		pid := testPID + uint32(k.rnd.IntN(modelPIDs))
+		if k.procs[pid] != nil {
+			break
+		}
+		child := *proc
+		child.pid, child.ppid, child.creator = pid, proc.pid, proc.pid
+		// the kernel takes the start time a while before it reports the process
+		child.start = max(proc.start+1, k.now-uint64(k.rnd.IntN(30)))
+		child.threads, child.threadsAt, child.uidAt = nil, 0, 0
+		child.creatorUnsure, child.uidUnsure, child.threadsUnsure = false, false, false
+		k.procs[pid] = &child
+		rec := k.recordImage(&child, event.Clone, uint64(unix.SIGCHLD))
+		rec.Header.Ret = int64(pid)
+		return &child, rec
+	case 2:
+		proc.execID++
+		proc.exe = "/bin/" + strconv.Itoa(k.rnd.IntN(3))
+		proc.threads, proc.threadsAt, proc.uidAt = nil, 0, 0
+		proc.uidUnsure, proc.threadsUnsure = false, false
+		return proc, k.recordImage(proc, event.Execve)
+	case 3:
+		proc.cwd = "/" + strconv.Itoa(k.rnd.IntN(3))
+		return proc, k.record(proc, event.Chdir, proc.cwd)
+	case 4:
+		k.tid++
+		proc.threads, proc.threadsAt = append(proc.threads, k.tid), k.now
+		rec := k.record(proc, event.Clone, uint64(unix.CLONE_THREAD))
+		rec.Header.TID, rec.Header.Ret = k.tid, int64(proc.pid)
+		return proc, rec
+	case 5:
+		if len(proc.threads) == 0 {
+			break
+		}
+		rec := k.record(proc, event.ExitThread)
+		rec.Header.TID = proc.threads[0]
+		proc.threads, proc.threadsAt = proc.threads[1:], k.now
+		return proc, rec
+	case 6, 7:
+		if proc.pid == testPID {
+			break
+		}
+		delete(k.procs, proc.pid)
+		for _, child := range k.procs {
+			if child.ppid == proc.pid {
+				child.ppid = testPID
+			}
+		}
+		return proc, k.record(proc, event.Exit)
+	}
+	proc.uid, proc.uidAt, proc.uidUnsure = uint32(k.rnd.IntN(3)), k.now, false
+	return proc, k.record(proc, event.Kill, int32(1), int32(0))
+}
+
+// diff describes how the state of the process differs from the kernel.
+func (k *kernelModel) diff(want *modelProc, got *pstypes.PS) string {
+	switch {
+	case got.StartBootTime != want.start:
+		return "another process"
+	case got.ExecID != want.execID || got.Exe != want.exe:
+		return "another program"
+	case got.Cwd != want.cwd:
+		return "another working directory"
+	case !want.uidUnsure && got.UID != want.uid:
+		return "another user"
+	case !want.creatorUnsure && got.Ppid != want.creator:
+		return "another parent"
+	case got.Parent != nil && (got.Parent.PID != got.Ppid || got.Parent.StartBootTime >= got.StartBootTime):
+		return "linked to another process"
+	case !want.threadsUnsure && got.Threads.Len() != len(want.threads):
+		return "other threads"
+	}
+	return ""
+}
+
+// capture scans the processes one after the other, while they keep changing.
+func (k *kernelModel) capture(t *testing.T, mapper *ps.Mapper, meanwhile func()) *ps.Scan {
+	t.Helper()
+	scan := ps.NewScan(mapper)
+	k.now++
+	scan.Start = k.now
+	for pid := testPID; pid < testPID+modelPIDs; pid++ {
+		k.now++
+		if proc := k.procs[pid]; proc != nil {
+			for _, rec := range k.visit(proc) {
+				require.NoError(t, scan.Add(rec.Decode(t)))
+			}
+		}
+		if k.rnd.IntN(4) == 0 {
+			meanwhile()
+		}
+	}
+	k.now++
+	scan.End = k.now
+	return scan
+}
+
+// verify compares the state of all processes with the kernel.
+func (k *kernelModel) verify(t *testing.T, p *Probe) {
+	t.Helper()
+	for pid := testPID; pid < testPID+modelPIDs; pid++ {
+		got, ok := p.psnap.Find(pid)
+		want := k.procs[pid]
+		switch {
+		case want == nil:
+			// A sensor in a PID namespace of its own can't rule out that the process runs
+			// outside of it, unless a scan has found it before.
+			require.Falsef(t, ok && got.SensorPID != 0, "process %d is gone at %d", pid, k.now)
+		case !ok:
+			t.Fatalf("process %d is missing at %d", pid, k.now)
+		default:
+			require.Emptyf(t, k.diff(want, got), "process %d at %d", pid, k.now)
+		}
+	}
+}
+
+func newConvergenceTest(t *testing.T, seed uint64) (*kernelModel, *Probe, func(ebpftest.Record) *event.Event) {
+	p, _ := newTestProbe(t, testConfig())
+	k := newKernelModel(seed)
+	// nothing is known about the processes that ran before the probe
+	for range 300 {
+		k.step()
+	}
+	for _, proc := range k.procs {
+		proc.creatorUnsure = true
+	}
+	return k, p, func(rec ebpftest.Record) *event.Event {
+		evt := &event.Event{}
+		require.NoError(t, p.parse(evt, rec.Decode(t)))
+		p.Handle(evt)
+		return evt
+	}
+}
+
+// The events that happen while the probe captures the running processes gather in
+// the ring buffer. They are handled afterwards, although the state is newer.
+func TestStateConvergesAfterStart(t *testing.T) {
+	type happening struct {
+		proc modelProc
+		rec  ebpftest.Record
+	}
+	for seed := range uint64(500) {
+		k, p, handle := newConvergenceTest(t, seed)
+		var backlog []happening
+		p.psnap.Merge(k.capture(t, p.mapper, func() {
+			for range 5 {
+				proc, rec := k.step()
+				backlog = append(backlog, happening{*proc, rec})
+			}
+		}))
+		for _, h := range backlog {
+			evt := handle(h.rec)
+			if h.rec.Image != nil {
+				require.Emptyf(t, k.diff(&h.proc, evt.PS), "%s of process %d", evt.Type, evt.PID)
+			}
+		}
+		k.verify(t, p)
+	}
+}
+
+// Whatever gets lost and whenever a scan runs, the state agrees with the kernel as
+// soon as a scan that started after the last loss was merged.
+func TestStateConvergesAfterLoss(t *testing.T) {
+	for seed := range uint64(32) {
+		t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
+			t.Parallel()
+			k, p, handle := newConvergenceTest(t, seed)
+			p.psnap.Merge(k.capture(t, p.mapper, func() {}))
+			var (
+				lostAt  uint64
+				scan    *ps.Scan // waits to be merged
+				stale   bool
+				repairs int
+			)
+			act := func() {
+				proc, rec := k.step()
+				if k.rnd.IntN(40) == 0 {
+					lostAt, stale = k.now, true
+					proc.creatorUnsure = proc.creatorUnsure || rec.Header.Type == uint16(event.Clone)
+					return
+				}
+				evt := handle(rec)
+				if scan != nil && p.repair.Load() == nil {
+					proc.merged(scan)
+					for _, proc := range k.procs {
+						proc.merged(scan)
+					}
+					if scan.Start > lostAt && stale {
+						stale = false
+						repairs++
+					}
+					scan = nil
+				}
+				if stale {
+					return
+				}
+				if evt.PS != nil {
+					require.Emptyf(t, k.diff(proc, evt.PS), "%s at %d", evt.Type, k.now)
+				}
+				k.verify(t, p)
+			}
+			for range 3000 {
+				if scan == nil && k.rnd.IntN(100) == 0 {
+					scan = k.capture(t, p.mapper, act)
+					p.repair.Store(scan)
+				}
+				act()
+			}
+			assert.Greater(t, repairs, 5, "the state was hardly ever repaired")
+		})
+	}
 }
 
 func TestHandlerRejectionStopsConsumers(t *testing.T) {
@@ -675,7 +871,7 @@ func TestMalformedRecordIsRejected(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	h := &recorder{}
 	p.AddEventHandler(h)
-	p.seed(scanOf(t, p, 0, 0, f.baseline...))
+	p.psnap.Merge(scanOf(t, p, 0, 0, f.baseline...))
 	p.startPipeline()
 
 	for _, typ := range []event.Type{event.Execve, event.Clone, event.Chdir, event.Kill} {
@@ -698,22 +894,9 @@ func BenchmarkProcessEvent(b *testing.B) {
 	rec := newRecord(event.Openat, testPID, 1, second, "app", "/etc/passwd", int32(unix.AT_FDCWD), uint64(0), uint32(0)).Decode(b)
 	b.ReportAllocs()
 	for b.Loop() {
-		rec.Header.Timestamp = bootTime()
+		rec.Header.Timestamp = p.clock.Now()
 		if err := p.ProcessEvent(rec); err != nil {
 			b.Fatal(err)
 		}
 	}
-}
-
-func TestExitSetEviction(t *testing.T) {
-	var s exitSet
-	assert.False(t, s.has(exitKey{pid: 1, start: 1}))
-	assert.True(t, s.add(exitKey{pid: 1, start: 1}))
-	assert.True(t, s.has(exitKey{pid: 1, start: 1}))
-	assert.False(t, s.add(exitKey{pid: 1, start: 1}))
-	for i := range uint32(maxRecentExits) {
-		assert.True(t, s.add(exitKey{pid: i + 10, start: 1}))
-	}
-	assert.True(t, s.add(exitKey{pid: 1, start: 1}))
-	assert.Len(t, s.seen, maxRecentExits)
 }

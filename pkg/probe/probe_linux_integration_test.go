@@ -54,13 +54,33 @@ type recorder struct {
 	events []*event.Event
 	types  []event.Type
 	err    error
+	next   func()
 }
 
 func (r *recorder) HandleEvent(evt *event.Event) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, evt.Clone())
+	if r.next != nil {
+		r.next()
+		r.next = nil
+	}
 	return r.err
+}
+
+// onNextEvent runs the function on the goroutine that owns the process state.
+func (r *recorder) onNextEvent(t *testing.T, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	r.mu.Lock()
+	r.next = func() { fn(); close(done) }
+	r.mu.Unlock()
+	require.NoError(t, exec.Command("true").Run())
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("there are no events")
+	}
 }
 
 func (r *recorder) ID() probehandlers.ID     { return probehandlers.Filter }
@@ -110,14 +130,35 @@ func pidOf(evt *event.Event) int {
 }
 
 func lookup(p *Probe, pid int) *pstypes.PS {
-	var found *pstypes.PS
-	p.psnap.Purge(func(proc *pstypes.PS) bool {
+	for _, proc := range processes(p.psnap) {
 		if int(proc.SensorPID) == pid {
-			found = proc
+			return proc
 		}
-		return false
-	})
-	return found
+	}
+	return nil
+}
+
+// processes returns the state of all processes. There are not that many PIDs, so it
+// simply tries them all.
+func processes(psnap ps.Snapshotter) map[uint32]*pstypes.PS {
+	const maxPID = 1 << 22
+	procs := make(map[uint32]*pstypes.PS)
+	for pid := range uint32(maxPID) {
+		if proc, ok := psnap.Find(pid); ok {
+			procs[pid] = proc
+		}
+	}
+	return procs
+}
+
+// scan returns the processes the kernel knows and the time the scan started.
+func scan(t *testing.T, p *Probe) (map[uint32]*pstypes.PS, uint64) {
+	t.Helper()
+	scan, err := p.scan()
+	require.NoError(t, err)
+	psnap := ps.NewSnapshotter()
+	psnap.Merge(scan)
+	return processes(psnap), scan.Start
 }
 
 func find(t *testing.T, p *Probe, pid int) *pstypes.PS {
@@ -147,6 +188,15 @@ func of(typ event.Type, pid int) func(*event.Event) bool {
 	return func(evt *event.Event) bool { return evt.Type == typ && pidOf(evt) == pid }
 }
 
+// executed matches the execution of the command, but not the attempts to find it that
+// precede the execution.
+func executed(cmdline string) func(*event.Event) bool {
+	return func(evt *event.Event) bool {
+		return evt.Type == event.Execve && evt.GetParamAsString(params.Cmdline) == cmdline &&
+			evt.Params.GetInt64ByName(params.Retval) == 0
+	}
+}
+
 // The processes running before the probe started have to be known, including
 // the relationship with their parents.
 func TestProbeCapturesRunningProcesses(t *testing.T) {
@@ -165,6 +215,7 @@ func TestProbeCapturesRunningProcesses(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, wd, proc.Cwd)
 	assert.True(t, strings.HasSuffix(proc.Exe, "/sleep"), proc.Exe)
+	assert.Equal(t, "root", proc.Username)
 	assert.WithinDuration(t, time.Now(), proc.StartTime, time.Hour)
 	require.NotNil(t, proc.Parent, "parent is not linked")
 	assert.Equal(t, uint32(os.Getpid()), proc.Parent.SensorPID)
@@ -344,8 +395,7 @@ print(os.getpid(), flush=True)
 	pid := cmd.Process.Pid
 	proc := find(t, p, pid)
 	assert.Equal(t, "python3", proc.Name)
-	require.Eventually(t, func() bool { proc.RLock(); defer proc.RUnlock(); return len(proc.Threads) >= 3 },
-		5*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return proc.Threads.Len() >= 3 }, 5*time.Second, 20*time.Millisecond)
 
 	require.NoError(t, cmd.Wait())
 	exit := await(t, h, "exit", of(event.Exit, pid))
@@ -793,9 +843,7 @@ func TestProbeVfork(t *testing.T) {
 import subprocess
 subprocess.run(["true", "vforked"])
 `)
-	execve := await(t, h, "execve", func(e *event.Event) bool {
-		return e.Type == event.Execve && e.GetParamAsString(params.Cmdline) == "true vforked" && e.Params.GetInt64ByName(params.Retval) == 0
-	})
+	execve := await(t, h, "execve", executed("true vforked"))
 	clone := await(t, h, "clone", of(event.Clone, pidOf(execve)))
 	assert.Less(t, clone.Num, execve.Num)
 	require.NotNil(t, execve.PS.Parent)
@@ -815,9 +863,7 @@ if os.fork() == 0:
     os._exit(0)
 os.wait()
 `)
-	execve := await(t, h, "daemon", func(e *event.Event) bool {
-		return e.Type == event.Execve && e.GetParamAsString(params.Cmdline) == "true daemon" && e.Params.GetInt64ByName(params.Retval) == 0
-	})
+	execve := await(t, h, "daemon", executed("true daemon"))
 	clone := await(t, h, "clone", of(event.Clone, pidOf(execve)))
 	origin := clone.Params.GetUint32ByName(params.ProcessParentID)
 	assert.NotEqual(t, origin, execve.Params.GetUint32ByName(params.ProcessParentID), "the child has been handed over")
@@ -838,16 +884,129 @@ time.sleep(60)
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	pid := cmd.Process.Pid
 
-	execve := await(t, h, "execve", func(e *event.Event) bool {
-		return pidOf(e) == pid && e.Type == event.Execve && e.GetParamAsString(params.Cmdline) == "sleep 61" && e.Params.GetInt64ByName(params.Retval) == 0
-	})
+	execve := await(t, h, "execve", executed("sleep 61"))
+	assert.Equal(t, pid, pidOf(execve))
 	assert.Equal(t, execve.PID, execve.Tid)
 	proc := find(t, p, pid)
 	assert.Equal(t, "sleep", proc.Name)
-	assert.Empty(t, proc.Threads)
+	assert.Zero(t, proc.Threads.Len())
 	for _, e := range h.all() {
 		assert.False(t, pidOf(e) == pid && e.Type == event.Exit, "the process is still running")
 	}
+}
+
+// The thread brings its process back to a single main thread that had already exited.
+func TestProbeExecAfterMainThreadExit(t *testing.T) {
+	p, h := startProbe(t)
+	cmd := python(t, `
+def work():
+    time.sleep(0.5)
+    os.execvp("sleep", ["sleep", "62"])
+threading.Thread(target=work).start()
+libc.syscall(60, 0)
+`)
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	pid := cmd.Process.Pid
+
+	clone := await(t, h, "clone", of(event.Clone, pid))
+	execve := await(t, h, "execve", executed("sleep 62"))
+	assert.Equal(t, pid, pidOf(execve))
+	assert.Equal(t, clone.PS.StartBootTime, execve.PS.StartBootTime)
+	assert.Equal(t, clone.PS.Ppid, execve.PS.Ppid)
+	require.NotNil(t, execve.PS.Parent)
+	proc := find(t, p, pid)
+	assert.Equal(t, execve.PS.ExecID, proc.ExecID)
+	assert.Zero(t, proc.Threads.Len())
+	for _, e := range h.all() {
+		assert.False(t, pidOf(e) == pid && e.Type == event.Exit, "the process is still running")
+	}
+}
+
+// A process can have the kernel make its child a sibling. The child looks like it was
+// created by somebody else, which must not deceive the probe.
+func TestProbeCloneParent(t *testing.T) {
+	_, h := startProbe(t)
+	cmd := exec.Command("true", "sibling")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_PARENT}
+	require.NoError(t, cmd.Start())
+	_ = cmd.Wait() // it isn't our child
+
+	execve := await(t, h, "execve", executed("true sibling"))
+	clone := await(t, h, "clone", of(event.Clone, pidOf(execve)))
+	assert.Contains(t, clone.GetParamAsString(params.CloneFlags), "CLONE_PARENT")
+	require.NotNil(t, execve.PS.Parent)
+	assert.Equal(t, uint32(os.Getpid()), execve.PS.Parent.SensorPID)
+	assert.Equal(t, execve.PS.Parent.PID, execve.PS.Ppid)
+	assert.NotEqual(t, execve.PS.Ppid, execve.Params.GetPpid(), "the kernel is of another opinion")
+}
+
+// The kernel lets privileged processes pick the PID, which makes it easy to reuse one.
+func TestProbeReusedPID(t *testing.T) {
+	p, h := startProbe(t)
+	var out strings.Builder
+	cmd := python(t, `
+def clone_into(pid):
+    tid = (ctypes.c_int * 1)(pid)
+    SIGCHLD = 17
+    args = (ctypes.c_uint64 * 10)(0, 0, 0, 0, SIGCHLD, 0, 0, 0, ctypes.addressof(tid), 1)
+    return libc.syscall(435, args, ctypes.sizeof(args))
+pid = os.fork()
+if pid == 0: os._exit(9)
+os.waitpid(pid, 0)
+for n in range(1, 4):
+    child = clone_into(pid)
+    if child == 0: os.execvp("sh", ["sh", "-c", "exit %d" % n])
+    assert child == pid, ctypes.get_errno()
+    os.waitpid(pid, 0)
+print(pid)
+`)
+	cmd.Stdout = &out
+	require.NoError(t, cmd.Run())
+	pid, err := strconv.Atoi(strings.TrimSpace(out.String()))
+	require.NoError(t, err)
+
+	await(t, h, "the last exit", func(e *event.Event) bool {
+		return pidOf(e) == pid && e.Type == event.Exit && e.PS.Cmdline == "sh -c exit 3"
+	})
+	starts := make(map[uint64]struct{})
+	var exits []string
+	for _, e := range h.all() {
+		if pidOf(e) == pid && e.Type == event.Exit {
+			starts[e.PS.StartBootTime] = struct{}{}
+			exits = append(exits, fmt.Sprintf("%d %s", e.Params.GetInt64ByName(params.Retval)>>8, e.PS.Cmdline))
+		}
+	}
+	assert.Len(t, starts, 4)
+	require.Len(t, exits, 4)
+	assert.Contains(t, exits[0], "9 ")
+	assert.Equal(t, []string{"1 sh -c exit 1", "2 sh -c exit 2", "3 sh -c exit 3"}, exits[1:])
+	assert.Nil(t, lookup(p, pid))
+}
+
+// Threads share the working directory, unless they ask for one of their own.
+func TestProbeWorkingDirectoryOfThread(t *testing.T) {
+	_, h := startProbe(t)
+	pid := runPython(t, `
+CLONE_FS = 0x200
+def shared():
+    os.chdir("/tmp")
+def unshared():
+    assert libc.unshare(CLONE_FS) == 0
+    os.chdir("/proc")
+for work in (shared, unshared):
+    t = threading.Thread(target=work); t.start(); t.join()
+    os.close(os.open("/etc/hostname", os.O_RDONLY))
+os.chdir("/etc")
+os.close(os.open("/etc/hostname", os.O_RDONLY))
+`)
+	var cwds []string
+	for _, e := range eventsOf(t, h, pid, event.Openat) {
+		if e.GetParamAsString(params.FilePath) == "/etc/hostname" {
+			cwds = append(cwds, e.PS.Cwd)
+		}
+	}
+	assert.Equal(t, []string{"/tmp", "/tmp", "/etc"}, cwds)
 }
 
 // A process lives for as long as any of its threads does.
@@ -867,10 +1026,9 @@ libc.syscall(60, 0)
 
 	// the image is gone from the main thread, but the scan still finds it
 	proc := find(t, p, pid)
-	snap, err := p.scan()
-	require.NoError(t, err)
-	require.Contains(t, snap.procs, proc.PID)
-	assert.Contains(t, snap.procs[proc.PID].Exe, "python")
+	running, _ := scan(t, p)
+	require.Contains(t, running, proc.PID)
+	assert.Contains(t, running[proc.PID].Exe, "python")
 
 	_ = cmd.Wait()
 	exit := await(t, h, "exit", of(event.Exit, pid))
@@ -1131,27 +1289,17 @@ func TestProbeStateConvergesUnderLoad(t *testing.T) {
 // all the time, and must not contain any that are gone.
 func assertStateMatchesKernel(t *testing.T, p *Probe) {
 	t.Helper()
+	first, _ := scan(t, p)
 	// the state is read once the events that precede the scan have been handled
-	capture := func() (*snapshot, map[uint32]*pstypes.PS) {
-		snap, err := p.scan()
-		require.NoError(t, err)
-		time.Sleep(300 * time.Millisecond)
-		state := make(map[uint32]*pstypes.PS)
-		p.psnap.Purge(func(proc *pstypes.PS) bool {
-			// the scan doesn't reach the processes outside of the container
-			if proc.SensorPID != 0 {
-				state[proc.PID] = proc
-			}
-			return false
-		})
-		return snap, state
-	}
-	first, known := capture()
-	last, remaining := capture()
+	time.Sleep(300 * time.Millisecond)
+	known := processes(p.psnap)
+	last, start := scan(t, p)
+	time.Sleep(300 * time.Millisecond)
+	remaining := processes(p.psnap)
 
-	for pid, proc := range first.procs {
-		same := last.procs[pid]
-		if same == nil || same.StartBootTime != proc.StartBootTime || same.Exe != proc.Exe {
+	for pid, proc := range first {
+		same := last[pid]
+		if same == nil || same.StartBootTime != proc.StartBootTime || same.ExecID != proc.ExecID {
 			continue
 		}
 		if known[pid] == nil {
@@ -1159,9 +1307,11 @@ func assertStateMatchesKernel(t *testing.T, p *Probe) {
 			continue
 		}
 		assert.Equal(t, proc.Exe, known[pid].Exe)
+		assert.Equal(t, proc.ExecID, known[pid].ExecID)
 	}
 	for pid, proc := range remaining {
-		if proc.StartBootTime < last.start && last.procs[pid] == nil {
+		// the scan doesn't reach the processes outside of the container
+		if proc.SensorPID != 0 && proc.CaptureBootTime < start && last[pid] == nil {
 			t.Errorf("process %d (%s) is gone", pid, proc.Exe)
 		}
 	}
@@ -1173,10 +1323,12 @@ func TestProbeRecoversFromLostEvents(t *testing.T) {
 	require.NoError(t, sleeper.Start())
 	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
 
-	p, _ := startProbe(t)
-	pid := sleeper.Process.Pid
-	require.NoError(t, p.psnap.RemoveProcess(find(t, p, pid).PID))
-	p.psnap.Put(&pstypes.PS{PID: 1 << 23, Exe: "/bin/ghost", StartBootTime: 1})
+	const ghost = 1 << 23
+	p, h := startProbe(t)
+	h.onNextEvent(t, func() {
+		require.NoError(t, p.psnap.Close())
+		p.psnap.Put(&pstypes.PS{PID: ghost, SensorPID: ghost, Exe: "/bin/ghost", StartBootTime: 1})
+	})
 
 	p.resync()
 	time.Sleep(20 * time.Millisecond)
@@ -1184,8 +1336,8 @@ func TestProbeRecoversFromLostEvents(t *testing.T) {
 	require.Eventually(t, func() bool { return p.repair.Load() == nil }, 5*time.Second, 10*time.Millisecond)
 	time.Sleep(200 * time.Millisecond)
 
-	assert.Equal(t, "sleep 60", find(t, p, pid).Cmdline)
-	_, ok := p.psnap.Find(1 << 23)
+	assert.Equal(t, "sleep 60", find(t, p, sleeper.Process.Pid).Cmdline)
+	_, ok := p.psnap.Find(ghost)
 	assert.False(t, ok)
 	assertStateMatchesKernel(t, p)
 }

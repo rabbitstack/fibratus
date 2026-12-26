@@ -80,7 +80,7 @@ struct event_hdr
   s64 ret;   /* return value of the syscall, or the wait status for exits */
   u32 pid;   /* thread group id, what userspace calls the pid */
   u32 tid;   /* thread id */
-  u32 ppid;  /* thread group id of the parent */
+  u32 ppid;  /* thread group id of the parent, or of the creator on fork */
   u16 len;   /* total size: header, task context and parameters */
   u16 image; /* offset of the process image, or zero if there is none */
   enum event_type type;

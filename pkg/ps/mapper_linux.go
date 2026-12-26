@@ -25,37 +25,46 @@ import (
 	"strings"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
+	"github.com/rabbitstack/fibratus/internal/ebpf/kernel"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/event/params"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
+	"github.com/rabbitstack/fibratus/pkg/util/va"
 )
 
-// Mapper turns eBPF records into process state. It is stateless, except for the
-// clock, and safe for concurrent use.
+// Mapper turns eBPF records and events into the process state types that are
+// understood by the snapshotter. It is stateless, except for the clock, and safe
+// for concurrent use.
 type Mapper struct {
 	clock *ebpf.Clock
+	// nested tells whether the sensor knows the processes by other identifiers than
+	// the kernel does, because it runs in a PID namespace of its own
+	nested bool
 }
 
 // NewMapper creates a mapper that converts kernel timestamps with the clock.
-func NewMapper(clock *ebpf.Clock) *Mapper { return &Mapper{clock: clock} }
+func NewMapper(clock *ebpf.Clock) *Mapper {
+	return &Mapper{clock: clock, nested: !kernel.InInitialPIDNamespace()}
+}
 
 // Proc builds the process state from a record that carries the image of the
 // process. That is the case when a process is created, executes a program or is
-// visited by the task iterator. The parent is the current parent of the process
-// and it is not linked. Nothing in the state aliases the record.
+// visited by the task iterator. The parent is not linked. Nothing in the state
+// aliases the record.
 func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 	if r.Header.Image == 0 {
 		return nil, fmt.Errorf("record type %d of process %d carries no image", r.Header.Type, r.Header.PID)
 	}
 
 	proc := &pstypes.PS{
-		PID:           r.Header.PID,
-		Ppid:          r.Header.PPID,
-		Name:          r.Task.Comm(),
-		UID:           r.Task.UID,
-		GID:           r.Task.GID,
-		StartBootTime: r.Task.StartBootTime,
-		StartTime:     m.clock.Time(r.Task.StartBootTime),
-		Threads:       make(map[uint32]pstypes.Thread),
+		PID:             r.Header.PID,
+		Ppid:            r.Header.PPID,
+		Name:            r.Task.Comm(),
+		UID:             r.Task.UID,
+		GID:             r.Task.GID,
+		StartBootTime:   r.Task.StartBootTime,
+		StartTime:       m.clock.Time(r.Task.StartBootTime),
+		CaptureBootTime: r.Header.Timestamp,
 	}
 
 	// the order is given by arena__store_image in the C source
@@ -64,6 +73,7 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 	proc.Args = cur.Strs()
 	proc.Cwd = cur.Str()
 	proc.CapEffective = cur.U64()
+	proc.ExecID = cur.U64()
 	proc.SensorPID = cur.U32()
 	proc.Envs = envs(cur.Strs())
 	if err := cur.Err(); err != nil {
@@ -71,16 +81,39 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 	}
 
 	proc.Cmdline = strings.Join(proc.Args, " ")
-	if event.Type(r.Header.Type) == event.Execve {
-		proc.ExecBootTime = r.Header.Timestamp
-	}
 
 	return proc, nil
 }
 
-// Thread builds the thread state from the record.
-func (m *Mapper) Thread(r *ebpf.EventRecord) pstypes.Thread {
-	return pstypes.Thread{Tid: r.Header.TID, Pid: r.Header.PID}
+// PartialProc builds the state of a process from what any of its events tells
+// about it. The program the process runs is unknown.
+func (m *Mapper) PartialProc(e *event.Event) *pstypes.PS {
+	start := e.Params.GetUint64ByName(params.StartBootTime)
+	proc := &pstypes.PS{
+		PID:             e.PID,
+		Ppid:            e.Params.GetPpid(),
+		Name:            e.GetParamAsString(params.ProcessName),
+		UID:             e.Params.GetUint32ByName(params.UID),
+		GID:             e.Params.GetUint32ByName(params.GID),
+		StartBootTime:   start,
+		StartTime:       m.clock.Time(start),
+		CaptureBootTime: m.clock.BootTime(e.Time()),
+	}
+	if !m.nested {
+		proc.SensorPID = proc.PID
+	}
+	return proc
+}
+
+// Mmap builds the memory mapping from the mmap event of a file.
+func (m *Mapper) Mmap(e *event.Event) pstypes.Mmap {
+	return pstypes.Mmap{
+		BaseAddress: va.Address(e.Params.GetUint64ByName(params.MemBaseAddress)),
+		Size:        e.Params.GetUint64ByName(params.MemRegionSize),
+		Protection:  e.Params.GetUint32ByName(params.MemProtect),
+		Type:        "file",
+		File:        e.GetParamAsString(params.FilePath),
+	}
 }
 
 // envs indexes the environment variables by name. The first definition wins if

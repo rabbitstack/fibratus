@@ -35,6 +35,7 @@ import (
 	"github.com/rabbitstack/fibratus/internal/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf/bytecode"
 	"github.com/rabbitstack/fibratus/internal/ebpf/ebpftest"
+	"github.com/rabbitstack/fibratus/internal/ebpf/kernel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -43,8 +44,7 @@ import (
 // record is what the tests need to know about a raw record.
 type record struct {
 	ebpf.Header
-	start uint64
-	comm  string
+	task  ebpf.Task
 	image ebpftest.Image
 }
 
@@ -73,6 +73,7 @@ func startManager(tb testing.TB, opts ebpf.RingBufferOptions, reportSensor bool,
 		MapSpecEditors:    editors,
 	}))
 	tb.Cleanup(func() { assert.NoError(tb, m.Close()) })
+	require.NoError(tb, m.RunProgram(IdentifySensor))
 	require.NoError(tb, m.Start())
 	return m
 }
@@ -82,7 +83,7 @@ func startCapture(t *testing.T, reportSensor bool, types ...uint16) *capture {
 	c := &capture{records: make(chan record, 1<<16), errs: make(chan error, 64)}
 	c.manager = startManager(t, ebpf.RingBufferOptions{
 		RecordHandler: func(rec *ebpf.EventRecord) error {
-			r := record{Header: rec.Header, start: rec.Task.StartBootTime, comm: rec.Task.Comm()}
+			r := record{Header: rec.Header, task: rec.Task}
 			if rec.Header.Image != 0 {
 				r.image = ebpftest.DecodeImage(rec)
 			}
@@ -128,7 +129,7 @@ func calls(t *testing.T, types ...uint16) func(record) bool {
 	comm, err := os.ReadFile("/proc/self/comm")
 	require.NoError(t, err)
 	return func(rec record) bool {
-		return rec.comm == strings.TrimSpace(string(comm)) && slices.Contains(types, rec.Type)
+		return rec.task.Comm() == strings.TrimSpace(string(comm)) && slices.Contains(types, rec.Type)
 	}
 }
 
@@ -176,13 +177,12 @@ func TestTaskIterator(t *testing.T) {
 		assert.Equal(t, os.Environ(), self.Envs)
 		assert.Equal(t, wd, self.Cwd)
 		assert.NotZero(t, self.CapEffective)
+		assert.NotZero(t, self.ExecID)
 	}
 }
 
 func TestProcessLifecycle(t *testing.T) {
 	c := startCapture(t, false)
-	// tells the programs in which namespace the test process lives
-	require.NoError(t, c.manager.RunIterator(TaskIterator, func(*ebpf.EventRecord) error { return nil }))
 
 	marker := newMarker()
 	cmd := exec.Command("true", marker)
@@ -207,15 +207,17 @@ func TestProcessLifecycle(t *testing.T) {
 	pid := uint32(cmd.Process.Pid)
 	assert.Equal(t, pid, fork.image.SensorPID)
 	assert.Equal(t, pid, execve.image.SensorPID)
+	assert.Equal(t, fork.image.ExecID+1, execve.image.ExecID)
+	assert.Equal(t, kernel.InInitialPIDNamespace(), fork.PID == fork.image.SensorPID)
 	assert.Empty(t, fork.image.Envs, "the environment is inherited")
 	assert.Equal(t, cmd.Environ(), execve.image.Envs)
 	assert.Equal(t, uint16(unix.SYS_EXECVE), execve.Syscall)
 	assert.Equal(t, uint16(unix.SYS_EXIT_GROUP), exit.Syscall)
 
-	assert.Equal(t, "true", execve.comm)
-	assert.NotZero(t, execve.start)
-	assert.Equal(t, execve.start, fork.start)
-	assert.Equal(t, execve.start, exit.start)
+	assert.Equal(t, "true", execve.task.Comm())
+	assert.NotZero(t, execve.task.StartBootTime)
+	assert.Equal(t, execve.task.StartBootTime, fork.task.StartBootTime)
+	assert.Equal(t, execve.task.StartBootTime, exit.task.StartBootTime)
 	assert.LessOrEqual(t, fork.Timestamp, execve.Timestamp)
 	assert.LessOrEqual(t, execve.Timestamp, exit.Timestamp)
 }
@@ -250,14 +252,11 @@ func TestSyscallsOfSensorAreNotObserved(t *testing.T) {
 	c := startCapture(t, false, unix.SYS_MEMFD_CREATE)
 
 	createMemfd(t)
-	self := c.await(t, "syscall", calls(t, unix.SYS_MEMFD_CREATE))
-	require.NoError(t, c.manager.RunIterator(TaskIterator, func(*ebpf.EventRecord) error { return nil }))
-
-	createMemfd(t)
 	marker := newMarker()
 	require.NoError(t, exec.Command("true", marker).Run())
+	own := calls(t, unix.SYS_MEMFD_CREATE)
 	c.await(t, "exec", func(rec record) bool {
-		assert.False(t, rec.Type == unix.SYS_MEMFD_CREATE && rec.PID == self.PID)
+		assert.False(t, own(rec))
 		return executes(marker)(rec)
 	})
 }

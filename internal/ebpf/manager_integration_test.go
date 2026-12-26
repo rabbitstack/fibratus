@@ -27,6 +27,7 @@ import (
 	"github.com/cilium/ebpf/asm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 // countingProgram returns a program that counts its runs in the table and exits
@@ -92,4 +93,23 @@ func TestManagerStartFailure(t *testing.T) {
 	assert.True(t, m.IsRunning(pair("", "good")))
 	assert.False(t, m.IsRunning(pair("", "bad")))
 	require.NoError(t, m.Start(), "starting twice has no effect")
+}
+
+func TestRunProgram(t *testing.T) {
+	spec, m := testSpec(), &Manager{}
+	for name, ret := range map[string]int32{"good": 0, "bad": -1, "excluded": 0} {
+		spec.Programs[name] = countingProgram(ebpf.Syscall, 0, "syscall", "", ret)
+		spec.Programs[name].Flags = unix.BPF_F_SLEEPABLE
+		m.Probes = append(m.Probes, &Probe{ProbeIdentificationPair: pair("", name)})
+	}
+	require.NoError(t, m.init(spec, Options{ExcludedFunctions: []string{"excluded"}}))
+	t.Cleanup(func() { assert.NoError(t, m.Close()) })
+
+	require.NoError(t, m.RunProgram(pair("", "good")))
+	require.NoError(t, m.RunProgram(pair("", "good")))
+	assert.Equal(t, uint64(2), count(t, m))
+
+	require.ErrorContains(t, m.RunProgram(pair("", "bad")), "exit code -1")
+	require.ErrorIs(t, m.RunProgram(pair("", "excluded")), ErrExcluded)
+	require.ErrorContains(t, m.RunProgram(pair("", "missing")), "unknown probe")
 }

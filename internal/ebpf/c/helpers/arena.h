@@ -80,14 +80,13 @@ static __always_inline u32 arena__finalize(struct arena *arena,
   return len;
 }
 
-/* Copies the record into the ring buffer and releases the arena. */
-static __always_inline void arena__submit_event(struct arena *arena,
-                                                struct task_struct *task,
-                                                enum event_type type, u16 nr,
-                                                s64 ret)
+/*
+ * Copies the record into the ring buffer and releases the arena. The header
+ * may be altered between arena__finalize() and this call.
+ */
+static __always_inline void arena__output(struct arena *arena,
+                                          enum event_type type, u32 len)
 {
-  u32 len = arena__finalize(arena, task, type, nr, ret);
-
   barrier_var(len);
   if (len > ARENA_SIZE
       || bpf_ringbuf_output(&events,
@@ -97,6 +96,15 @@ static __always_inline void arena__submit_event(struct arena *arena,
     stats__ringbuf_full(type);
 
   arena__put(arena);
+}
+
+/* Completes the record of the event and submits it. */
+static __always_inline void arena__submit_event(struct arena *arena,
+                                                struct task_struct *task,
+                                                enum event_type type, u16 nr,
+                                                s64 ret)
+{
+  arena__output(arena, type, arena__finalize(arena, task, type, nr, ret));
 }
 
 /* == scalars ============================================================ */

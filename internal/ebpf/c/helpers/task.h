@@ -73,6 +73,16 @@ static __always_inline u32 extract__sensor_pid(struct task_struct *task)
   return upid.ns && (u64)upid.ns == sensor.pid_ns ? upid.nr : 0;
 }
 
+/*
+ * How many programs the process has executed, counting the ones its ancestors
+ * executed before they forked. It only ever grows within a process, so it
+ * tells which of two images is the newer one.
+ */
+static __always_inline u64 extract__exec_id(struct task_struct *task)
+{
+  return task->self_exec_id;
+}
+
 static __always_inline u64 extract__cap_effective(struct task_struct *task)
 {
   const struct cred *cred = task->cred;
