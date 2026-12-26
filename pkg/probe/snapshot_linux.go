@@ -24,6 +24,7 @@ import (
 	"fmt"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
+	"github.com/rabbitstack/fibratus/internal/ebpf/probes"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	log "github.com/sirupsen/logrus"
@@ -71,7 +72,7 @@ func (s *snapshot) add(rec *ebpf.EventRecord, mapper *ps.Mapper) error {
 // events are being processed.
 func (p *Probe) scan() (*snapshot, error) {
 	snap := &snapshot{procs: make(map[uint32]*pstypes.PS), start: bootTime()}
-	err := p.manager.Snapshot(func(rec *ebpf.EventRecord) error { return snap.add(rec, p.mapper) })
+	err := p.manager.RunIterator(probes.TaskIterator, func(rec *ebpf.EventRecord) error { return snap.add(rec, p.mapper) })
 	if err != nil {
 		return nil, err
 	}

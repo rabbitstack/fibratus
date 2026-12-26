@@ -21,18 +21,21 @@
 package probe
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"expvar"
 	"fmt"
 	"os"
-	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
+	"github.com/rabbitstack/fibratus/internal/ebpf/bytecode"
+	"github.com/rabbitstack/fibratus/internal/ebpf/kernel"
+	"github.com/rabbitstack/fibratus/internal/ebpf/probes"
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
@@ -101,18 +104,16 @@ type Probe struct {
 
 	psnap    ps.Snapshotter
 	manager  *ebpf.Manager
+	events   *ebpf.RingBuffer
 	clock    *ebpf.Clock
 	mapper   *ps.Mapper
 	pipeline *pipeline.Pipeline
 
-	// enabled are the event types the kernel programs were started with
-	enabled []event.Type
 	// passTypes marks the event types that pass when the rule engine runs.
 	// It is nil in the forward mode.
 	passTypes atomic.Pointer[[event.MaxEvent]bool]
 
 	wg         sync.WaitGroup
-	sourceWG   sync.WaitGroup
 	ctx        context.Context
 	cancelFunc context.CancelFunc
 	started    atomic.Bool
@@ -140,10 +141,9 @@ func (p *Probe) Init() error {
 	return nil
 }
 
-// ApplyRuleSet recomputes the enabled event types from the rule set. The kernel
-// programs are attached once, so the rule set applied after the probe starts
-// can't enable the event types they lack, and the rules that need them are
-// warned about.
+// ApplyRuleSet recomputes the enabled event types from the rule set. If the
+// probe is running, it attaches the programs of the event types the rules start
+// using and detaches the ones no rule needs anymore.
 func (p *Probe) ApplyRuleSet(rs *rules.RuleSet) error {
 	pass := new([event.MaxEvent]bool)
 	for _, t := range event.AllTypes() {
@@ -155,17 +155,7 @@ func (p *Probe) ApplyRuleSet(rs *rules.RuleSet) error {
 	if !p.started.Load() {
 		return nil
 	}
-	var missing []event.Type
-	for _, t := range rs.GetEventTypes() {
-		if !slices.Contains(p.enabled, t) {
-			missing = append(missing, t)
-		}
-	}
-	if len(missing) > 0 {
-		log.Warnf("the rules use the event types the event source wasn't "+
-			"started with: %v. Restart Fibratus to capture them", missing)
-	}
-	return nil
+	return p.manager.UpdateActivatedProbes(probes.Selectors(p.syscalls()))
 }
 
 // isDropped determines if the events of the type are dropped. When the rule
@@ -221,36 +211,47 @@ func (p *Probe) Start() error {
 	if !p.started.CompareAndSwap(false, true) {
 		return errors.New("probe: already started")
 	}
-
-	p.enabled = p.enabledTypes()
-	if err := p.manager.Start(p.syscalls()); err != nil {
+	if err := p.start(); err != nil {
 		return errors.Join(err, p.Close())
 	}
+	return nil
+}
+
+func (p *Probe) start() error {
+	if err := kernel.CheckRequirements(); err != nil {
+		return err
+	}
+	editors, err := probes.MapSpecEditors()
+	if err != nil {
+		return err
+	}
+	err = p.manager.Init(bytes.NewReader(bytecode.Probe), ebpf.Options{
+		ActivatedProbes: probes.Selectors(p.syscalls()),
+		MapSpecEditors:  editors,
+	})
+	if err != nil {
+		return err
+	}
+	log.Infof("loaded eBPF programs on kernel %s", kernel.Host())
+
 	// The programs are attached before the running processes are captured. Records
 	// gather in the ring buffer in the meantime, so nothing is lost in between.
-	if err := p.manager.Open(); err != nil {
-		return errors.Join(err, p.Close())
+	if err := p.manager.Start(); err != nil {
+		return err
 	}
 	snap, err := p.scan()
 	if err != nil {
-		return errors.Join(fmt.Errorf("capturing process state: %w", err), p.Close())
+		return fmt.Errorf("capturing process state: %w", err)
 	}
 	p.seed(snap)
 	log.Infof("process state captured: processes=%d", p.psnap.Size())
 
 	p.startPipeline()
 
-	p.sourceWG.Add(1)
-	go func() {
-		defer p.sourceWG.Done()
-		defer func() {
-			if r := recover(); r != nil {
-				log.Fatalf("panic in eBPF processing goroutine: %v\n%s", r, debug.Stack())
-			}
-		}()
-		log.Info("starting eBPF probe")
-		p.manager.Process()
-	}()
+	log.Info("starting eBPF probe")
+	if err := p.events.Start(); err != nil {
+		return err
+	}
 
 	p.wg.Add(1)
 	go func() {
@@ -315,16 +316,12 @@ func (p *Probe) startPipeline() {
 func (p *Probe) Close() error {
 	p.closeOnce.Do(func() {
 		// no more records are produced and the ring buffer is drained
-		err := p.manager.Close()
-		p.sourceWG.Wait()
-		p.sample()
+		p.closeErr = p.manager.Close()
 
 		p.pipeline.Close()
 
 		p.cancelFunc()
 		p.wg.Wait()
-
-		p.closeErr = errors.Join(err, p.manager.Stop())
 	})
 	return p.closeErr
 }
@@ -771,10 +768,15 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, sup *
 	}
 	p.supervisor = sup
 	p.processKiller = NewProcessKiller(NewProcessKillerOS())
-	p.manager = ebpf.NewManager(ebpf.ManagerOptions{
-		ErrChan:       p.errs,
-		RecordHandler: p.ProcessEvent,
-	})
+	p.events = &ebpf.RingBuffer{
+		Name: probes.EventsRingBuffer,
+		RingBufferOptions: ebpf.RingBufferOptions{
+			RecordHandler:     p.ProcessEvent,
+			ErrChan:           p.errs,
+			SkipReaderStartup: true,
+		},
+	}
+	p.manager = &ebpf.Manager{Probes: probes.All(), RingBuffers: []*ebpf.RingBuffer{p.events}}
 
 	c := pipeline.DefaultConfig(1)
 	c.Lag = pipelineLag

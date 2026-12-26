@@ -18,31 +18,28 @@
  * limitations under the License.
  */
 
-package ebpf
+package kernel
 
 import (
 	"errors"
 	"fmt"
-	"os"
 	"runtime"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/features"
 	"golang.org/x/sys/unix"
 )
 
-// minKernelVersion is the oldest mainline kernel offering all the features the
-// programs need. It is only used in error messages, because distributions
-// backport features without changing the version.
-const minKernelVersion = "5.18"
+// minVersion is the first upstream version with all required features. It only
+// serves the error message.
+var minVersion = Version{Major: 5, Minor: 18}
 
-const kernelBTFPath = "/sys/kernel/btf/vmlinux"
-
-// checkFeatures verifies the kernel offers everything the programs depend on.
-// Without it, the verifier would reject the programs with a much less helpful
-// error.
-func checkFeatures() error {
+// CheckRequirements verifies that the kernel has the features the programs can't
+// do without. Otherwise, the verifier would reject the programs with an error
+// that is much harder to understand.
+func CheckRequirements() error {
 	if runtime.GOARCH != "amd64" {
 		return fmt.Errorf("eBPF instrumentation requires amd64, got %s", runtime.GOARCH)
 	}
@@ -54,8 +51,8 @@ func checkFeatures() error {
 		}
 	}
 
-	_, err := os.Stat(kernelBTFPath)
-	require("kernel BTF", err)
+	_, err := btf.LoadKernelSpec()
+	require("type information", err)
 	require("ring buffer", features.HaveMapType(ebpf.RingBuf))
 	require("tracing programs", features.HaveProgramType(ebpf.Tracing))
 	// The helpers can't be probed for tracing programs. They share the helpers
@@ -65,14 +62,14 @@ func checkFeatures() error {
 	require("bpf_copy_from_user_task helper", haveCopyFromUserTask())
 
 	if len(errs) > 0 {
-		return fmt.Errorf("kernel %s lacks features available since Linux %s: %w",
-			kernelRelease(), minKernelVersion, errors.Join(errs...))
+		return fmt.Errorf("kernel %s lacks features available since Linux %d.%d: %w",
+			Host(), minVersion.Major, minVersion.Minor, errors.Join(errs...))
 	}
 	return nil
 }
 
-// haveCopyFromUserTask probes the helper by loading an iterator, the only kind
-// of program we call it from.
+// haveCopyFromUserTask probes the helper by loading a sleepable iterator, the
+// only kind of program that calls it.
 func haveCopyFromUserTask() error {
 	prog, err := ebpf.NewProgram(&ebpf.ProgramSpec{
 		Type:       ebpf.Tracing,
@@ -101,10 +98,23 @@ func haveCopyFromUserTask() error {
 	return prog.Close()
 }
 
-func kernelRelease() string {
-	var uts unix.Utsname
-	if err := unix.Uname(&uts); err != nil {
-		return "unknown"
+// MissingFunctions returns the kernel functions that programs can't attach to,
+// because the type information of the kernel doesn't describe them. That is the
+// case if they were renamed, inlined or left out of the configuration.
+func MissingFunctions(names ...string) ([]string, error) {
+	if len(names) == 0 {
+		return nil, nil
 	}
-	return unix.ByteSliceToString(uts.Release[:])
+	spec, err := btf.LoadKernelSpec()
+	if err != nil {
+		return nil, fmt.Errorf("loading kernel type information: %w", err)
+	}
+	var missing []string
+	for _, name := range names {
+		var fn *btf.Func
+		if err := spec.TypeByName(name, &fn); err != nil {
+			missing = append(missing, name)
+		}
+	}
+	return missing, nil
 }

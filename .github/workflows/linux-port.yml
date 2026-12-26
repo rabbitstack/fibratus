@@ -86,7 +86,7 @@ jobs:
       # Fails, rather than skips, when the runner cannot host the backend, so a
       # green integration run always means programs actually loaded.
       - name: Probe eBPF prerequisites
-        run: sudo -E env "PATH=$PATH" go test -tags integration -count=1 -run TestPrerequisitesAreMet -v ./internal/ebpf
+        run: sudo -E env "PATH=$PATH" go test -tags integration -count=1 -run TestRequirementsAreMet -v ./internal/ebpf/kernel
       - name: Privileged eBPF manager and probe
         run: sudo -E env "PATH=$PATH" make test-integration
       - name: Package

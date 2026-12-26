@@ -17,13 +17,13 @@
  */
 
 // Package ebpf is the thin layer over the Linux eBPF instrumentation, the
-// counterpart of internal/etw on Windows. It loads the CO-RE programs, attaches
-// them, and hands raw records from the ring buffer and the task iterator to a
-// callback. It also defines the binary contract with the programs. Decoding
-// records into events, process state and event routing are the business of
-// pkg/event, pkg/ps and pkg/probe.
+// counterpart of internal/etw on Windows. The Manager loads the CO-RE programs,
+// attaches them to their hooks and hands the raw records of the ring buffer and
+// of the task iterator to a callback. The package also defines the binary
+// contract with the programs. Turning records into events, process state and
+// event routing are the business of pkg/event, pkg/ps and pkg/probe.
 //
 // All programs are linked into a single object, embedded from the bytecode
 // package. Adding an instrumentation point takes a program in c/programs and
-// an entry in the probes table.
+// its declaration in the probes package.
 package ebpf

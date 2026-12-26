@@ -22,32 +22,111 @@ package ebpf
 
 import (
 	"bytes"
-	"errors"
-	"io"
 	"testing"
-	"testing/iotest"
-	"time"
 	"unsafe"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
 	"github.com/cilium/ebpf/btf"
 	"github.com/rabbitstack/fibratus/internal/ebpf/bytecode"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/sys/unix"
 )
 
-func loadObject(t *testing.T) *ebpf.CollectionSpec {
-	t.Helper()
-	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(bytecode.Probe))
-	require.NoError(t, err)
+func pair(uid, fn string) ProbeIdentificationPair {
+	return ProbeIdentificationPair{UID: uid, EBPFFuncName: fn}
+}
+
+func one(uid, fn string) ProbesSelector { return &ProbeSelector{pair(uid, fn)} }
+
+// testSpec returns an object with the given programs and a map.
+func testSpec(programs ...string) *ebpf.CollectionSpec {
+	spec := &ebpf.CollectionSpec{
+		Maps:      map[string]*ebpf.MapSpec{"table": {Type: ebpf.Array, KeySize: 4, ValueSize: 8, MaxEntries: 1}},
+		Programs:  make(map[string]*ebpf.ProgramSpec),
+		Variables: make(map[string]*ebpf.VariableSpec),
+	}
+	for _, name := range programs {
+		spec.Programs[name] = &ebpf.ProgramSpec{
+			Type:         ebpf.RawTracepoint,
+			SectionName:  "raw_tp/sys_enter",
+			AttachTo:     "sys_enter",
+			License:      "GPL",
+			Instructions: asm.Instructions{asm.Mov.Imm(asm.R0, 0), asm.Return()},
+		}
+	}
 	return spec
+}
+
+func TestManagerEdit(t *testing.T) {
+	probes := func(ids ...ProbeIdentificationPair) *Manager {
+		m := &Manager{}
+		for _, id := range ids {
+			m.Probes = append(m.Probes, &Probe{ProbeIdentificationPair: id})
+		}
+		return m
+	}
+
+	t.Run("programs without a probe are dropped", func(t *testing.T) {
+		m, spec := probes(pair("", "used")), testSpec("used", "unused")
+		require.NoError(t, m.edit(spec, Options{}))
+		assert.Contains(t, spec.Programs, "used")
+		assert.NotContains(t, spec.Programs, "unused")
+	})
+	t.Run("excluded functions are dropped", func(t *testing.T) {
+		m, spec := probes(pair("", "used"), pair("a", "excluded"), pair("b", "excluded")), testSpec("used", "excluded")
+		require.NoError(t, m.edit(spec, Options{ExcludedFunctions: []string{"excluded"}}))
+		assert.Contains(t, spec.Programs, "used")
+		assert.NotContains(t, spec.Programs, "excluded")
+	})
+	t.Run("maps are edited", func(t *testing.T) {
+		m, spec := probes(), testSpec()
+		editors := map[string]MapSpecEditor{"table": func(ms *ebpf.MapSpec) { ms.MaxEntries = 42 }}
+		require.NoError(t, m.edit(spec, Options{MapSpecEditors: editors}))
+		assert.Equal(t, uint32(42), spec.Maps["table"].MaxEntries)
+	})
+
+	failures := map[string]struct {
+		manager *Manager
+		opts    Options
+		message string
+	}{
+		"unknown function": {probes(pair("", "missing")), Options{}, "unknown eBPF function"},
+		"duplicate probe":  {probes(pair("a", "used"), pair("a", "used")), Options{}, "declared twice"},
+		"unknown map":      {probes(), Options{MapSpecEditors: map[string]MapSpecEditor{"nope": nil}}, "unknown eBPF map"},
+		"unknown constant": {probes(), Options{Constants: map[string]any{"nope": 1}}, "unknown eBPF constant"},
+	}
+	for name, tt := range failures {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorContains(t, tt.manager.edit(testSpec("used"), tt.opts), tt.message)
+		})
+	}
+}
+
+func TestManagerBeforeInit(t *testing.T) {
+	m := &Manager{Probes: []*Probe{{ProbeIdentificationPair: pair("", "iter")}}}
+	require.ErrorIs(t, m.Start(), ErrNotInitialized)
+	require.ErrorIs(t, m.UpdateActivatedProbes(nil), ErrNotInitialized)
+	_, err := m.GetMap("table")
+	require.ErrorIs(t, err, ErrNotInitialized)
+	_, err = m.Stats()
+	require.ErrorIs(t, err, ErrNotInitialized)
+	require.ErrorContains(t, m.RunIterator(pair("", "iter"), nil), "not an attached iterator")
+	require.ErrorContains(t, m.RunIterator(pair("", "other"), nil), "unknown probe")
+	require.NoError(t, m.Close())
+
+	rb := &RingBuffer{Name: "events"}
+	require.ErrorIs(t, rb.Start(), ErrNotInitialized)
+	require.NoError(t, rb.Stop())
+	require.ErrorContains(t, rb.init(nil), "unknown ring buffer")
+	require.ErrorContains(t, rb.init(&ebpf.Map{}), "no record handler")
 }
 
 // The programs and userspace have to agree on the layout byte by byte. The type
 // information in the object tells what the programs were compiled with.
-func TestWireLayoutMatchesObject(t *testing.T) {
-	spec := loadObject(t)
+func TestLayoutMatchesObject(t *testing.T) {
+	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(bytecode.Probe))
+	require.NoError(t, err)
 
 	offsets := func(name string) (uint32, map[string]uint32) {
 		var s *btf.Struct
@@ -74,6 +153,7 @@ func TestWireLayoutMatchesObject(t *testing.T) {
 
 	size, _ = offsets("stats")
 	assert.Equal(t, uint32(unsafe.Sizeof(kernelStats{})), size)
+	assert.Contains(t, spec.Maps, statsMap)
 
 	var types *btf.Enum
 	require.NoError(t, spec.Types.TypeByName("custom_event_type", &types))
@@ -86,116 +166,4 @@ func TestWireLayoutMatchesObject(t *testing.T) {
 		"EVT_FORK": RecordFork, "EVT_EXEC": RecordExec,
 		"EVT_TASK_PROC": RecordProcess, "EVT_TASK_THREAD": RecordThread, "EVT_MAX": maxRecord,
 	}, values)
-}
-
-func TestProbesMatchObject(t *testing.T) {
-	spec := loadObject(t)
-
-	assert.Len(t, spec.Programs, len(probes), "a program is missing from the probes table")
-	seen := make(map[uint32]string)
-	for _, p := range probes {
-		assert.Contains(t, spec.Programs, p.program)
-		assert.Equal(t, p.kind == syscallProbe, len(p.syscalls) > 0, p.program)
-		for _, nr := range p.syscalls {
-			assert.Empty(t, seen[nr], "syscall %d is served twice", nr)
-			assert.Less(t, nr, uint32(maxSyscall))
-			seen[nr] = p.program
-		}
-	}
-	assert.Equal(t, uint32(maxSyscall), spec.Maps[syscallTableMap].MaxEntries)
-}
-
-// Loading only what is needed keeps the overhead of unused telemetry away from
-// the monitored workload.
-func TestSelectProbes(t *testing.T) {
-	find := func(probes []probe, program string) *probe {
-		for i := range probes {
-			if probes[i].program == program {
-				return &probes[i]
-			}
-		}
-		return nil
-	}
-
-	selected := selectProbes([]uint32{unix.SYS_OPENAT, unix.SYS_TKILL})
-	assert.NotNil(t, find(selected, dispatcherProgram))
-	assert.NotNil(t, find(selected, iteratorProgram))
-	assert.NotNil(t, find(selected, "sched_process_fork"))
-	assert.NotNil(t, find(selected, "sys_openat"))
-	assert.Nil(t, find(selected, "sys_mmap"))
-	require.NotNil(t, find(selected, "sys_kill"))
-	assert.Equal(t, []uint32{unix.SYS_TKILL}, find(selected, "sys_kill").syscalls)
-	// the table itself must stay intact
-	assert.Equal(t, []uint32{unix.SYS_KILL, unix.SYS_TKILL}, find(probes, "sys_kill").syscalls)
-
-	spec, err := loadSpec(selected)
-	require.NoError(t, err)
-	assert.Len(t, spec.Programs, len(selected))
-	assert.NotContains(t, spec.Programs, "sys_mmap")
-	assert.Equal(t, uint32(1+ebpf.MustPossibleCPU()*arenasPerCPU), spec.Maps[arenasMap].MaxEntries)
-}
-
-func rawRecord(pid uint32, params int) []byte {
-	b := make([]byte, headerSize+taskSize+params)
-	b[16], b[17] = byte(pid), byte(pid>>8)
-	b[36], b[37] = byte(len(b)), byte(len(b)>>8)
-	return b
-}
-
-func TestReadRecords(t *testing.T) {
-	var stream []byte
-	for i := range uint32(300) {
-		stream = append(stream, rawRecord(i, int(i)*7)...)
-	}
-
-	readers := map[string]io.Reader{
-		"whole":     bytes.NewReader(stream),
-		"halves":    iotest.HalfReader(bytes.NewReader(stream)),
-		"one byte":  iotest.OneByteReader(bytes.NewReader(stream)),
-		"early eof": iotest.DataErrReader(bytes.NewReader(stream)),
-	}
-	for name, r := range readers {
-		t.Run(name, func(t *testing.T) {
-			var next uint32
-			require.NoError(t, readRecords(r, func(rec *EventRecord) error {
-				assert.Equal(t, next, rec.Header.PID)
-				next++
-				return nil
-			}))
-			assert.Equal(t, uint32(300), next)
-		})
-	}
-
-	t.Run("callback error", func(t *testing.T) {
-		boom := errors.New("boom")
-		require.ErrorIs(t, readRecords(bytes.NewReader(stream), func(*EventRecord) error { return boom }), boom)
-	})
-	t.Run("trailing bytes", func(t *testing.T) {
-		err := readRecords(bytes.NewReader(stream[:len(stream)-1]), func(*EventRecord) error { return nil })
-		require.ErrorIs(t, err, ErrShortRecord)
-	})
-	t.Run("malformed length", func(t *testing.T) {
-		b := rawRecord(1, 0)
-		b[36] = 1
-		require.Error(t, readRecords(bytes.NewReader(b), func(*EventRecord) error { return nil }))
-	})
-}
-
-func TestManagerNotStarted(t *testing.T) {
-	m := NewManager(ManagerOptions{})
-	require.ErrorIs(t, m.Open(), ErrNotStarted)
-	require.ErrorIs(t, m.Snapshot(nil), ErrNotStarted)
-	_, err := m.Stats()
-	require.ErrorIs(t, err, ErrNotStarted)
-	require.ErrorContains(t, m.Start(nil), "RecordHandler")
-	m.Process()
-	require.NoError(t, m.Stop())
-}
-
-func TestClock(t *testing.T) {
-	c := NewClock()
-	var ts unix.Timespec
-	require.NoError(t, unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts))
-	assert.WithinDuration(t, time.Now(), c.Time(uint64(ts.Nano())), time.Second)
-	assert.True(t, c.Time(0).IsZero())
 }

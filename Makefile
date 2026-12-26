@@ -148,7 +148,7 @@ fmt-ebpf:
 	$(CLANG_FORMAT) -i --style=file $(BPF_FORMAT_FILES)
 
 TEST_PKGS := \
-	./internal/ebpf \
+	./internal/ebpf/... \
 	./internal/app \
 	./pkg/api \
 	./pkg/config \
@@ -157,7 +157,6 @@ TEST_PKGS := \
 	./pkg/probe \
 	./pkg/ps \
 	./pkg/rules \
-	./pkg/rules/action \
 	./pkg/util/signals
 
 .PHONY: test
@@ -171,7 +170,7 @@ test-race:
 # Needs a 5.18+ kernel with runtime BTF, and root to load and attach.
 .PHONY: test-integration
 test-integration:
-	$(GO) test -tags integration -count=1 ./internal/ebpf ./pkg/probe
+	$(GO) test -tags integration -count=1 ./internal/ebpf/... ./pkg/probe
 
 # Narrower than TEST_PKGS on purpose. Packages outside this set carry helpers
 # that only Windows reaches, so `unused` reports them on every Linux run and

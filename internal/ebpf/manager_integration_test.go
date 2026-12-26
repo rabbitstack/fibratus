@@ -1,4 +1,4 @@
-//go:build linux && integration
+//go:build integration && linux
 
 /*
  * Copyright 2026 by Nedim Sabic Sabic
@@ -21,183 +21,75 @@
 package ebpf
 
 import (
-	"os"
-	"os/exec"
-	"slices"
 	"testing"
-	"time"
 
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/sys/unix"
 )
 
-// record is a copy of a raw record that outlives the handler.
-type record struct {
-	EventRecord
-	comm string
-}
-
-// capture is a running manager delivering copies of the records on a channel.
-type capture struct {
-	manager *Manager
-	records chan record
-	errs    chan error
-	done    chan struct{}
-}
-
-func startCapture(t *testing.T, syscalls ...uint32) *capture {
-	t.Helper()
-	c := &capture{
-		records: make(chan record, 1<<16),
-		errs:    make(chan error, 64),
-		done:    make(chan struct{}),
-	}
-	c.manager = NewManager(ManagerOptions{
-		ErrChan: c.errs,
-		RecordHandler: func(rec *EventRecord) error {
-			r := record{EventRecord: *rec, comm: rec.Task.Comm()}
-			r.params = slices.Clone(rec.params)
-			select {
-			case c.records <- r:
-			default:
-			}
-			return nil
+// countingProgram returns a program that counts its runs in the table and exits
+// with the given code.
+func countingProgram(typ ebpf.ProgramType, attachType ebpf.AttachType, section, attachTo string, ret int32) *ebpf.ProgramSpec {
+	return &ebpf.ProgramSpec{
+		Type:        typ,
+		AttachType:  attachType,
+		SectionName: section,
+		AttachTo:    attachTo,
+		License:     "GPL",
+		Instructions: asm.Instructions{
+			asm.StoreImm(asm.R10, -4, 0, asm.Word),
+			asm.LoadMapPtr(asm.R1, 0).WithReference("table"),
+			asm.Mov.Reg(asm.R2, asm.R10),
+			asm.Add.Imm(asm.R2, -4),
+			asm.FnMapLookupElem.Call(),
+			asm.JEq.Imm(asm.R0, 0, "exit"),
+			asm.Mov.Imm(asm.R1, 1),
+			asm.AddAtomic.Mem(asm.R0, asm.R1, asm.DWord, 0),
+			asm.Mov.Imm(asm.R0, ret).WithSymbol("exit"),
+			asm.Return(),
 		},
-	})
-	require.NoError(t, c.manager.Start(syscalls))
-	go func() {
-		defer close(c.done)
-		c.manager.Process()
-	}()
-	t.Cleanup(func() { assert.NoError(t, c.manager.Stop()) })
-	require.NoError(t, c.manager.Open())
-	return c
+	}
 }
 
-// await returns the first record satisfying the predicate.
-func (c *capture) await(t *testing.T, what string, match func(record) bool) record {
+func startManager(t *testing.T, m *Manager, spec *ebpf.CollectionSpec, opts Options) {
 	t.Helper()
-	deadline := time.After(10 * time.Second)
-	for {
-		select {
-		case rec := <-c.records:
-			if match(rec) {
-				return rec
-			}
-		case err := <-c.errs:
-			t.Fatalf("event manager error: %v", err)
-		case <-deadline:
-			t.Fatalf("timed out waiting for %s", what)
-		}
-	}
+	require.NoError(t, m.init(spec, opts))
+	t.Cleanup(func() { assert.NoError(t, m.Close()) })
+	require.NoError(t, m.Start())
 }
 
-// TestPrerequisitesAreMet asserts the host satisfies the runtime contract
-// instead of skipping when it does not. A runner that silently loses a feature
-// would otherwise report a green suite that never loaded a program.
-func TestPrerequisitesAreMet(t *testing.T) {
-	t.Logf("kernel=%s", kernelRelease())
-	require.NoError(t, checkFeatures())
-}
-
-func TestSnapshotDescribesProcesses(t *testing.T) {
-	c := startCapture(t)
-
-	for range 3 {
-		var self *Image
-		threads := 0
-		require.NoError(t, c.manager.Snapshot(func(rec *EventRecord) error {
-			if rec.Header.PID != uint32(os.Getpid()) {
-				return nil
-			}
-			if rec.Header.Type == RecordThread {
-				threads++
-				return nil
-			}
-			assert.Equal(t, RecordProcess, rec.Header.Type)
-			assert.Equal(t, uint32(os.Getppid()), rec.Task.PPID)
-			cur := rec.Params()
-			img := cur.Image()
-			self = &img
-			return cur.Err()
-		}))
-		require.NotNil(t, self, "the test process is missing from the snapshot")
-		assert.Positive(t, threads)
-		assert.Equal(t, os.Args, self.Args)
-		assert.Equal(t, os.Environ(), self.Envs)
-		wd, err := os.Getwd()
-		require.NoError(t, err)
-		assert.Equal(t, wd, self.Cwd)
-		exe, err := os.Executable()
-		require.NoError(t, err)
-		assert.Equal(t, exe, self.Exe)
-	}
-}
-
-func TestLiveProcessRecords(t *testing.T) {
-	c := startCapture(t)
-
-	cmd := exec.Command("true", "arg")
-	require.NoError(t, cmd.Run())
-	pid := uint32(cmd.Process.Pid)
-
-	is := func(typ uint32) func(record) bool {
-		return func(rec record) bool { return rec.Header.Type == typ && rec.Header.PID == pid }
-	}
-	fork := c.await(t, "fork", is(RecordFork))
-	execve := c.await(t, "exec", is(RecordExec))
-	exit := c.await(t, "exit", is(RecordProcessExit))
-
-	cur := execve.Params()
-	img := cur.Image()
-	require.NoError(t, cur.Err())
-	assert.Equal(t, []string{"true", "arg"}, img.Args)
-	assert.Equal(t, "true", execve.comm)
-	assert.NotZero(t, fork.Task.StartBootTime)
-	assert.Equal(t, fork.Task.StartBootTime, execve.Task.StartBootTime)
-	assert.Equal(t, fork.Task.StartBootTime, exit.Task.StartBootTime)
-	assert.LessOrEqual(t, fork.Header.Timestamp, execve.Header.Timestamp)
-	assert.LessOrEqual(t, execve.Header.Timestamp, exit.Header.Timestamp)
-}
-
-func TestOnlyRequestedSyscallsAreInstrumented(t *testing.T) {
-	c := startCapture(t, unix.SYS_KILL)
-
-	f, err := os.Open("/etc/hostname")
-	if err == nil {
-		f.Close()
-	}
-	require.NoError(t, unix.Kill(os.Getpid(), 0))
-
-	c.await(t, "kill", func(rec record) bool {
-		assert.NotEqual(t, uint32(unix.SYS_OPENAT), rec.Header.Type)
-		return rec.Header.Type == unix.SYS_KILL && rec.Header.PID == uint32(os.Getpid())
-	})
-	stats, err := c.manager.Stats()
+func count(t *testing.T, m *Manager) uint64 {
+	t.Helper()
+	table, err := m.GetMap("table")
 	require.NoError(t, err)
-	assert.Positive(t, stats.Events)
-	assert.Zero(t, stats.Drops())
+	var n uint64
+	require.NoError(t, table.Lookup(uint32(0), &n))
+	return n
 }
 
-// Close has to hand over the records still sitting in the ring buffer.
-func TestCloseDrainsRingBuffer(t *testing.T) {
-	c := startCapture(t)
-
-	cmd := exec.Command("true")
-	require.NoError(t, cmd.Run())
-	require.NoError(t, c.manager.Close())
-
-	select {
-	case <-c.done:
-	default:
-		t.Fatal("Process is still running after Close")
+func TestManagerStartFailure(t *testing.T) {
+	spec := func() *ebpf.CollectionSpec {
+		s := testSpec("good")
+		s.Programs["bad"] = countingProgram(ebpf.Kprobe, 0, "kprobe/no_such_function", "no_such_function", 0)
+		return s
 	}
-	var sawExit bool
-	for len(c.records) > 0 {
-		rec := <-c.records
-		sawExit = sawExit || (rec.Header.Type == RecordProcessExit && rec.Header.PID == uint32(cmd.Process.Pid))
-	}
-	assert.True(t, sawExit)
-	require.NoError(t, c.manager.Close())
+	m := &Manager{Probes: []*Probe{
+		{ProbeIdentificationPair: pair("", "good")},
+		{ProbeIdentificationPair: pair("", "bad")},
+	}}
+	good, bad := one("", "good"), one("", "bad")
+
+	require.NoError(t, m.init(spec(), Options{ActivatedProbes: []ProbesSelector{good, bad}}))
+	require.ErrorIs(t, m.init(spec(), Options{}), ErrAlreadyInitialized)
+	require.ErrorContains(t, m.Start(), "probe bad is not running")
+	assert.False(t, m.IsRunning(pair("", "good")), "a failed start releases everything")
+	require.ErrorIs(t, m.Start(), ErrNotInitialized)
+
+	// the manager can be reused and tolerates the failure of optional probes
+	startManager(t, m, spec(), Options{ActivatedProbes: []ProbesSelector{good, &BestEffort{Selectors: []ProbesSelector{bad}}}})
+	assert.True(t, m.IsRunning(pair("", "good")))
+	assert.False(t, m.IsRunning(pair("", "bad")))
+	require.NoError(t, m.Start(), "starting twice has no effect")
 }
