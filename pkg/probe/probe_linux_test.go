@@ -255,7 +255,11 @@ func TestCloseRightAfterStartingPipeline(t *testing.T) {
 }
 
 func TestEnabledTypes(t *testing.T) {
-	enabled := func(p *Probe) []event.Type { return p.enabledTypes(p.GetRuleSet()) }
+	enabled := func(p *Probe) []event.Type {
+		types, missing := p.enabledTypes(p.GetRuleSet())
+		assert.Empty(t, missing)
+		return types
+	}
 
 	t.Run("everything", func(t *testing.T) {
 		p, _ := newTestProbe(t, testConfig())
@@ -290,6 +294,16 @@ func TestEnabledTypes(t *testing.T) {
 		assert.ElementsMatch(t, []event.Type{event.Exit, event.Connect}, enabled(p))
 		applyRules(t, p, "evt.name = 'execve'")
 		assert.ElementsMatch(t, []event.Type{event.Exit, event.Execve}, enabled(p))
+	})
+
+	t.Run("wanted by rules but disabled", func(t *testing.T) {
+		cfg := testConfig()
+		cfg.EventSource.EnableFileIOEvents = false
+		p, _ := newTestProbe(t, cfg)
+		applyRules(t, p, "evt.name in ('openat', 'mmap', 'dns') and file.path = '/etc/shadow'")
+		types, missing := p.enabledTypes(p.GetRuleSet())
+		assert.ElementsMatch(t, []event.Type{event.Exit, event.Mmap}, types)
+		assert.ElementsMatch(t, []event.Type{event.Openat, event.DNSLookup}, missing)
 	})
 }
 

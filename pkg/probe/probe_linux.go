@@ -186,8 +186,9 @@ func (p *Probe) enableEvents() error {
 	defer p.enableMu.Unlock()
 	rs := p.rs.Load()
 	approvers := rs.GetApprovers()
-	events := make(map[uint16][]approver.Approver)
-	for _, t := range p.enabledTypes(rs) {
+	enabled, missing := p.enabledTypes(rs)
+	events := make(map[uint16][]approver.Approver, len(enabled))
+	for _, t := range enabled {
 		events[uint16(t)] = kernelApprovers(approvers, t)
 	}
 	if err := probes.Enable(p.manager, events); err != nil {
@@ -197,16 +198,22 @@ func (p *Probe) enableEvents() error {
 	if rs != nil {
 		log.Infof("rule set applied. approvers: %s", approvers)
 	}
+	if len(missing) > 0 {
+		log.Warnf("rules refer to events that aren't collected: %s", missing)
+	}
 	return nil
 }
 
 // enabledTypes returns the types of the events that are delivered to the handlers
 // and consumers. With a rule set, these are the ones the rules refer to. Otherwise,
 // the sensor forwards the events, and the configuration tells which to leave out.
-func (p *Probe) enabledTypes(rs *rules.RuleSet) []event.Type {
+// The missing types are the ones the rules refer to although they aren't collected.
+func (p *Probe) enabledTypes(rs *rules.RuleSet) (enabled, missing []event.Type) {
 	cfg := &p.config.EventSource
-	var types []event.Type
 	for _, t := range event.AllTypes() {
+		if t.OnlyState() {
+			continue
+		}
 		var disabled bool
 		switch t {
 		case event.Openat, event.Unlink, event.Rename, event.Mkdir, event.Rmdir,
@@ -219,17 +226,19 @@ func (p *Probe) enabledTypes(rs *rules.RuleSet) []event.Type {
 		case event.Mmap, event.MemfdCreate, event.ProcessVMRead, event.ProcessVMWrite:
 			disabled = !cfg.EnableMemEvents
 		}
+		wanted := !cfg.HasDropType(t)
 		if rs != nil {
 			// the exit of a process ends the sequences it takes part in
-			disabled = disabled || !rs.ContainsEventType(t) && t != event.Exit
-		} else {
-			disabled = disabled || cfg.HasDropType(t)
+			wanted = rs.ContainsEventType(t) || t == event.Exit
 		}
-		if !disabled && !t.OnlyState() {
-			types = append(types, t)
+		switch {
+		case wanted && !disabled:
+			enabled = append(enabled, t)
+		case wanted && rs != nil:
+			missing = append(missing, t)
 		}
 	}
-	return types
+	return enabled, missing
 }
 
 // Start attaches the programs, captures the state of the running processes and

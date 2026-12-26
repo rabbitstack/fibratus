@@ -63,13 +63,26 @@ func (c *EventSourceConfig) initFromViper(v *viper.Viper) {
 	c.Init()
 }
 
-// IsFieldEnabled tells whether the event source the field is read from is
+// IsFieldEnabled tells whether any of the event sources the field is read from is
 // enabled. The sources that can't be switched off are always enabled.
 func (c *EventSourceConfig) IsFieldEnabled(f fields.Field) bool {
+	switch f {
+	case fields.FilePath, fields.FilePathStem, fields.FileName, fields.FileExtension:
+		// a kernel module can be loaded from a file
+		return true
+	case fields.FileFD:
+		// a memory mapping can have a descriptor
+		return c.EnableFileIOEvents || c.EnableMemEvents
+	case fields.NetFD:
+		return c.EnableNetEvents || c.EnableFileIOEvents
+	case fields.NetUnixPath:
+		return c.EnableNetEvents
+	}
 	switch {
 	case f.IsNetworkField():
-		// the lookups tell which address the server has
-		return c.EnableNetEvents || c.EnableDNSEvents
+		// a duplicated descriptor can be a socket, and lookups have the address
+		// of the server
+		return c.EnableNetEvents || c.EnableFileIOEvents || c.EnableDNSEvents
 	case f.IsDNSField():
 		return c.EnableDNSEvents
 	case f.IsFileField(), f.IsMountField():

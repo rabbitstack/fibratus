@@ -23,6 +23,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,18 +72,38 @@ func TestValidateEventSource(t *testing.T) {
 	require.NoError(t, c.Validate())
 }
 
+// Several sources can have the same field. It is only unavailable if all of them are
+// disabled.
 func TestEventSourceIsFieldEnabled(t *testing.T) {
-	flds := []fields.Field{fields.NetDport, fields.DNSName, fields.FilePath, fields.MountTarget, fields.MemBaseAddress, fields.MemfdName}
-	c := &EventSourceConfig{EnableNetEvents: true, EnableFileIOEvents: true, EnableMemEvents: true, EnableDNSEvents: true}
-	for _, f := range flds {
-		require.True(t, c.IsFieldEnabled(f), f)
+	var (
+		none   = &EventSourceConfig{}
+		fileIO = &EventSourceConfig{EnableFileIOEvents: true}
+		net    = &EventSourceConfig{EnableNetEvents: true}
+		mem    = &EventSourceConfig{EnableMemEvents: true}
+		dns    = &EventSourceConfig{EnableDNSEvents: true}
+	)
+	tests := []struct {
+		fields []fields.Field
+		// sources are the configurations with a single source that has the fields
+		sources []*EventSourceConfig
+	}{
+		{[]fields.Field{fields.PsName, fields.ModuleParams, fields.FilePath, fields.FilePathStem, fields.FileName, fields.FileExtension},
+			[]*EventSourceConfig{none, fileIO, net, mem, dns}},
+		{[]fields.Field{fields.FilePathTarget, fields.FileDirFD, fields.FileFDTarget, fields.FileFlags, fields.FileMode, fields.MountTarget},
+			[]*EventSourceConfig{fileIO}},
+		{[]fields.Field{fields.FileFD}, []*EventSourceConfig{fileIO, mem}},
+		{[]fields.Field{fields.NetDIP, fields.NetDport, fields.NetSIP, fields.NetSport, fields.NetFamily},
+			[]*EventSourceConfig{fileIO, net, dns}},
+		{[]fields.Field{fields.NetFD}, []*EventSourceConfig{fileIO, net}},
+		{[]fields.Field{fields.NetUnixPath}, []*EventSourceConfig{net}},
+		{[]fields.Field{fields.MemBaseAddress, fields.MemMmapFD, fields.MemfdName}, []*EventSourceConfig{mem}},
+		{[]fields.Field{fields.DNSName, fields.DNSRcode}, []*EventSourceConfig{dns}},
 	}
-	c = &EventSourceConfig{}
-	for _, f := range flds {
-		require.False(t, c.IsFieldEnabled(f), f)
+	for _, tt := range tests {
+		for _, f := range tt.fields {
+			for _, c := range []*EventSourceConfig{none, fileIO, net, mem, dns} {
+				require.Equal(t, slices.Contains(tt.sources, c), c.IsFieldEnabled(f), "%s with %+v", f, c)
+			}
+		}
 	}
-	require.True(t, c.IsFieldEnabled(fields.PsName))
-
-	c = &EventSourceConfig{EnableDNSEvents: true}
-	require.True(t, c.IsFieldEnabled(fields.NetDIP), "the address of the DNS server")
 }
