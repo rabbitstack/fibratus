@@ -128,6 +128,28 @@ func TestOrdersAcrossSourcesConcurrently(t *testing.T) {
 	}
 }
 
+// Events ordered by a clock of their own don't care about the wall clock, which may
+// have been set in the meantime.
+func TestOrdersByConfiguredTime(t *testing.T) {
+	c := &collector{t: t}
+	p := newTestPipeline(t, 1, c, func(cfg *Config) {
+		cfg.Lag = time.Nanosecond
+		cfg.Clock = func() int64 { return 100 }
+		cfg.Time = func(ev *event.Event) int64 { return int64(ev.PID) }
+	})
+
+	now := time.Now().UnixNano()
+	require.NoError(t, put(t, p, 0, now, 2))
+	require.NoError(t, put(t, p, 0, now-int64(time.Hour), 3))
+	require.NoError(t, put(t, p, 0, now+int64(time.Hour), 1))
+	go p.Start()
+	defer p.Close()
+
+	waitFor(t, "the events", func() bool { return c.n.Load() == 3 })
+	assert.Equal(t, []int64{now + int64(time.Hour), now, now - int64(time.Hour)}, c.ts)
+	assert.Zero(t, p.Stats().Reorder.Late)
+}
+
 func TestSeqIsGapFreeAndSinkIsSequential(t *testing.T) {
 	const sources, n = 4, 10000
 	c := &collector{t: t}

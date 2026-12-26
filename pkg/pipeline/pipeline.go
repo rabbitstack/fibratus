@@ -105,8 +105,13 @@ type Config struct {
 	// drainer keeps running.
 	OnPanic func(ev *event.Event, v any)
 
-	// Clock returns the current time in the same domain as Event.Timestamp
-	// (UNIX nanoseconds). Defaults to time.Now.
+	// Time returns the time the event is ordered by. Defaults to its timestamp.
+	// A source that stamps its events with a clock nobody can set should use that
+	// one, because setting the wall clock back would hold up the events.
+	Time func(*event.Event) int64
+
+	// Clock returns the current time in the same domain as Time. Defaults to
+	// time.Now.
 	Clock func() int64
 
 	// Health configures the pipeline watchdog, for example with the
@@ -163,6 +168,7 @@ type Pipeline struct {
 	health.Heartbeater
 
 	cfg     Config
+	timeOf  func(*event.Event) int64
 	clock   func() int64
 	sink    Sink
 	sources []sourceStats
@@ -201,12 +207,17 @@ func New(cfg Config) (*Pipeline, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
+	timeOf := cfg.Time
+	if timeOf == nil {
+		timeOf = func(ev *event.Event) int64 { return ev.Timestamp }
+	}
 	clock := cfg.Clock
 	if clock == nil {
 		clock = func() int64 { return time.Now().UnixNano() }
 	}
 	p := &Pipeline{
 		cfg:      cfg,
+		timeOf:   timeOf,
 		clock:    clock,
 		sink:     cfg.Sink,
 		batch:    make([]*event.Event, cfg.BatchSize),
@@ -303,7 +314,7 @@ func (p *Pipeline) insert(sourceID SourceID, ev *event.Event) {
 	if ev == nil {
 		return
 	}
-	if !p.stages[sourceID].add(ev, ev.Timestamp, p.clock(), &p.closed) {
+	if !p.stages[sourceID].add(ev, p.timeOf(ev), p.clock(), &p.closed) {
 		p.stages[sourceID].put(ev) // a callback that outlived the sources' shutdown
 		return
 	}
@@ -480,8 +491,8 @@ func (p *Pipeline) waitForRoom(stats *sourceStats) bool {
 // worker thread, and so does a pipeline that is full before Start.
 //
 // A non-nil event must be handed back with exactly one of Publish or Release,
-// with the same source. Set Timestamp before Publish: the reorderer sorts on
-// it. All methods are safe for concurrent use.
+// with the same source. Set the time of the event before Publish, because the
+// reorderer sorts on it. All methods are safe for concurrent use.
 func (p *Pipeline) Acquire(sourceID SourceID) *event.Event {
 	if p.closed.Load() {
 		return nil
