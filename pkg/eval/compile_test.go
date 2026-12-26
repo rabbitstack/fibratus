@@ -57,6 +57,8 @@ func newTreeModel() *treeModel {
 		}},
 		fields.EvtNum: &Uint64Evaluator{Field: fields.EvtNum, Get: func(ctx *Context) uint64 { return ctx.Evt.Num }},
 		fields.EvtCPU: &Uint16Evaluator{Field: fields.EvtCPU, Get: func(ctx *Context) uint16 { return ctx.Evt.CPU }},
+		fields.PsPid:  &Int64Evaluator{Field: fields.PsPid, Get: func(ctx *Context) int64 { return -int64(ctx.Evt.PID) }},
+		fields.PsPpid: &Int64Evaluator{Field: fields.PsPpid, Get: func(ctx *Context) int64 { return int64(ctx.Evt.PID) }},
 		fields.EvtDesc: &StringEvaluator{Field: fields.EvtDesc, Get: func(ctx *Context) string {
 			m.calls[fields.EvtDesc]++
 			return ctx.Evt.Tags["desc"]
@@ -384,14 +386,17 @@ func TestCompare(t *testing.T) {
 		{lexer.Lte, float64(1), int64(1), true},
 		{lexer.Contains, uint32(1), uint32(1), false},
 		{lexer.Eq, uint32(1), "1", false},
-		// the ports are matched against the list of numbers, and the
-		// unsigned numbers against the list of numeric strings
+		// the ports are matched against the list of numbers, and the signed
+		// and unsigned numbers against the list of numeric strings
 		{lexer.In, 443, []uint16{80, 443}, true},
 		{lexer.In, 22, []uint16{80, 443}, false},
 		{lexer.In, uint32(1234), []string{"1", "1234"}, true},
 		{lexer.In, uint16(80), []string{"x", "80"}, true},
 		{lexer.In, uint16(80), []string{"70000"}, false},
 		{lexer.In, uint64(1), []string{"1"}, false},
+		{lexer.In, int32(-1), []string{"1", "-1"}, true},
+		{lexer.In, int64(1), []string{"x", "2"}, false},
+		{lexer.In, int64(1), "1", false},
 
 		// the unsigned slices match if any element does
 		{lexer.Gt, []uint64{0, 0, 4096}, uint64(0), true},
@@ -549,6 +554,8 @@ func TestMembershipAndNumberComparisonsDoNotAllocate(t *testing.T) {
 		`evt.num = 1099511627776`,
 		`evt.num >= 1099511627776`,
 		`evt.tid > 1000`,
+		`evt.tid in (1, 2)`,
+		`ps.ppid in (1, 859)`,
 	} {
 		p, err := NewProgram("t", expr, WithModel(m))
 		require.NoError(t, err)
@@ -573,6 +580,11 @@ func TestNumberFieldComparison(t *testing.T) {
 		{`evt.tid >= 2484`, true},
 		{`evt.tid in ('1', '2484')`, true},
 		{`evt.tid in ('1', '2')`, false},
+		{`ps.ppid in (4, 859)`, true},
+		{`ps.ppid in (4, 5)`, false},
+		{`ps.ppid in ('a', '')`, false},
+		{`ps.pid in (859)`, false},
+		{`ps.pid in ('-859')`, true},
 		{`evt.cpu = 1`, true},
 		{`evt.cpu contains 1`, false},
 	}

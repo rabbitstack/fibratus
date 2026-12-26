@@ -626,7 +626,8 @@ func cmp3(less, greater bool) int {
 
 // numberIn handles the IN operator, which the numbers support against the
 // lists the field types are matched with: the ports against a list of
-// numbers, and the unsigned integers against a list of numeric strings.
+// numbers, and the signed and unsigned integers against a list of numeric
+// strings.
 func numberIn(l number, lw width, rhs any) bool {
 	switch lw {
 	case wInt:
@@ -640,6 +641,12 @@ func numberIn(l number, lw width, rhs any) bool {
 			}
 		}
 		return false
+	case wInt32, wInt64:
+		strs, _ := rhs.([]string)
+		return slices.ContainsFunc(strs, func(s string) bool {
+			n, err := strconv.ParseInt(s, 10, 64)
+			return err == nil && n == l.i
+		})
 	case wUint32, wUint16:
 		strs, ok := rhs.([]string)
 		if !ok {
