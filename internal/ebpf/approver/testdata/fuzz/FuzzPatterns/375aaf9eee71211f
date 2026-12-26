@@ -1,0 +1,4 @@
+go test fuzz v1
+string("7\n0\n1\n")
+string("0")
+bool(true)

@@ -1,0 +1,4 @@
+go test fuzz v1
+string("0A0B**")
+string("0A0B")
+bool(true)
