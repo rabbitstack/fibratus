@@ -2,3 +2,8 @@ build/* linguist-detectable=false
 make.bat linguist-detectable=false
 
 *.go text eol=lf
+
+# They are also built from a Windows checkout through WSL.
+Makefile text eol=lf
+internal/ebpf/c/** text eol=lf
+*.o binary
