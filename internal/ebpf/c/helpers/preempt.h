@@ -40,7 +40,8 @@ static __always_inline void preempt__enable(const bool *disabled)
 /*
  * Disables preemption until the program returns. This is the first statement
  * of every program attached to a hook, unless it sleeps or jumps to another
- * one.
+ * one. Programs of control groups are never skipped. They only need it while
+ * they hold an arena, so that a waiting task doesn't keep it from others.
  */
 #define preempt__guard()                                                      \
   const bool __guard __attribute__((cleanup(preempt__enable), unused))        \

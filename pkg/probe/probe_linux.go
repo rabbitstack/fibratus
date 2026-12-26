@@ -100,6 +100,9 @@ type Probe struct {
 	enableMu sync.Mutex
 	// approvers are the ones in effect. There are none without a rule set.
 	approvers atomic.Pointer[rules.Approvers]
+	// dnsCgroup is the control group whose DNS lookups are observed. It is empty if
+	// there are no DNS events.
+	dnsCgroup string
 
 	wg         sync.WaitGroup
 	ctx        context.Context
@@ -124,12 +127,12 @@ func (p *Probe) Init() error {
 	if err := kernel.CheckRequirements(); err != nil {
 		return err
 	}
-	opts, err := probes.Options()
+	if p.config.EventSource.EnableDNSEvents {
+		p.dnsCgroup = findCgroup()
+	}
+	opts, err := probes.Options(p.dnsCgroup)
 	if err != nil {
 		return err
-	}
-	if len(opts.ExcludedFunctions) > 0 {
-		log.Warnf("kernel %s lacks the hooks of the eBPF functions %v", kernel.Host(), opts.ExcludedFunctions)
 	}
 	opts.Constants = map[string]any{probes.ReportSensor: !event.DropCurrentProc}
 	if err := p.manager.Init(bytes.NewReader(bytecode.Probe), opts); err != nil {
@@ -147,6 +150,20 @@ func (p *Probe) Init() error {
 		return errors.Join(err, p.manager.Close())
 	}
 	return nil
+}
+
+// findCgroup returns the control group the programs that see packets attach to, or an
+// empty path if there is none. The sensor works without it, but it can't observe lookups.
+func findCgroup() string {
+	cgroup, err := kernel.TopCgroup()
+	if err != nil {
+		log.Warnf("DNS lookups aren't reported: %v", err)
+		return ""
+	}
+	if !cgroup.IsRoot {
+		log.Warnf("DNS lookups are only reported for the processes in the control group %s", cgroup.Path)
+	}
+	return cgroup.Path
 }
 
 // ApplyRuleSet narrows the events down to the ones the rules can match. If the probe
@@ -197,6 +214,8 @@ func (p *Probe) enabledTypes(rs *rules.RuleSet) []event.Type {
 			disabled = !cfg.EnableFileIOEvents
 		case event.Connect, event.Accept:
 			disabled = !cfg.EnableNetEvents
+		case event.DNSLookup:
+			disabled = p.dnsCgroup == ""
 		case event.Mmap, event.MemfdCreate, event.ProcessVMRead, event.ProcessVMWrite:
 			disabled = !cfg.EnableMemEvents
 		}
@@ -304,8 +323,8 @@ func (p *Probe) Close() error {
 }
 
 // monitor looks after the probe while it is running. It mirrors the counters of the
-// programs, keeps the clock current, and repairs the process state after records were
-// lost.
+// programs, keeps the clock current, makes the programs report the DNS lookups that get
+// no reply, and repairs the process state after records were lost.
 func (p *Probe) monitor() {
 	defer p.wg.Done()
 	t := time.NewTicker(statsInterval)
@@ -321,6 +340,9 @@ func (p *Probe) monitor() {
 			return
 		case now := <-t.C:
 			p.clock.Sync()
+			if err := p.manager.RunProgram(probes.ExpireLookups); err != nil && !errors.Is(err, ebpf.ErrNotInitialized) {
+				p.report(err)
+			}
 			stats, err := p.sampleStats()
 			if errors.Is(err, ebpf.ErrNotInitialized) {
 				return // the probe is closing
@@ -501,6 +523,13 @@ func (p *Probe) findProcess(evt *event.Event) *pstypes.PS {
 	proc, ok := p.psnap.FindInstance(ps.IdentityOf(evt))
 	if !ok {
 		proc = p.mapper.PartialProc(evt)
+	}
+	// A lookup is reported after the fact, so it tells nothing about the present. The
+	// process may have exited or changed its credentials in the meantime.
+	if evt.Type == event.DNSLookup {
+		return proc
+	}
+	if !ok {
 		if p.psnap.Put(proc) {
 			p.stats.ProcessesMissed.Add(1)
 			p.missed.Store(true)

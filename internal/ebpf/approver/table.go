@@ -20,7 +20,7 @@ package approver
 
 // The dimensions mirror the ones in c/definitions/approvers.h.
 const (
-	maxEventType  = 512
+	maxEventType  = 512 // only the events named after a syscall can have approvers
 	maxAttributes = 16
 	maxApprovers  = 64 // bits of a word
 
@@ -49,6 +49,11 @@ type Table struct {
 	Strings [stringTables]Automaton
 	Outputs [maxOutputs]Output
 	Cells   [maxCells]uint32
+}
+
+// IsFiltered reports whether approvers decide on the events of the type.
+func (t *Table) IsFiltered(typ uint16) bool {
+	return typ < maxEventType && t.Filters[typ].Approvers != 0
 }
 
 // Filter tells how the events of a type are checked.

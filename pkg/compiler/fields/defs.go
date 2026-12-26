@@ -922,6 +922,10 @@ var fields = map[Field]FieldInfo{
 	PsParentName:    {PsParentName, "parent process image name including the file extension", params.String, []string{"ps.parent.name contains 'cmd.exe'"}, nil, nil},
 	PsParentCmdline: {PsParentCmdline, "parent process command line", params.String, []string{"ps.parent.cmdline contains 'java'"}, nil, nil},
 	PsParentExe:     {PsParentExe, "full name of the parent process' executable", params.String, []string{"ps.parent.exe = 'C:\\Windows\\system32\\explorer.exe'"}, nil, nil},
+	DNSName:         {DNSName, "dns query name", params.String, []string{"dns.name = 'example.org'"}, nil, nil},
+	DNSRR:           {DNSRR, "dns resource record type", params.String, []string{"dns.rr = 'AAAA'"}, nil, nil},
+	DNSRcode:        {DNSRcode, "dns response status", params.String, []string{"dns.rcode = 'NXDOMAIN'"}, nil, nil},
+	DNSAnswers:      {DNSAnswers, "dns response answers", params.Slice, []string{"dns.answers in ('o.lencr.edgesuite.net', 'a1887.dscq.akamai.net')"}, nil, nil},
 }
 
 // ArgumentOf returns argument data for the specified field.

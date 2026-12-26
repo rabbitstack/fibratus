@@ -127,6 +127,7 @@ func testConfig() *config.Config {
 	cfg.EventSource.EnableFileIOEvents = true
 	cfg.EventSource.EnableNetEvents = true
 	cfg.EventSource.EnableMemEvents = true
+	cfg.EventSource.EnableDNSEvents = true
 	cfg.EventSource.Init()
 	return cfg
 }
@@ -287,6 +288,9 @@ def fails(fn, *args, **kwargs):
     try: fn(*args, **kwargs)
     except OSError: return
     raise AssertionError("the call is supposed to fail")
+def query(sock, name, server):
+    labels = b"".join(bytes([len(l)]) + l.encode() for l in name.split("."))
+    sock.sendto(b"\x35\x59\1\0\0\1\0\0\0\0\0\0" + labels + b"\0\0\x1c\0\1", (server, 53))
 `
 
 // python returns the command that runs the script in a process of its own.
@@ -360,6 +364,7 @@ func TestProbeAllEvents(t *testing.T) {
 		{"mounts", testMounts},
 		{"connections", testNetworkEvents},
 		{"socket families", testSocketFamilies},
+		{"lookups", testLookups},
 		{"memory and process control", testMemoryAndControlEvents},
 		{"signals", testSignals},
 		{"rejected kernel modules", testRejectedKernelModules},
@@ -574,6 +579,8 @@ os.close(os.open("/proc/self/fd/%d" % r, os.O_RDONLY))
 deep = "d" * 200
 for _ in range(15): os.mkdir(deep); os.chdir(deep)
 os.close(os.open("leaf", os.O_CREAT | os.O_RDWR))
+for _ in range(10): os.mkdir(deep); os.chdir(deep)
+os.close(os.open("too deep", os.O_CREAT | os.O_RDWR))
 `, dir)
 
 	deep := strings.Repeat("/"+strings.Repeat("d", 200), 15) + "/leaf"
@@ -618,6 +625,13 @@ os.close(os.open("leaf", os.O_CREAT | os.O_RDWR))
 	assert.Equal(t, dir, events[1].PS.Cwd, "the change of directory is not reflected")
 	assert.Equal(t, "O_WRONLY|O_CREAT|O_TRUNC", events[10].GetParamAsString(params.FileFlags))
 	assert.Equal(t, "85", events[10].GetParamAsString(params.SyscallID))
+
+	// the end of the path is what matters, so the directories at the top are left out
+	last := eventsOf(t, c, pid, event.Openat)
+	tooDeep := last[len(last)-1]
+	assert.Equal(t, strings.Repeat("/"+strings.Repeat("d", 200), 20)+"/too deep", tooDeep.GetParamAsString(params.FilePath))
+	assert.Equal(t, "TRUNCATED", tooDeep.GetParamAsString(params.Truncated))
+	assert.Empty(t, events[13].GetParamAsString(params.Truncated))
 }
 
 func testDirectoriesAndLinks(t *testing.T, _ *Probe, c *eventCollector) {
@@ -813,6 +827,50 @@ except OSError: pass
 	refused := find(event.Connect, params.SockFamily, "AF_INET")
 	assert.Equal(t, "1", refused.GetParamAsString(params.NetDport))
 	assert.Equal(t, "127.0.0.1", refused.GetParamAsString(params.NetDIP))
+}
+
+// A lookup is reported when it is over. By then, the process may be running another
+// program, or none at all.
+func testLookups(t *testing.T, _ *Probe, c *eventCollector) {
+	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 53, 80), Port: 53})
+	require.NoError(t, err)
+	defer server.Close()
+	require.NoError(t, server.SetDeadline(time.Now().Add(eventTimeout)))
+
+	cmd := python(t, `
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+query(s, "answered.example.org", "127.0.53.80")
+s.recv(512)
+query(s, "ignored.example.org", "127.0.53.80")
+os.execlp("true", "true", "after the lookup")
+`)
+	require.NoError(t, cmd.Start())
+	buf := make([]byte, 512)
+	n, client, err := server.ReadFromUDPAddrPort(buf)
+	require.NoError(t, err)
+	reply := append(buf[:n:n], "\xc0\x0c\x00\x1c\x00\x01\x00\x00\x00\x3c\x00\x10"+string(net.IPv6loopback)...)
+	reply = append(reply, "\xc0\x0c\x00\x10\x00\x01\x00\x00\x00\x3c\x00\x05\x04text"...)
+	copy(reply[2:], "\x81\x80\x00\x01\x00\x02")
+	_, err = server.WriteToUDPAddrPort(reply, client)
+	require.NoError(t, err)
+	require.NoError(t, cmd.Wait())
+
+	exit := await(t, c, "exit", of(event.Exit, cmd.Process.Pid))
+	assert.Equal(t, "true after the lookup", exit.PS.Cmdline)
+	for name, outcome := range map[string]string{"answered.example.org": " NOERROR ::1,text", "ignored.example.org": ""} {
+		evt := await(t, c, "lookup of "+name, func(e *event.Event) bool {
+			return e.Type == event.DNSLookup && e.GetParamAsString(params.DNSName) == name
+		})
+		assert.Equal(t, fmt.Sprintf("dns %s AAAA AF_INET 127.0.53.80 53 %s %d%s", name, client.Addr(), client.Port(), outcome),
+			describe(evt, params.DNSName, params.DNSRR, params.SockFamily, params.NetDIP, params.NetDport,
+				params.NetSIP, params.NetSport, params.DNSRcode, params.DNSAnswers))
+		assert.Equal(t, cmd.Process.Pid, pidOf(evt))
+		assert.Contains(t, evt.PS.Exe, "python")
+		assert.Contains(t, evt.PS.Cmdline, name)
+		assert.Equal(t, uint32(os.Getpid()), evt.PS.Parent.SensorPID)
+		assert.False(t, evt.Params.Contains(params.Retval))
+		assert.False(t, evt.Params.Contains(params.SyscallID))
+	}
 }
 
 func testMemoryAndControlEvents(t *testing.T, _ *Probe, c *eventCollector) {
@@ -1334,6 +1392,7 @@ func TestProbeExcludedEvents(t *testing.T) {
 	for _, typ := range excluded {
 		cfg.EventSource.ExcludedEvents = append(cfg.EventSource.ExcludedEvents, typ.String())
 	}
+	cfg.EventSource.EnableDNSEvents = false
 	cfg.EventSource.Init()
 	p, c := startProbe(t, cfg)
 
@@ -1343,6 +1402,8 @@ os.chdir("/usr")
 dir = os.open(sys.argv[1], os.O_RDONLY)
 os.close(os.open("file", os.O_CREAT, dir_fd=dir))
 os.unlink("file", dir_fd=dir)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+for _ in range(2): query(s, "example.org", "127.0.53.81")
 os.mkdir("last", dir_fd=dir)
 os.rmdir("last", dir_fd=dir)
 `, dir)
@@ -1353,7 +1414,7 @@ os.rmdir("last", dir_fd=dir)
 	assert.Contains(t, rmdir.PS.Exe, "python")
 	assert.Equal(t, "/usr", rmdir.PS.Cwd)
 	for _, e := range c.all() {
-		assert.NotContains(t, append(excluded, event.Chdir, event.ExitThread), e.Type)
+		assert.NotContains(t, append(excluded, event.DNSLookup, event.Chdir, event.ExitThread), e.Type)
 	}
 	assert.Eventually(t, func() bool {
 		_, ok := p.psnap.Find(rmdir.PID)
@@ -1367,7 +1428,10 @@ func TestProbeApplyRuleSet(t *testing.T) {
 	p, c := startProbe(t, testConfig(), "evt.name = 'mkdir'")
 	dir := t.TempDir()
 	observed := func() []event.Type {
+		// a lookup is reported at once if the query is sent again
 		pid := runPython(t, `
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+for _ in range(2): query(s, "example.org", "127.0.53.81")
 os.mkdir(sys.argv[1] + "/dir")
 os.rmdir(sys.argv[1] + "/dir")
 `, dir)
@@ -1379,8 +1443,8 @@ os.rmdir(sys.argv[1] + "/dir")
 	}
 
 	assert.Equal(t, []event.Type{event.Mkdir, event.Exit}, observed())
-	applyRules(t, p, "evt.name in ('execve', 'rmdir')")
-	want := []event.Type{event.Execve, event.Rmdir, event.Exit}
+	applyRules(t, p, "evt.name in ('execve', 'rmdir')", "evt.name = 'dns' and dns.name iendswith '.ORG'")
+	want := []event.Type{event.Execve, event.DNSLookup, event.Rmdir, event.Exit}
 	assert.Equal(t, want, observed())
 
 	// there are no descriptors left for the approvers, so the rules stay as they are

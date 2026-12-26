@@ -97,6 +97,8 @@ const (
 	RegValueType = "value_type"
 	// RegData stores the captured registry data.
 	RegData = "data"
+	// DNSName is the field that represents the DNS query name
+	DNSName = "name"
 	// ModuleCheckSum is the module checksum.
 	ModuleCheckSum = "checksum"
 	// ModuleTimeDateStamp is the module timestamp.

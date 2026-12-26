@@ -22,11 +22,11 @@ package ebpf
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/link"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -106,16 +106,39 @@ func TestProbeAttachLSM(t *testing.T) {
 }
 
 func TestProbeAttachCGroup(t *testing.T) {
-	cgroup := filepath.Join("/sys/fs/cgroup", "fibratus-manager-test")
-	require.NoError(t, os.Mkdir(cgroup, 0o755))
-	t.Cleanup(func() { assert.NoError(t, os.Remove(cgroup)) })
+	newCgroup := func() string {
+		path, err := os.MkdirTemp("/sys/fs/cgroup", "fibratus-manager-test")
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, os.Remove(path)) })
+		return path
+	}
+	attached := func(path string) (ids []ebpf.ProgramID) {
+		dir, err := os.Open(path)
+		require.NoError(t, err)
+		defer dir.Close()
+		result, err := link.QueryPrograms(link.QueryOptions{Target: int(dir.Fd()), Attach: ebpf.AttachCGroupInetEgress})
+		require.NoError(t, err)
+		for _, p := range result.Programs {
+			ids = append(ids, p.ID)
+		}
+		return ids
+	}
 
 	spec := testSpec()
 	// one lets the packet through
 	spec.Programs["prog"] = countingProgram(ebpf.CGroupSKB, ebpf.AttachCGroupInetEgress, "cgroup_skb/egress", "", 1)
-	m := &Manager{Probes: []*Probe{{ProbeIdentificationPair: pair("", "prog"), CGroupPath: cgroup}}}
-	startManager(t, m, spec, Options{ActivatedProbes: []ProbesSelector{one("", "prog")}})
-	assert.True(t, m.IsRunning(pair("", "prog")))
+	usual, own := newCgroup(), newCgroup()
+	m := &Manager{Probes: []*Probe{
+		{ProbeIdentificationPair: pair("usual", "prog")},
+		{ProbeIdentificationPair: pair("own", "prog"), CGroupPath: own},
+	}}
+	startManager(t, m, spec, Options{ActivatedProbes: []ProbesSelector{one("usual", "prog")}, CGroupPath: usual})
+	assert.Len(t, attached(usual), 1)
+	assert.Empty(t, attached(own))
+
+	require.NoError(t, m.UpdateActivatedProbes([]ProbesSelector{one("own", "prog")}))
+	assert.Empty(t, attached(usual))
+	assert.Len(t, attached(own), 1)
 }
 
 func TestTailCallRoutes(t *testing.T) {

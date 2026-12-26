@@ -57,6 +57,7 @@ func TestTypesMatchPrograms(t *testing.T) {
 
 func TestTypes(t *testing.T) {
 	assert.Equal(t, "openat", Openat.String())
+	assert.Equal(t, "dns", DNSLookup.String())
 	assert.Equal(t, "unknown(0)", Type(unix.SYS_READ).String())
 	assert.Equal(t, "unknown(65535)", Type(1<<16-1).String())
 	assert.True(t, Execve.IsKnown())

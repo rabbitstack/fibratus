@@ -21,6 +21,7 @@
 package ebpf
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -86,6 +87,10 @@ type Options struct {
 
 	// MapSpecEditors holds the editors of the map definitions by map name.
 	MapSpecEditors map[string]MapSpecEditor
+
+	// CGroupPath is the cgroup v2 directory that cgroup programs attach to, unless
+	// their probe names another one.
+	CGroupPath string
 }
 
 // Manager loads the programs and maps of an eBPF object, attaches the programs
@@ -212,6 +217,7 @@ func (m *Manager) edit(spec *ebpf.CollectionSpec, opts Options) error {
 			attachType: ps.AttachType,
 			attachTo:   ps.AttachTo,
 			section:    ps.SectionName,
+			cgroup:     cmp.Or(p.CGroupPath, opts.CGroupPath),
 		}
 		if !slices.Contains(opts.ExcludedFunctions, p.EBPFFuncName) {
 			used[p.EBPFFuncName] = struct{}{}

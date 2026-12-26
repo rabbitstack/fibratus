@@ -531,4 +531,32 @@ func init() {
 		},
 		Field: fields.PsParentEnvs,
 	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.DNSName)
+		},
+		Field: fields.DNSName,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.DNSRR)
+		},
+		Field: fields.DNSRR,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.DNSRcode)
+		},
+		Field: fields.DNSRcode,
+	})
+
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			return ctx.Evt.Params.GetStringSliceByName(params.DNSAnswers)
+		},
+		Field: fields.DNSAnswers,
+	})
 }

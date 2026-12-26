@@ -45,6 +45,8 @@ func TestPolicyOf(t *testing.T) {
 		{unix.SYS_CLONE, false, false, policyState},
 		{unix.SYS_CHDIR, false, false, policyState},
 		{unix.SYS_EXIT_GROUP, false, false, policyState},
+		{DNS, true, false, policyPass},
+		{DNS, false, false, policyDrop},
 	}
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, policyOf(tt.typ, tt.enabled, tt.filtered), "%+v", tt)

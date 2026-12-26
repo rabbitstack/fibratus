@@ -138,7 +138,7 @@ struct approver_stats
 struct
 {
   __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-  __uint(max_entries, MAX_EVENT_TYPE);
+  __uint(max_entries, APPROVER_FILTERS);
   __type(key, u32);
   __type(value, struct approver_stats);
 } approver_stats __weak SEC(".maps");
@@ -324,12 +324,71 @@ struct
   __type(value, struct pending_mount);
 } pending_mounts __weak SEC(".maps");
 
+/* == DNS lookups ======================================================== */
+
+/*
+ * The lookups that wait for a reply. The records are complete, except that
+ * they claim there has been none. A lookup that finds no room is reported at
+ * once, so nobody can hide one behind many others.
+ */
+#define MAX_DNS_LOOKUPS 2048
+/* Exceeds the size of all records without answers. */
+#define DNS_LOOKUP_LEN 392
+
+struct dns_lookup_key
+{
+  u64 socket;             /* cookie of the socket */
+  struct in6_addr server; /* zero unless the socket may talk to several */
+  u64 id;                 /* of the message */
+};
+
+struct dns_lookup
+{
+  union
+  {
+    struct event_hdr hdr;
+    u8 record[DNS_LOOKUP_LEN];
+  };
+};
+
+struct
+{
+  __uint(type, BPF_MAP_TYPE_HASH);
+  __uint(max_entries, MAX_DNS_LOOKUPS);
+  __type(key, struct dns_lookup_key);
+  __type(value, struct dns_lookup);
+} dns_lookups __weak SEC(".maps");
+
+/*
+ * The task that last pointed a socket at the port of a DNS server, and where
+ * to. By the time a packet leaves, it may be on its way to another address or
+ * port, and another task may be the current one.
+ */
+struct dns_client
+{
+  struct event_hdr hdr;
+  struct task_ctx task;
+  struct in6_addr server;
+};
+
+struct
+{
+  __uint(type, BPF_MAP_TYPE_SK_STORAGE);
+  __uint(map_flags, BPF_F_NO_PREALLOC);
+  __type(key, int);
+  __type(value, struct dns_client);
+} dns_clients __weak SEC(".maps");
+
 /* == verifier =========================================================== */
 
 /*
  * Always zero, but the verifier doesn't know that. A value it is added to is
  * unknown to the verifier as well, which keeps it from following paths that
  * differ in nothing but the value.
+ *
+ * The context of a bpf_loop callback must not start with known values either,
+ * unless they stay the same. Kernels before 6.6 examine the callback only
+ * once, and remove the code that these values never reach.
  */
 u32 zero __weak;
 

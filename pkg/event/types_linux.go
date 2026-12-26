@@ -36,6 +36,8 @@ const (
 	RawSyscallTracepoint Source = iota
 	// SchedTracepoint identifies events from the scheduler tracepoints.
 	SchedTracepoint
+	// CgroupHook identifies events from the network hooks of the control groups.
+	CgroupHook
 )
 
 const (
@@ -43,10 +45,11 @@ const (
 	OnlyState InfoFlags = 1 << iota
 )
 
-// Type identifies a Linux event type. An event is named after a syscall and goes
+// Type identifies a Linux event type. Most events are named after a syscall and go
 // by its number in the x86-64 table. The syscalls that serve the same purpose
 // share an event. For example, open, creat and openat2 are reported as openat,
-// and the syscall_id parameter tells which of them it was.
+// and the syscall_id parameter tells which of them it was. The numbers of all other
+// events start at 1024.
 //
 // The eBPF programs stamp the records with the type. The numbers have to match
 // enum event_type in internal/ebpf/c/definitions/events.h.
@@ -80,8 +83,12 @@ const (
 	ProcessVMWrite Type = unix.SYS_PROCESS_VM_WRITEV
 	MemfdCreate    Type = unix.SYS_MEMFD_CREATE
 
-	// MaxEvent exceeds the numbers of all syscalls.
-	MaxEvent Type = 512
+	// DNSLookup is not tied to a syscall, because there are many ways to send and
+	// receive the messages.
+	DNSLookup Type = 1024
+
+	// MaxEvent exceeds the numbers of all events.
+	MaxEvent Type = 1025
 )
 
 // IsKnown reports whether there is an event of this type.

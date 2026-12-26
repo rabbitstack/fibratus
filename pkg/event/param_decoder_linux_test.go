@@ -54,6 +54,12 @@ func openatRecord() ebpftest.Record {
 	return newRecord(Openat, unix.SYS_OPENAT, 3, "/etc/passwd", int32(unix.AT_FDCWD), uint64(unix.O_CREAT|unix.O_WRONLY), int32(0o644))
 }
 
+func dnsRecord() ebpftest.Record {
+	return newRecord(DNSLookup, 0, 0, "example.org", uint16(1), uint16(unix.AF_INET),
+		[]byte{127, 0, 0, 53}, uint16(53), []byte{127, 0, 0, 1}, uint16(40000), int32(0),
+		ebpftest.DNSAnswers{{Type: 5, Data: "www.example.org"}, {Type: 1, Data: "\x01\x02\x03\x04"}})
+}
+
 func parse(t testing.TB, r ebpftest.Record) *Event {
 	t.Helper()
 	e := &Event{}
@@ -280,6 +286,33 @@ func TestParseParams(t *testing.T) {
 			absent: []string{params.NetSIP, params.NetSport, params.NewFD, params.SockFlags},
 		},
 		{
+			name: "DNS lookup",
+			rec:  dnsRecord(),
+			want: map[string]string{
+				params.DNSName: "example.org", params.DNSRR: "A", params.SockFamily: "AF_INET", params.NetDIP: "127.0.0.53",
+				params.NetDport: "53", params.NetSIP: "127.0.0.1", params.NetSport: "40000", params.DNSRcode: "NOERROR",
+				params.DNSAnswers: "www.example.org,1.2.3.4",
+			},
+			absent: []string{params.SyscallID, params.Retval}, // no syscall is behind it
+		},
+		{
+			name: "DNS lookup without a reply",
+			rec: newRecord(DNSLookup, 0, 0, ".", uint16(65280), uint16(unix.AF_INET6),
+				v6(1), uint16(53), v6(2), uint16(40000), int32(-1), ebpftest.DNSAnswers{}),
+			want:   map[string]string{params.DNSName: ".", params.DNSRR: "65280", params.NetDIP: "::1", params.NetSIP: "::2"},
+			absent: []string{params.DNSRcode, params.DNSAnswers},
+		},
+		{
+			name: "DNS lookup of texts",
+			rec: newRecord(DNSLookup, 0, 0, "example.org", uint16(16), uint16(unix.AF_INET6),
+				v6(1), uint16(53), v6(2), uint16(40000), int32(3),
+				ebpftest.DNSAnswers{{Type: 28, Data: string(v6(3))}, {Type: 16, Data: "v=\x1b[2J\u009b\n\xff"}, {Type: 16}}),
+			flags: ebpf.FlagTruncated,
+			want: map[string]string{
+				params.DNSRR: "TXT", params.DNSRcode: "NXDOMAIN", params.DNSAnswers: "::3,v=?[2J??\ufffd,", params.Truncated: "TRUNCATED",
+			},
+		},
+		{
 			name: "mmap of a file",
 			rec: newRecord(Mmap, unix.SYS_MMAP, 0x7f0000000000, "/lib/libc.so.6", uint64(0x7f0000000000), uint64(4096),
 				uint32(unix.PROT_READ|unix.PROT_EXEC), uint32(unix.MAP_PRIVATE|unix.MAP_DENYWRITE), int32(3), uint64(0x1000)),
@@ -375,7 +408,7 @@ func TestParseKeepsRawValues(t *testing.T) {
 }
 
 func TestParseRejectsInvalidRecords(t *testing.T) {
-	for _, typ := range []Type{Unknown, unix.SYS_READ, MaxEvent, Type(ebpf.RecordProcess), Type(ebpf.RecordThread), 1<<16 - 1} {
+	for _, typ := range []Type{Unknown, unix.SYS_READ, DNSLookup - 1, MaxEvent, Type(ebpf.RecordProcess), Type(ebpf.RecordThread), 1<<16 - 1} {
 		require.Errorf(t, (&Event{}).Parse(newRecord(typ, 0, 0).Decode(t), ebpf.NewClock()), "type %d", typ)
 	}
 	for _, typ := range AllTypes() {
@@ -445,6 +478,8 @@ func TestCursorErrorIsSticky(t *testing.T) {
 		"U64":   func(c *Cursor) any { return c.U64() },
 		"Bytes": func(c *Cursor) any { return c.Bytes(2) },
 		"Strs":  func(c *Cursor) any { return c.Strs() },
+
+		"DNSAnswers": func(c *Cursor) any { return c.DNSAnswers() },
 	}
 	r := newRecord(Openat, 0, 0, []byte{1}).Decode(t)
 	for name, read := range reads {
@@ -463,11 +498,17 @@ func TestCursorErrorIsSticky(t *testing.T) {
 	assert.Empty(t, c.Strs())
 	require.ErrorIs(t, c.Err(), ErrShortBuffer)
 
+	// the second answer exceeds the sequence, but not the record
+	c = NewCursor(newRecord(DNSLookup, 0, 0, uint16(11), uint16(16), uint16(1), "a", uint16(16), uint16(5), "hello").Decode(t), ebpf.ParamsOffset)
+	assert.Empty(t, c.DNSAnswers())
+	require.ErrorIs(t, c.Err(), ErrShortBuffer)
+
 	require.ErrorIs(t, NewCursor(r, r.Header.Len+1).Err(), ErrShortBuffer)
 }
 
 func FuzzParse(f *testing.F) {
 	f.Add(execveRecord().Encode())
+	f.Add(dnsRecord().Encode())
 	f.Add(openatRecord().Encode())
 	f.Add(newRecord(Connect, unix.SYS_CONNECT, 0, uint16(unix.AF_UNIX), "/run/x", int32(3)).Encode())
 	f.Add(newRecord(Accept, unix.SYS_ACCEPT, 4, uint16(unix.AF_INET), []byte{1, 2, 3, 4}, uint16(1), []byte{1, 2, 3, 4}, uint16(2), "", int32(3), uint32(0)).Encode())

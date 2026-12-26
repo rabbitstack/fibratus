@@ -120,6 +120,9 @@ type compiler struct {
 
 // addFilter compiles the approvers of an event type.
 func (c *compiler) addFilter(typ uint16, approvers []Approver) error {
+	if len(approvers) == 0 {
+		return nil
+	}
 	if typ >= maxEventType {
 		return fmt.Errorf("the type exceeds %d", maxEventType-1)
 	}

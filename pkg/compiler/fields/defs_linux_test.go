@@ -38,6 +38,7 @@ func TestFields(t *testing.T) {
 	require.True(t, IsField(string(FilePathTarget)))
 	require.True(t, IsField(string(NetDIP)))
 	require.True(t, IsField(string(NetFamily)))
+	require.True(t, IsField(string(DNSName)))
 	require.True(t, IsField(string(MemBaseAddress)))
 	require.True(t, IsField(string(MemMmapFlags)))
 	require.True(t, IsField(string(ThreadTID)))
@@ -61,7 +62,7 @@ func TestExcludesWindowsOnlyFields(t *testing.T) {
 	unavailable := []Field{
 		PsSID, PsDomain, PsIsWOW64Field, PsPeNumSections,
 		RegistryPath, PeEntrypoint, ImagePath, ModulePath, DllPath,
-		DNSName, FileObject, FileOperation, FileIsDLL,
+		DNSOptions, FileObject, FileOperation, FileIsDLL,
 		MemPageType, MemAllocType, MemProtectionMask, ThreadTEB,
 		EvtIsDirectSyscall, EvtIsIndirectSyscall,
 	}

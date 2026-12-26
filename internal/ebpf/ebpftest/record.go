@@ -32,6 +32,15 @@ import (
 // program arguments.
 type Strs []string
 
+// DNSAnswers is a sequence of DNS records preceded by its size.
+type DNSAnswers []DNSAnswer
+
+// DNSAnswer is the type and the data of a DNS record.
+type DNSAnswer struct {
+	Type uint16
+	Data string
+}
+
 // Image describes what a process is running.
 type Image struct {
 	Exe          string
@@ -127,6 +136,13 @@ func appendParams(b []byte, pars ...any) []byte {
 			var blob []byte
 			for _, s := range v {
 				blob = append(append(blob, s...), 0)
+			}
+			b = append(le.AppendUint16(b, uint16(len(blob))), blob...)
+		case DNSAnswers:
+			var blob []byte
+			for _, a := range v {
+				blob = le.AppendUint16(blob, a.Type)
+				blob = append(le.AppendUint16(blob, uint16(len(a.Data))), a.Data...)
 			}
 			b = append(le.AppendUint16(b, uint16(len(blob))), blob...)
 		default:

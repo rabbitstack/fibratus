@@ -168,6 +168,15 @@ func killRecord(pid uint32, start uint64, comm string) ebpftest.Record {
 	return newRecord(event.Kill, pid, 1, start, comm, int32(1), int32(0))
 }
 
+func lookupRecord(pid uint32, start uint64, comm string) ebpftest.Record {
+	return newRecord(event.DNSLookup, pid, 1, start, comm, lookupParams...)
+}
+
+var lookupParams = []any{
+	"example.org", uint16(1), uint16(unix.AF_INET), []byte{127, 0, 0, 53}, uint16(53), []byte{127, 0, 0, 1}, uint16(40000),
+	int32(3), ebpftest.DNSAnswers{},
+}
+
 func chdirRecord(pid uint32, start uint64, cwd string) ebpftest.Record {
 	return newRecord(event.Chdir, pid, 1, start, "", cwd)
 }
@@ -250,6 +259,7 @@ func TestEnabledTypes(t *testing.T) {
 
 	t.Run("everything", func(t *testing.T) {
 		p, _ := newTestProbe(t, testConfig())
+		p.dnsCgroup = "/sys/fs/cgroup"
 		var all []event.Type
 		for _, typ := range event.AllTypes() {
 			if !typ.OnlyState() {
@@ -257,6 +267,10 @@ func TestEnabledTypes(t *testing.T) {
 			}
 		}
 		assert.ElementsMatch(t, all, enabled(p))
+
+		p.dnsCgroup = ""
+		all = slices.DeleteFunc(all, func(typ event.Type) bool { return typ == event.DNSLookup })
+		assert.ElementsMatch(t, all, enabled(p), "lookups can't be observed without a control group")
 	})
 
 	t.Run("disabled by config", func(t *testing.T) {
@@ -454,6 +468,38 @@ func TestIdentityFollowsMainThread(t *testing.T) {
 	assert.Equal(t, uint32(100), find(t, p, testPID).GID)
 }
 
+// A lookup is reported when the reply arrives. In the meantime, the process may have
+// executed another program, changed its credentials or exited.
+func TestLateLookup(t *testing.T) {
+	p, f := newTestProbe(t, testConfig())
+	h := &recorder{}
+	p.AddEventHandler(h)
+	f.baseline = []ebpftest.Record{procRecord(testPID, 1, second, "curl", "/bin/curl", "/", "curl")}
+	setuid := killRecord(testPID, second, "curl")
+	setuid.Task.UID = 1000
+
+	run(t, p, f,
+		setuid,
+		lookupRecord(testPID, second, "curl"),
+		execRecord(testPID, 1, second, "true", "/bin/true", "/", "true"),
+		lookupRecord(testPID, second, "curl"),
+		after(1, exitRecord(testPID, second, "true", 0)),
+		after(1, lookupRecord(testPID, second, "true")),
+		lookupRecord(testPID+1, second, "nc"),
+	)
+
+	events := h.all()
+	require.Len(t, events, 7)
+	assert.Equal(t, uint32(1000), events[1].PS.UID)
+	assert.Equal(t, "/bin/curl", events[1].GetParamAsString(params.Exe))
+	assert.Equal(t, "/bin/curl", events[3].GetParamAsString(params.Exe))
+	assert.Equal(t, "/bin/true", events[5].GetParamAsString(params.Exe))
+
+	// nobody knows whether this one is still running
+	assert.Equal(t, "nc", events[6].PS.Name)
+	assert.Zero(t, p.psnap.Size())
+}
+
 func mmapRecord(pid uint32, addr int64, size uint64, fd int32, flags uint32, path string) ebpftest.Record {
 	r := newRecord(event.Mmap, pid, 1, second, "app", path, uint64(addr), size, uint32(unix.PROT_READ), flags, fd, uint64(0))
 	r.Header.Ret = addr
@@ -584,6 +630,14 @@ type kernelModel struct {
 	procs map[uint32]*modelProc
 	// exits holds the time at which the last process with the identifier exited
 	exits map[uint32]uint64
+	// lookups wait for a reply
+	lookups []modelLookup
+}
+
+// modelLookup is a DNS lookup of the process in the state it had then.
+type modelLookup struct {
+	proc modelProc
+	rec  ebpftest.Record
 }
 
 type modelProc struct {
@@ -659,7 +713,7 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 	proc := k.procs[pids[k.rnd.IntN(len(pids))]]
 	id := testPID + uint32(k.rnd.IntN(modelIDs))
 
-	switch k.rnd.IntN(9) {
+	switch k.rnd.IntN(10) {
 	case 0, 1:
 		if k.owner(id) != nil {
 			break
@@ -711,6 +765,16 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 			}
 		}
 		return proc, k.record(proc, event.Exit)
+	case 8:
+		k.lookups = append(k.lookups, modelLookup{*proc, k.record(proc, event.DNSLookup, lookupParams...)})
+		if len(k.lookups) < 5 {
+			break
+		}
+		// the reply to an earlier query arrives
+		done := k.lookups[0]
+		k.lookups = k.lookups[1:]
+		done.rec.Header.Timestamp = k.now
+		return &done.proc, done.rec
 	}
 	proc.uid, proc.uidAt, proc.uidUnsure = uint32(k.rnd.IntN(3)), k.now, false
 	return proc, k.record(proc, event.Kill, int32(1), int32(0))
@@ -810,6 +874,7 @@ func newConvergenceTest(t *testing.T, seed uint64) (*kernelModel, *Probe, func(e
 	for _, proc := range k.procs {
 		proc.creatorUnsure = true
 	}
+	k.lookups = nil
 	return k, p, func(rec ebpftest.Record) *event.Event {
 		evt := &event.Event{}
 		require.NoError(t, p.parse(evt, rec.Decode(t)))
@@ -882,7 +947,9 @@ func TestStateConvergesAfterLoss(t *testing.T) {
 				if stale {
 					return
 				}
-				require.Emptyf(t, k.diff(proc, evt.PS), "%s at %d", evt.Type, k.now)
+				if evt.Type != event.DNSLookup {
+					require.Emptyf(t, k.diff(proc, evt.PS), "%s at %d", evt.Type, k.now)
+				}
 				k.verify(t, p)
 			}
 			for range 3000 {

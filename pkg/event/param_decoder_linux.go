@@ -23,9 +23,11 @@ package event
 import (
 	"errors"
 	"fmt"
+	"net"
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
@@ -157,6 +159,49 @@ func (c *Cursor) Strs() []string {
 	return s
 }
 
+// The types of the DNS records whose data is an address. All others have text.
+const (
+	dnsTypeA    = 1
+	dnsTypeAAAA = 28
+)
+
+// DNSAnswers reads the data of a sequence of DNS records preceded by its uint16 size.
+func (c *Cursor) DNSAnswers() []string {
+	n := c.U16()
+	if !c.need(n) {
+		return nil
+	}
+	var answers []string
+	records := Cursor{r: c.r, off: c.off, size: c.off + n}
+	for records.Remaining() > 0 {
+		typ := records.U16()
+		data := records.Bytes(records.U16())
+		if records.Err() != nil {
+			c.fail()
+			return nil
+		}
+		switch typ {
+		case dnsTypeA, dnsTypeAAAA:
+			answers = append(answers, net.IP(data).String())
+		default:
+			answers = append(answers, printable(data))
+		}
+	}
+	c.off += n
+	return answers
+}
+
+// printable returns the text without control characters. It comes from the network, so
+// it must not be able to mess with the terminals and logs it ends up in.
+func printable(text []byte) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, string(text))
+}
+
 // Release drops the reference to the record so a pooled cursor does not
 // keep the event buffer alive.
 func (c *Cursor) Release() { *c = Cursor{} }
@@ -270,6 +315,10 @@ func (d *ParamDecoder) read(format params.WireFormat) params.Value {
 		switch c.family {
 		case unix.AF_INET, unix.AF_INET6:
 			return params.U16(c.U16())
+		}
+	case params.WireDNSAnswers:
+		if answers := c.DNSAnswers(); len(answers) > 0 {
+			return params.StrSlice(answers)
 		}
 	}
 	return params.Value{}

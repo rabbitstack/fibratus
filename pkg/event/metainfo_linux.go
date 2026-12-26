@@ -28,8 +28,8 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 )
 
-// table is indexed by the event type. The entries of the syscalls without an
-// event are empty.
+// table is indexed by the event type. The entries of the numbers without an event are
+// empty.
 var table = [MaxEvent]Info{
 	Execve:         {Name: "execve", Category: Process, Source: SchedTracepoint, Description: "Executes a program", Params: params.ExecveDescriptor},
 	Exit:           {Name: "exit", Category: Process, Source: SchedTracepoint, Description: "Exit all threads in a process", Params: params.ExitDescriptor},
@@ -46,6 +46,7 @@ var table = [MaxEvent]Info{
 	Dup:            {Name: "dup", Category: File, Source: RawSyscallTracepoint, Description: "Duplicates a file descriptor", Params: params.DupDescriptor},
 	Connect:        {Name: "connect", Category: Network, Source: RawSyscallTracepoint, Description: "Initiates a socket connection", Params: params.ConnectDescriptor},
 	Accept:         {Name: "accept", Category: Network, Source: RawSyscallTracepoint, Description: "Accepts a socket connection", Params: params.AcceptDescriptor},
+	DNSLookup:      {Name: "dns", Category: Network, Subcategory: DNS, Source: CgroupHook, Description: "Looks up a name in the DNS", Params: params.DNSDescriptor},
 	Mmap:           {Name: "mmap", Category: Memory, Source: RawSyscallTracepoint, Description: "Maps files or devices into memory", Params: params.MmapDescriptor},
 	ProcessVMRead:  {Name: "process_vm_read", Category: Memory, Source: RawSyscallTracepoint, Description: "Reads memory from another process", Params: params.ProcessVMDescriptor},
 	ProcessVMWrite: {Name: "process_vm_write", Category: Memory, Source: RawSyscallTracepoint, Description: "Writes memory into another process", Params: params.ProcessVMDescriptor},

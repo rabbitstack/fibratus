@@ -69,7 +69,8 @@ type Probe struct {
 	HookFuncName string
 
 	// CGroupPath is the cgroup v2 directory that cgroup programs attach to.
-	// They see the traffic of all its descendants.
+	// They see the traffic of all its descendants. It defaults to the one in the
+	// options of the manager.
 	CGroupPath string
 
 	// TailCalls lists the routes that lead to the function. Such a probe has no
@@ -88,12 +89,14 @@ type Probe struct {
 	iterMu sync.Mutex
 }
 
-// hook is what the section says about the place the program attaches to.
+// hook is the place the program attaches to. Apart from the control group, it is given
+// by the section.
 type hook struct {
 	typ        ebpf.ProgramType
 	attachType ebpf.AttachType
 	attachTo   string
 	section    string
+	cgroup     string
 }
 
 // init binds the probe to the loaded programs and maps.
@@ -168,7 +171,7 @@ func (p *Probe) newLink() (link.Link, error) {
 			return link.Kretprobe(symbol, p.program, nil)
 		}
 	case ebpf.CGroupSKB, ebpf.CGroupSock, ebpf.CGroupSockAddr:
-		return link.AttachCgroup(link.CgroupOptions{Path: p.CGroupPath, Attach: p.hook.attachType, Program: p.program})
+		return link.AttachCgroup(link.CgroupOptions{Path: p.hook.cgroup, Attach: p.hook.attachType, Program: p.program})
 	}
 	return nil, fmt.Errorf("unsupported section %s", p.hook.section)
 }

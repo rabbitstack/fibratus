@@ -65,7 +65,9 @@ func startManager(tb testing.TB, ring ebpf.RingBufferOptions, reportSensor bool,
 		Probes:      All(),
 		RingBuffers: []*ebpf.RingBuffer{{Name: EventsRingBuffer, RingBufferOptions: ring}},
 	}
-	opts, err := Options()
+	cgroup, err := kernel.TopCgroup()
+	require.NoError(tb, err)
+	opts, err := Options(cgroup.Path)
 	require.NoError(tb, err)
 	opts.Constants = map[string]any{ReportSensor: reportSensor}
 	require.NoError(tb, m.Init(bytes.NewReader(bytecode.Probe), opts))

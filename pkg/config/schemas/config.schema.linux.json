@@ -247,6 +247,9 @@
         "enable-mem": {
           "type": "boolean"
         },
+        "enable-dns": {
+          "type": "boolean"
+        },
         "blacklist": {
           "type": "object",
           "properties": {
@@ -268,6 +271,7 @@
                   "dup",
                   "connect",
                   "accept",
+                  "dns",
                   "mmap",
                   "memfd_create",
                   "process_vm_read",

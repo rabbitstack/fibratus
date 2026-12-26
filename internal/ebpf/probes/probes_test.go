@@ -69,21 +69,21 @@ func TestProbesMatchObject(t *testing.T) {
 }
 
 // The kernel skips a program for whoever preempts it, see c/helpers/preempt.h. Programs
-// that sleep or jump to another one are unable to disable preemption.
+// that sleep or jump to another one are unable to disable preemption, and the ones
+// attached to a control group are never skipped.
 func TestProgramsDisablePreemption(t *testing.T) {
 	for name, prog := range loadObject(t).Programs {
-		unable := prog.Flags&unix.BPF_F_SLEEPABLE != 0
+		exempt := prog.Flags&unix.BPF_F_SLEEPABLE != 0 || slices.Contains(dnsHooks, name)
 		called := make(map[string]bool)
 		for _, ins := range prog.Instructions {
 			switch {
 			case ins.IsKfuncCall():
 				called[ins.Reference()] = true
 			case ins.IsBuiltinCall() && ins.Constant == int64(asm.FnTailCall):
-				unable = true
+				exempt = true
 			}
 		}
-		if unable {
-			assert.Empty(t, called, name)
+		if exempt && len(called) == 0 {
 			continue
 		}
 		// the programs don't load on older kernels if they call any others
@@ -110,9 +110,9 @@ func TestSelectors(t *testing.T) {
 	assert.Contains(t, pairs(unix.SYS_RMDIR), pair("sys_unlinkat"))
 	assert.Equal(t, lifecycle, pairs(unix.SYS_READ), "there is no event for the syscall")
 
-	// The selectors have to refer to the declared probes, and reach all of them.
-	// The one that identifies the sensor runs on demand.
-	selected := map[ebpf.ProbeIdentificationPair]bool{IdentifySensor: true}
+	// The selectors have to refer to the declared probes, and reach all of them except
+	// for the ones that run on demand.
+	selected := map[ebpf.ProbeIdentificationPair]bool{IdentifySensor: true, ExpireLookups: true}
 	for typ := range selectors {
 		for _, id := range pairs(typ) {
 			selected[id] = true

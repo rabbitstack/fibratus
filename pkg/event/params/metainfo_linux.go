@@ -43,6 +43,7 @@ const (
 	WireFamily                       // uint16 address family, which determines the format of the IPs and ports
 	WireIP                           // 4 or 16 bytes, absent if the family has no IPs
 	WirePort                         // uint16 in host byte order, absent if the family has no IPs
+	WireDNSAnswers                   // uint16 size prefix + records, each of which has a uint16 type and uint16 size
 )
 
 // ParamInfo describes the event parameter.
@@ -69,9 +70,9 @@ type ParamInfo struct {
 // order the eBPF programs store them. The parameters that are appended from the
 // process state are listed at the end.
 
-// SyscallCommonDescriptor represents the parameters shared by all events. They
-// come from the header and the task context, which precede the event buffer.
-var SyscallCommonDescriptor = []ParamInfo{
+// CommonDescriptor represents the parameters shared by all events. They come from the
+// header and the task context, which precede the event buffer.
+var CommonDescriptor = []ParamInfo{
 	{Name: ProcessID, Type: PID, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Header.PID) }},
 	{Name: ThreadID, Type: TID, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Header.TID) }},
 	{Name: ProcessParentID, Type: PID, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Header.PPID) }},
@@ -80,13 +81,6 @@ var SyscallCommonDescriptor = []ParamInfo{
 	{Name: GID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.GID) }},
 	{Name: EUID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.EUID) }},
 	{Name: EGID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.EGID) }},
-	{Name: SyscallID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value {
-		if rec.Header.Syscall == 0 {
-			return Value{}
-		}
-		return U32(uint32(rec.Header.Syscall))
-	}},
-	{Name: Retval, Type: Int64, FromRecord: func(rec *ebpf.EventRecord) Value { return I64(rec.Header.Ret) }},
 	{Name: StartBootTime, Type: Uint64, FromRecord: func(rec *ebpf.EventRecord) Value { return U64(rec.Task.StartBootTime) }},
 	{Name: Truncated, Type: Flags32, Flags: TruncatedFlags, FromRecord: func(rec *ebpf.EventRecord) Value {
 		flags := rec.Header.Flags & (ebpf.FlagTruncated | ebpf.FlagUnreadable)
@@ -96,6 +90,21 @@ var SyscallCommonDescriptor = []ParamInfo{
 		return U32(uint32(flags))
 	}},
 }
+
+// SyscallCommonDescriptor represents the parameters shared by all events that go by the
+// number of a syscall. The kernel can also cause some of them on its own.
+var SyscallCommonDescriptor = slices.Concat(
+	CommonDescriptor,
+	[]ParamInfo{
+		{Name: SyscallID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value {
+			if rec.Header.Syscall == 0 {
+				return Value{}
+			}
+			return U32(uint32(rec.Header.Syscall))
+		}},
+		{Name: Retval, Type: Int64, FromRecord: func(rec *ebpf.EventRecord) Value { return I64(rec.Header.Ret) }},
+	},
+)
 
 // newDescriptor is the return value of the syscalls that create a descriptor.
 func newDescriptor(rec *ebpf.EventRecord) Value {
@@ -276,6 +285,25 @@ var AcceptDescriptor = slices.Concat(
 		{Name: FD, Type: Int64, WireFormat: WireOptI32},
 		{Name: SockFlags, Type: Flags32, WireFormat: WireU32, Flags: SocketFlags, Optional: true},
 		{Name: NewFD, Type: Int64, FromRecord: newDescriptor},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+// DNSDescriptor represents the parameters schema for DNS lookups. The destination is the
+// server. If it doesn't reply, there is no response code.
+var DNSDescriptor = slices.Concat(
+	CommonDescriptor,
+	[]ParamInfo{
+		{Name: DNSName, Type: String, WireFormat: WireString},
+		{Name: DNSRR, Type: Enum, WireFormat: WireU16, Enum: DNSRecordTypes},
+		{Name: SockFamily, Type: Enum, WireFormat: WireFamily, Enum: SocketFamilies},
+		{Name: NetDIP, Type: IP, WireFormat: WireIP},
+		{Name: NetDport, Type: Port, WireFormat: WirePort},
+		{Name: NetSIP, Type: IP, WireFormat: WireIP},
+		{Name: NetSport, Type: Port, WireFormat: WirePort},
+		{Name: DNSRcode, Type: Enum, WireFormat: WireOptI32, Enum: DNSResponseCodes},
+		{Name: DNSAnswers, Type: Slice, WireFormat: WireDNSAnswers},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},

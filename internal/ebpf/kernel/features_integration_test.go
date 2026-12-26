@@ -21,10 +21,12 @@
 package kernel
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 // TestRequirementsAreMet asserts that the host satisfies the runtime contract
@@ -33,6 +35,21 @@ import (
 func TestRequirementsAreMet(t *testing.T) {
 	t.Logf("kernel %s", Host())
 	require.NoError(t, CheckRequirements())
+}
+
+func TestCgroupIsAccessible(t *testing.T) {
+	group, err := TopCgroup()
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(group.Path, "cgroup.controllers"))
+	assert.Equal(t, inInitialCgroupNamespace(t), group.IsRoot)
+}
+
+// inInitialCgroupNamespace compares the namespace with the one the kernel boots with.
+func inInitialCgroupNamespace(t *testing.T) bool {
+	t.Helper()
+	var ns unix.Stat_t
+	require.NoError(t, unix.Stat("/proc/self/ns/cgroup", &ns))
+	return ns.Ino == 0xeffffffb
 }
 
 func TestHasStructMember(t *testing.T) {

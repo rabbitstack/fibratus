@@ -130,8 +130,6 @@ const (
 	// NetDIPNames is the field that denotes the destination IP address names.
 	NetDIPNames = "dip_names"
 
-	// DNSName is the field that represents the DNS query name
-	DNSName = "name"
 	// DNSRR is the field that represents the DNS record type
 	DNSRR = "rr"
 	// DNSOpts is the field that represents the DNS options

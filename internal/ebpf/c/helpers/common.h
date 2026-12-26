@@ -61,6 +61,15 @@
 #define AF_UNIX 1
 #define AF_INET 2
 #define AF_INET6 10
+#define AF_NETLINK 16
+
+#define ETH_P_IP 0x0800
+#define ETH_P_IPV6 0x86dd
+
+/* IPv6 extension headers */
+#define NEXTHDR_HOP 0
+#define NEXTHDR_ROUTING 43
+#define NEXTHDR_DEST 60
 
 #define CLONE_VM 0x00000100
 #define CLONE_VFORK 0x00004000

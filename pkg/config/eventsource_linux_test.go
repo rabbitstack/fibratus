@@ -57,6 +57,7 @@ func TestValidateEventSource(t *testing.T) {
   enable-fileio: true
   enable-net: true
   enable-mem: true
+  enable-dns: true
   blacklist:
     images:
       - systemd
@@ -71,8 +72,8 @@ func TestValidateEventSource(t *testing.T) {
 }
 
 func TestEventSourceIsFieldEnabled(t *testing.T) {
-	flds := []fields.Field{fields.NetDport, fields.FilePath, fields.MountTarget, fields.MemBaseAddress, fields.MemfdName}
-	c := &EventSourceConfig{EnableNetEvents: true, EnableFileIOEvents: true, EnableMemEvents: true}
+	flds := []fields.Field{fields.NetDport, fields.DNSName, fields.FilePath, fields.MountTarget, fields.MemBaseAddress, fields.MemfdName}
+	c := &EventSourceConfig{EnableNetEvents: true, EnableFileIOEvents: true, EnableMemEvents: true, EnableDNSEvents: true}
 	for _, f := range flds {
 		require.True(t, c.IsFieldEnabled(f), f)
 	}
@@ -81,4 +82,7 @@ func TestEventSourceIsFieldEnabled(t *testing.T) {
 		require.False(t, c.IsFieldEnabled(f), f)
 	}
 	require.True(t, c.IsFieldEnabled(fields.PsName))
+
+	c = &EventSourceConfig{EnableDNSEvents: true}
+	require.True(t, c.IsFieldEnabled(fields.NetDIP), "the address of the DNS server")
 }

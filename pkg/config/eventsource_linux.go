@@ -31,6 +31,7 @@ const (
 	enableFileIOEvents = "eventsource.enable-fileio"
 	enableNetEvents    = "eventsource.enable-net"
 	enableMemEvents    = "eventsource.enable-mem"
+	enableDNSEvents    = "eventsource.enable-dns"
 )
 
 // EventSourceConfig stores different configuration options for fine-tuning the event source.
@@ -40,12 +41,14 @@ type EventSourceConfig struct {
 	EnableFileIOEvents bool `json:"enable-fileio" yaml:"enable-fileio"`
 	EnableNetEvents    bool `json:"enable-net" yaml:"enable-net"`
 	EnableMemEvents    bool `json:"enable-mem" yaml:"enable-mem"`
+	EnableDNSEvents    bool `json:"enable-dns" yaml:"enable-dns"`
 }
 
 func (c *EventSourceConfig) AddFlags(flags *pflag.FlagSet) {
 	flags.Bool(enableFileIOEvents, true, "Determines whether file events are collected")
 	flags.Bool(enableNetEvents, true, "Determines whether network events are collected")
 	flags.Bool(enableMemEvents, true, "Determines whether memory events are collected")
+	flags.Bool(enableDNSEvents, true, "Determines whether DNS events are collected")
 	flags.StringSlice(excludedEvents, nil, "A list of event names to drop")
 	flags.StringSlice(excludedProcesses, nil, "A list of image names to drop")
 }
@@ -54,6 +57,7 @@ func (c *EventSourceConfig) initFromViper(v *viper.Viper) {
 	c.EnableFileIOEvents = v.GetBool(enableFileIOEvents)
 	c.EnableNetEvents = v.GetBool(enableNetEvents)
 	c.EnableMemEvents = v.GetBool(enableMemEvents)
+	c.EnableDNSEvents = v.GetBool(enableDNSEvents)
 	c.ExcludedEvents = v.GetStringSlice(excludedEvents)
 	c.ExcludedProcesses = v.GetStringSlice(excludedProcesses)
 	c.Init()
@@ -64,7 +68,10 @@ func (c *EventSourceConfig) initFromViper(v *viper.Viper) {
 func (c *EventSourceConfig) IsFieldEnabled(f fields.Field) bool {
 	switch {
 	case f.IsNetworkField():
-		return c.EnableNetEvents
+		// the lookups tell which address the server has
+		return c.EnableNetEvents || c.EnableDNSEvents
+	case f.IsDNSField():
+		return c.EnableDNSEvents
 	case f.IsFileField(), f.IsMountField():
 		return c.EnableFileIOEvents
 	case f.IsMemField(), f.IsMemfdField():

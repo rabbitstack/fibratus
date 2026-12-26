@@ -13,6 +13,8 @@
 #include <definitions/events.h>
 #include <definitions/vmlinux.h>
 
+/* Only the events named after a syscall have approvers. */
+#define APPROVER_FILTERS 512        /* power of two */
 #define APPROVER_NUMBER_TABLES 32   /* power of two */
 #define APPROVER_NUMBER_RANGES 128  /* power of two */
 #define APPROVER_FLAG_TABLES 4      /* power of two */
@@ -98,7 +100,7 @@ struct approver_output
 
 struct approver_table
 {
-  struct approver_filter filters[MAX_EVENT_TYPE];
+  struct approver_filter filters[APPROVER_FILTERS];
   struct approver_range numbers[APPROVER_NUMBER_TABLES]
                                [APPROVER_NUMBER_RANGES];
   u64 flags[APPROVER_FLAG_TABLES][4][256]; /* by the four bytes of the mask */

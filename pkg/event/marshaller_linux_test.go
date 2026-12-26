@@ -59,6 +59,10 @@ func TestMarshalJSONParamsAndState(t *testing.T) {
 	assert.Equal(t, "bash -l", decoded.PS["cmdline"])
 	assert.NotEmpty(t, decoded.TS)
 
+	require.NoError(t, json.Unmarshal(parse(t, dnsRecord()).MarshalJSON(), &decoded))
+	assert.Equal(t, []any{"www.example.org", "1.2.3.4"}, decoded.Params["answers"])
+	assert.Equal(t, "NOERROR", decoded.Params["rcode"])
+
 	var nilEvent *Event
 	assert.Empty(t, nilEvent.MarshalJSON())
 }

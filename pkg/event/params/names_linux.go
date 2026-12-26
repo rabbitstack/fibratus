@@ -67,6 +67,9 @@ const (
 	SockFlags = "sock_flags"
 	// SockPath is the filesystem path of an AF_UNIX socket.
 	SockPath = "sock_path"
+	// DNSName is the name that is looked up in the DNS. All events have the name of the
+	// process, so the one that is used on Windows is taken.
+	DNSName = "dns_name"
 	// MmapFlags is the raw mmap flags bitmask.
 	MmapFlags = "mmap_flags"
 	// MmapOffset is the file offset of a memory mapping.

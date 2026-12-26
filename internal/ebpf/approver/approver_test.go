@@ -122,6 +122,18 @@ func TestCompileUnrestricted(t *testing.T) {
 	}
 }
 
+func TestIsFiltered(t *testing.T) {
+	table, err := approver.Compile(map[uint16][]approver.Approver{
+		openat: {{number(approver.Retval, 0)}},
+		1:      {{}, {number(approver.Retval, 0)}},
+		1024:   nil,
+	})
+	require.NoError(t, err)
+	assert.True(t, table.IsFiltered(openat))
+	assert.False(t, table.IsFiltered(1), "one of the approvers accepts everything")
+	assert.False(t, table.IsFiltered(1024))
+}
+
 func TestCompileErrors(t *testing.T) {
 	_, err := approver.Compile(map[uint16][]approver.Approver{1024: {{number(approver.Retval, 0)}}})
 	assert.ErrorContains(t, err, "exceeds")

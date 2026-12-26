@@ -300,9 +300,5 @@ func init() {
 	fields[MemPageType] = FieldInfo{MemPageType, "page type of the allocated region", params.Enum, []string{"mem.type = 'PRIVATE'"}, nil, nil}
 	fields[MemProtection] = FieldInfo{MemProtection, "allocated region protection type", params.Enum, []string{"mem.protection = 'READWRITE'"}, nil, nil}
 	fields[MemProtectionMask] = FieldInfo{MemProtectionMask, "allocated region protection in mask notation", params.Enum, []string{"mem.protection.mask = 'RWX'"}, nil, nil}
-	fields[DNSName] = FieldInfo{DNSName, "dns query name", params.String, []string{"dns.name = 'example.org'"}, nil, nil}
-	fields[DNSRR] = FieldInfo{DNSRR, "dns resource record type", params.String, []string{"dns.rr = 'AA'"}, nil, nil}
 	fields[DNSOptions] = FieldInfo{DNSOptions, "dns query options", params.Flags64, []string{"dns.options in ('ADDRCONFIG', 'DUAL_ADDR')"}, nil, nil}
-	fields[DNSRcode] = FieldInfo{DNSRR, "dns response status", params.String, []string{"dns.rcode = 'NXDOMAIN'"}, nil, nil}
-	fields[DNSAnswers] = FieldInfo{DNSAnswers, "dns response answers", params.Slice, []string{"dns.answers in ('o.lencr.edgesuite.net', 'a1887.dscq.akamai.net')"}, nil, nil}
 }

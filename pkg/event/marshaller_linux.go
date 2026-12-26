@@ -61,6 +61,8 @@ func (e *Event) MarshalJSON() []byte {
 			pars[par.Name()] = v.Uint16()
 		case params.Bool:
 			pars[par.Name()] = v.Bool()
+		case params.Slice:
+			pars[par.Name()] = v.StrSlice()
 		default:
 			pars[par.Name()] = par.String()
 		}

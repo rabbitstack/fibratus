@@ -57,6 +57,8 @@ enum event_type
   EVT_PROCESS_VM_WRITE = NR_PROCESS_VM_WRITEV,
   EVT_MEMFD_CREATE     = NR_MEMFD_CREATE,
 
+  EVT_DNS = 1024, /* DNS lookup, no matter which syscalls it takes */
+
   EVT_TASK_PROCESS = 2048, /* task iterator: running process */
   EVT_TASK_THREAD  = 2049, /* task iterator: thread of a process */
 } __attribute__((packed));
@@ -64,7 +66,7 @@ enum event_type
 _Static_assert(sizeof(enum event_type) == sizeof(u16), "event_type size");
 
 /* Exceeds the numbers of all events, apart from the ones of the iterator. */
-#define MAX_EVENT_TYPE 512
+#define MAX_EVENT_TYPE 1025
 
 enum event_flags
 {

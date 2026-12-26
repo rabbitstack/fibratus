@@ -19,6 +19,10 @@ eventsource:
   # Collects connect and accept.
   enable-net: true
 
+  # Collects dns, which reports the lookups of all processes along with the answers.
+  # It requires the cgroup v2 hierarchy to be mounted.
+  enable-dns: true
+
   # Collects mmap, memfd_create, process_vm_read, and process_vm_write.
   enable-mem: true
 

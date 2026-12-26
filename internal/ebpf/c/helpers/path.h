@@ -156,7 +156,7 @@ static __always_inline u32 path__resolve(struct arena *arena,
     .root   = mnt ? BPF_CORE_READ(mnt, mnt_root) : NULL,
     .mount  = mount__of(mnt),
     .slot   = arena->slot,
-    .pos    = PATH_BUF_LEN - 1,
+    .pos    = PATH_BUF_LEN - 1 + zero,
   };
   u32 start;
 

@@ -86,7 +86,7 @@ func TestWindowsOnlyFieldEvaluatorsUnavailable(t *testing.T) {
 		`mem.type = 'PRIVATE'`,
 		`mem.alloc = 'COMMIT'`,
 		`handle.name = 'mutant'`,
-		`dns.name = 'example.org'`,
+		`dns.options in ('ADDRCONFIG')`,
 		`evt.is_direct_syscall = true`,
 	} {
 		t.Run(expr, func(t *testing.T) {
@@ -94,6 +94,34 @@ func TestWindowsOnlyFieldEvaluatorsUnavailable(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+func TestDNSFieldEvaluatorsLinux(t *testing.T) {
+	evt := newEvent(event.DNSLookup, map[string]params.Value{
+		params.DNSName:    params.Str("Example.org"),
+		params.DNSRR:      params.U16(28),
+		params.DNSRcode:   params.I64(0),
+		params.DNSAnswers: params.StrSlice([]string{"www.example.org", "2606:2800:220:1::1"}),
+		params.SockFamily: params.U16(unix.AF_INET),
+		params.NetDIP:     params.IPv4LE(0x08080808),
+		params.NetDport:   params.U16(53),
+	})
+	runFieldTests(t, evt, []fieldTest{
+		{`evt.name = 'dns' and evt.category = 'network'`, true},
+		{`dns.name ~= 'example.org'`, true},
+		{`dns.name imatches '*.example.org'`, false},
+		{`dns.rr = 'AAAA'`, true},
+		{`dns.rcode = 'NOERROR'`, true},
+		{`dns.answers in ('2606:2800:220:1::1')`, true},
+		{`dns.answers endswith '.org'`, true},
+		{`net.dip = 8.8.8.8 and net.dport = 53`, true},
+	})
+
+	unanswered := newEvent(event.DNSLookup, map[string]params.Value{params.DNSName: params.Str("example.org")})
+	runFieldTests(t, unanswered, []fieldTest{
+		{`dns.rcode = ''`, true},
+		{`dns.answers in ('')`, false},
+	})
 }
 
 func TestProcessFieldEvaluatorsLinux(t *testing.T) {
@@ -395,6 +423,7 @@ func TestEveryLinuxEventType(t *testing.T) {
 		event.Dup:            {map[string]params.Value{params.NewFD: params.I64(int64(2))}, `file.fd.target = 2`},
 		event.Connect:        {map[string]params.Value{params.NetDport: params.U16(uint16(443))}, `net.dport = 443`},
 		event.Accept:         {map[string]params.Value{params.NetSport: params.U16(uint16(80))}, `net.sport = 80`},
+		event.DNSLookup:      {str(params.DNSName, "example.org"), `dns.name = 'example.org'`},
 		event.Mmap:           {map[string]params.Value{params.MemRegionSize: params.U64(uint64(4096))}, `mem.size = 4096`},
 		event.MemfdCreate:    {str(params.MemfdName, "x"), `memfd.name = 'x'`},
 		event.ProcessVMRead:  {map[string]params.Value{params.TargetProcessID: params.I32(int32(9))}, `mem.target.pid = 9`},

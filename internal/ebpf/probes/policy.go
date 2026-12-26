@@ -83,8 +83,7 @@ func Enable(m *ebpf.Manager, events map[uint16][]approver.Approver) error {
 	}
 	for typ := range selectors {
 		_, enabled := events[typ]
-		filtered := table.Filters[typ].Approvers != 0
-		if err := policies.Put(uint32(typ), policyOf(typ, enabled, filtered)); err != nil {
+		if err := policies.Put(uint32(typ), policyOf(typ, enabled, table.IsFiltered(typ))); err != nil {
 			return fmt.Errorf("setting policy of event type %d: %w", typ, err)
 		}
 	}

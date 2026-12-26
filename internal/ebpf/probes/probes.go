@@ -31,6 +31,7 @@ import (
 	cebpf "github.com/cilium/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf/kernel"
+	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 )
 
@@ -68,6 +69,7 @@ func All() []*ebpf.Probe {
 		chdirProbes(),
 		cloneProbes(),
 		connectProbes(),
+		dnsProbes(),
 		dupProbes(),
 		execProbes(),
 		exitProbes(),
@@ -88,9 +90,10 @@ func All() []*ebpf.Probe {
 	)
 }
 
-// selectors holds the selectors of the probes that report an event type. The
+// selectors holds the selectors of the probes that report an event type. Most
 // types are the numbers of the syscalls the events are named after.
 var selectors = map[uint16]func() []ebpf.ProbesSelector{
+	DNS:                        dnsSelectors,
 	unix.SYS_ACCEPT:            acceptSelectors,
 	unix.SYS_CHDIR:             chdirSelectors,
 	unix.SYS_CLONE:             cloneSelectors,
@@ -137,17 +140,23 @@ func lifecycleSelectors() []ebpf.ProbesSelector {
 	}, chdirSelectors()...)
 }
 
-// Options returns the options of the manager that depend on the host.
-func Options() (ebpf.Options, error) {
-	var (
-		opts ebpf.Options
-		err  error
-	)
+// Options returns the options of the manager that depend on the host. The control group
+// is the one the programs that observe packets attach to. If it is empty, they are not
+// loaded, since that takes a privilege the other ones can do without.
+func Options(cgroup string) (ebpf.Options, error) {
+	opts := ebpf.Options{CGroupPath: cgroup}
+	var err error
 	if opts.MapSpecEditors, err = mapSpecEditors(); err != nil {
 		return opts, err
 	}
 	if opts.ExcludedFunctions, err = excludedFunctions(); err != nil {
 		return opts, err
+	}
+	if len(opts.ExcludedFunctions) > 0 {
+		log.Warnf("kernel %s lacks the hooks of the eBPF functions %v", kernel.Host(), opts.ExcludedFunctions)
+	}
+	if cgroup == "" {
+		opts.ExcludedFunctions = append(opts.ExcludedFunctions, dnsHooks...)
 	}
 	opts.ExcludedKfuncs, err = excludedKfuncs()
 	return opts, err

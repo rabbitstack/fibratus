@@ -251,7 +251,7 @@ static __always_inline bool approval__begin(struct approval *approval,
   approval->table = maps__get_approvers();
   if (!approval->table)
     return true;
-  approval->filter    = &approval->table->filters[type & (MAX_EVENT_TYPE - 1)];
+  approval->filter = &approval->table->filters[type & (APPROVER_FILTERS - 1)];
   approval->approvers = approval->filter->approvers;
   if (!approval->approvers)
   {
