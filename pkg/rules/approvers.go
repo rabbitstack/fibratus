@@ -21,7 +21,9 @@ package rules
 import (
 	"cmp"
 	"maps"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/rabbitstack/fibratus/pkg/compiler/ast"
@@ -120,6 +122,11 @@ func (fn ApproverProviderFunc) Resolve(f eval.Field) (string, bool) { return fn(
 type FieldMatcher struct {
 	Field   eval.Field
 	Matcher Matcher
+
+	// Op and Values are the comparison behind the matcher. The event source needs
+	// them if it doesn't evaluate the matcher, but does the comparison elsewhere.
+	Op     lexer.Token
+	Values []string
 
 	// cost orders the matchers within an approver, cheapest first, so
 	// the expensive wildcard matches are skipped when a cheap predicate fails.
@@ -582,18 +589,26 @@ func (b *builder) approver(leaves []*ast.BinaryExpr, keys []eval.Field) Approver
 		if !slices.ContainsFunc(keys, func(k eval.Field) bool { return sameField(k, key) }) {
 			continue
 		}
-		vals, ok := b.literalValues(l.RHS)
-		if !ok {
-			continue
+		if m, ok := b.fieldMatcher(key, l); ok {
+			ap.Matchers = append(ap.Matchers, m)
 		}
-		m, ok := NewMatcher(l.Op, vals)
-		if !ok {
-			continue
-		}
-		ap.Matchers = append(ap.Matchers, FieldMatcher{Field: key, Matcher: m, cost: opCost(l.Op)})
 	}
 	slices.SortStableFunc(ap.Matchers, func(x, y FieldMatcher) int { return cmp.Compare(x.cost, y.cost) })
 	return ap
+}
+
+// fieldMatcher returns the matcher for the comparison of the attribute with a
+// literal. The second return value is false if it can't be approved.
+func (b *builder) fieldMatcher(key eval.Field, l *ast.BinaryExpr) (FieldMatcher, bool) {
+	fm := FieldMatcher{Field: key, Op: l.Op, cost: opCost(l.Op)}
+	var ok bool
+	if n, isNumber := numberValue(l.RHS); isNumber {
+		fm.Values = []string{strconv.FormatInt(n, 10)}
+		fm.Matcher, ok = newNumberMatcher(l.Op, n)
+	} else if fm.Values, ok = b.literalValues(l.RHS); ok {
+		fm.Matcher, ok = NewMatcher(l.Op, fm.Values)
+	}
+	return fm, ok
 }
 
 // exprs returns the expressions of the rule that consume events independently.
@@ -641,4 +656,16 @@ func (b *builder) literalValues(e ast.Expr) ([]string, bool) {
 		return v.Values, true
 	}
 	return nil, false
+}
+
+// numberValue returns the operand of a comparison if the right-hand side is an
+// integer.
+func numberValue(e ast.Expr) (int64, bool) {
+	switch v := e.(type) {
+	case *ast.IntegerLiteral:
+		return v.Value, true
+	case *ast.UnsignedLiteral:
+		return int64(v.Value), v.Value <= math.MaxInt64
+	}
+	return 0, false
 }

@@ -19,6 +19,7 @@
 package rules
 
 import (
+	"math"
 	"sort"
 	"testing"
 
@@ -419,12 +420,29 @@ func TestApprover(t *testing.T) {
 
 	t.Run("skips what can't be approved", func(t *testing.T) {
 		ap := b.approver([]*ast.BinaryExpr{
-			leaf(lexer.Eq, regKey, `HKLM\x`),   // the key isn't available for the scope
-			leaf(lexer.Contains, pathKey, "x"), // case-sensitive contains
+			leaf(lexer.Eq, regKey, `HKLM\x`), // the key isn't available for the scope
+			leaf(lexer.Fuzzy, pathKey, "x"),
 			{Op: lexer.Eq, LHS: &ast.StringLiteral{Value: "a"}, RHS: leaf(lexer.Eq, pathKey, "b")}, // not a field on the left
 			{Op: lexer.Eq, LHS: &ast.FieldLiteral{Field: fields.FilePath}, RHS: &ast.FieldLiteral{Field: fields.FileName}},
 		}, openKeys)
 		assert.Empty(t, ap.Matchers)
+	})
+
+	t.Run("keeps the comparison behind the matcher", func(t *testing.T) {
+		ap := b.approver([]*ast.BinaryExpr{
+			leaf(lexer.IIn, extKey, ".DLL", ".exe"),
+			{Op: lexer.Gte, LHS: &ast.FieldLiteral{Value: "file.name", Field: fields.FileName}, RHS: &ast.IntegerLiteral{Value: 5}},
+			{Op: lexer.Neq, LHS: &ast.FieldLiteral{Value: "file.name", Field: fields.FileName}, RHS: &ast.UnsignedLiteral{Value: 6}},
+			{Op: lexer.Eq, LHS: &ast.FieldLiteral{Value: "file.name", Field: fields.FileName}, RHS: &ast.UnsignedLiteral{Value: math.MaxUint64}},
+			{Op: lexer.In, LHS: &ast.FieldLiteral{Value: "file.name", Field: fields.FileName}, RHS: &ast.IntegerLiteral{Value: 7}},
+		}, openKeys)
+
+		require.Len(t, ap.Matchers, 3, "the last two can't be approved")
+		assert.Equal(t, lexer.IIn, ap.Matchers[0].Op)
+		assert.Equal(t, []string{".DLL", ".exe"}, ap.Matchers[0].Values)
+		assert.Equal(t, lexer.Gte, ap.Matchers[1].Op)
+		assert.Equal(t, []string{"5"}, ap.Matchers[1].Values)
+		assert.Equal(t, "file.extension iin ('.DLL', '.exe') and file.name >= 5 and file.name != 6", ap.String())
 	})
 
 	t.Run("event argument keys match the argument name", func(t *testing.T) {

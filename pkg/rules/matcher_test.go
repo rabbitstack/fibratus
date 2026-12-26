@@ -42,6 +42,12 @@ func TestMatchers(t *testing.T) {
 		{"istartswith", lexer.IStartswith, []string{"C:\\Win", "d:"}, []string{"c:\\windows", "D:\\x"}, []string{"e:\\win", "x c:\\win"}, "istartswith ('c:\\win', 'd:')"},
 		{"iendswith", lexer.IEndswith, []string{".EXE"}, []string{"a.exe", "A.Exe"}, []string{"a.exe.txt"}, "iendswith ('.exe')"},
 		{"icontains", lexer.IContains, []string{"Cred", "tok"}, []string{"my CREDS", "xTOKx"}, []string{"password"}, "icontains ('cred', 'tok')"},
+		{"intersects", lexer.Intersects, []string{"RD", "WR"}, []string{"RD", "WR"}, []string{"rd", "RDWR"}, "intersects ('RD', 'WR')"},
+		{"iintersects", lexer.IIntersects, []string{"RD", "WR"}, []string{"rd", "WR"}, []string{"RDWR"}, "iintersects ('RD', 'WR')"},
+		{"startswith", lexer.Startswith, []string{"/Etc", "/usr"}, []string{"/Etc/x", "/usr"}, []string{"/etc/x", "/", "x/usr"}, "startswith ('/Etc', '/usr')"},
+		{"endswith", lexer.Endswith, []string{".So"}, []string{"a.So"}, []string{"a.so", ".So.1"}, "endswith ('.So')"},
+		{"contains", lexer.Contains, []string{"Cred", "tok"}, []string{"myCreds", "xtokx"}, []string{"creds", "TOK"}, "contains ('Cred', 'tok')"},
+		{"matches", lexer.Matches, []string{"/Tmp/*.sh", "/x?"}, []string{"/Tmp/a.sh", "/xy"}, []string{"/tmp/a.sh", "/x", "/X1"}, "matches ('/Tmp/*.sh', '/x?')"},
 		{"imatches", lexer.IMatches, []string{"?:\\Windows\\*.dll", "*.sys"}, []string{"C:\\WINDOWS\\a.dll", "x.SYS"}, []string{"c:\\temp\\a.dll", "a.exe"}, "imatches ('?:\\Windows\\*.dll', '*.sys')"},
 	}
 	for _, tt := range tests {
@@ -68,10 +74,16 @@ func TestMatcherTypes(t *testing.T) {
 		{lexer.IEq, ExactMatcher{}},
 		{lexer.In, MembershipMatcher{}},
 		{lexer.IIn, MembershipMatcher{}},
+		{lexer.Startswith, PrefixMatcher{}},
 		{lexer.IStartswith, PrefixMatcher{}},
+		{lexer.Endswith, SuffixMatcher{}},
 		{lexer.IEndswith, SuffixMatcher{}},
+		{lexer.Contains, ContainsMatcher{}},
 		{lexer.IContains, ContainsMatcher{}},
+		{lexer.Matches, PatternMatcher{}},
 		{lexer.IMatches, PatternMatcher{}},
+		{lexer.Intersects, IntersectsMatcher{}},
+		{lexer.IIntersects, IntersectsMatcher{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.op.String(), func(t *testing.T) {
@@ -83,7 +95,7 @@ func TestMatcherTypes(t *testing.T) {
 }
 
 func TestNewMatcherRejectsUnsupported(t *testing.T) {
-	for _, op := range []lexer.Token{lexer.Contains, lexer.Startswith, lexer.Endswith, lexer.Matches, lexer.Neq, lexer.Lt, lexer.And} {
+	for _, op := range []lexer.Token{lexer.Fuzzy, lexer.IFuzzynorm, lexer.Neq, lexer.Lt, lexer.And} {
 		_, ok := NewMatcher(op, []string{"a"})
 		assert.False(t, ok, op.String())
 	}
@@ -92,6 +104,36 @@ func TestNewMatcherRejectsUnsupported(t *testing.T) {
 	assert.False(t, ok)
 	// the equality operator accepts a single operand
 	_, ok = NewMatcher(lexer.Eq, []string{"a", "b"})
+	assert.False(t, ok)
+}
+
+func TestNumberMatcher(t *testing.T) {
+	tests := []struct {
+		op      lexer.Token
+		matches []string
+		rejects []string
+	}{
+		{lexer.Eq, []string{"5", "05"}, []string{"4", "-5", "", "five"}},
+		{lexer.Neq, []string{"4", "-5"}, []string{"5", "five"}},
+		{lexer.Lt, []string{"4", "-9223372036854775808"}, []string{"5", "6"}},
+		{lexer.Lte, []string{"4", "5"}, []string{"6"}},
+		{lexer.Gt, []string{"6", "9223372036854775807"}, []string{"5", "4"}},
+		{lexer.Gte, []string{"5", "6"}, []string{"4"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.op.String(), func(t *testing.T) {
+			m, ok := newNumberMatcher(tt.op, 5)
+			require.True(t, ok)
+			for _, v := range tt.matches {
+				assert.True(t, m.Match(v), v)
+			}
+			for _, v := range tt.rejects {
+				assert.False(t, m.Match(v), v)
+			}
+			assert.Equal(t, tt.op.String()+" 5", m.String())
+		})
+	}
+	_, ok := newNumberMatcher(lexer.In, 5)
 	assert.False(t, ok)
 }
 
