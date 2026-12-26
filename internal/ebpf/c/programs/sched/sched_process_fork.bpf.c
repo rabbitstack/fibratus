@@ -50,7 +50,7 @@ int BPF_PROG(sched_process_fork, struct task_struct *parent,
 
   /* threads share the image of their process */
   if (!is_thread)
-    arena__store_image(arena, child, task, false, false);
+    arena__store_image(arena, child, task, task, false, false);
 
   len = arena__finalize(arena, child, EVT_CLONE, nr, child->tgid);
   /*

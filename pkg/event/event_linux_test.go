@@ -68,10 +68,11 @@ func TestEventPredicates(t *testing.T) {
 }
 
 func TestCopyPlatformFields(t *testing.T) {
-	e := &Event{platformFields: platformFields{BootTime: 859, StateOnly: true}}
+	e := &Event{platformFields: platformFields{BootTime: 859, ExecID: 3, StateOnly: true}}
 
 	c := e.Clone()
 	assert.Equal(t, uint64(859), c.BootTime)
+	assert.Equal(t, uint64(3), c.ExecID)
 	assert.True(t, c.StateOnly)
 
 	c.Reset()

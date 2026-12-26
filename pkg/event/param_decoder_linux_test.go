@@ -38,7 +38,7 @@ import (
 func newRecord(typ Type, nr uint16, ret int64, pars ...any) ebpftest.Record {
 	return ebpftest.Record{
 		Header: ebpf.Header{Type: uint16(typ), Syscall: nr, PID: 4242, TID: 4242, PPID: 1, Ret: ret, Timestamp: 111, CPU: 2},
-		Task:   ebpf.Task{UID: 1000, GID: 1000, EUID: 0, EGID: 100, StartBootTime: 123456789},
+		Task:   ebpf.Task{UID: 1000, GID: 1000, EUID: 0, EGID: 100, StartBootTime: 123456789, ExecID: 7},
 		Comm:   "bash",
 		Params: pars,
 	}
@@ -401,6 +401,7 @@ func TestParseCommonParams(t *testing.T) {
 	assert.Equal(t, uint32(4242), evt.PID)
 	assert.Equal(t, uint32(4243), evt.Tid)
 	assert.Equal(t, uint16(2), evt.CPU)
+	assert.Equal(t, uint64(7), evt.ExecID)
 	for name, want := range map[string]string{
 		params.ProcessID: "4242", params.ThreadID: "4243", params.ProcessParentID: "1", params.ProcessName: "bash",
 		params.UID: "1000", params.GID: "1000", params.EUID: "0", params.EGID: "100", params.SyscallID: "257",

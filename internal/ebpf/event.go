@@ -53,7 +53,7 @@ const (
 
 const (
 	headerSize = 40
-	taskSize   = 40
+	taskSize   = 48
 	commLen    = 16
 
 	// ParamsOffset is the position of the first parameter in the record.
@@ -102,6 +102,9 @@ type Task struct {
 	// nanoseconds since boot. With the PID it identifies a process instance
 	// across PID reuse.
 	StartBootTime uint64
+	// ExecID counts the programs that the process and its ancestors have executed. It
+	// tells which program of the process the event belongs to.
+	ExecID uint64
 	// UID and GID are the real user and group identifiers.
 	UID uint32
 	GID uint32
@@ -163,11 +166,12 @@ func (r *EventRecord) Decode(b []byte) error {
 
 	t, task := &r.Task, b[headerSize:]
 	t.StartBootTime = le.Uint64(task[0:])
-	t.UID = le.Uint32(task[8:])
-	t.GID = le.Uint32(task[12:])
-	t.EUID = le.Uint32(task[16:])
-	t.EGID = le.Uint32(task[20:])
-	copy(t.comm[:], task[24:])
+	t.ExecID = le.Uint64(task[8:])
+	t.UID = le.Uint32(task[16:])
+	t.GID = le.Uint32(task[20:])
+	t.EUID = le.Uint32(task[24:])
+	t.EGID = le.Uint32(task[28:])
+	copy(t.comm[:], task[32:])
 
 	r.buf = b[:h.Len]
 

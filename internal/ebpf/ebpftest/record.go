@@ -38,9 +38,10 @@ type Image struct {
 	Args         []string
 	Cwd          string
 	CapEffective uint64
-	ExecID       uint64
-	SensorPID    uint32
-	Envs         []string
+	// ParentStartBootTime is the start time of the process that PPID refers to.
+	ParentStartBootTime uint64
+	SensorPID           uint32
+	Envs                []string
 }
 
 // DecodeImage reads the image the record carries. It is the inverse of what
@@ -52,7 +53,7 @@ func DecodeImage(r *ebpf.EventRecord) Image {
 	img.Args, off = r.ReadStrings(off)
 	img.Cwd, off = r.ReadString(off)
 	img.CapEffective = r.ReadUint64(off)
-	img.ExecID = r.ReadUint64(off + 8)
+	img.ParentStartBootTime = r.ReadUint64(off + 8)
 	img.SensorPID = r.ReadUint32(off + 16)
 	img.Envs, _ = r.ReadStrings(off + 20)
 	return img
@@ -87,6 +88,7 @@ func (r Record) Encode() []byte {
 	b = le.AppendUint16(b, r.Header.Flags)
 
 	b = le.AppendUint64(b, r.Task.StartBootTime)
+	b = le.AppendUint64(b, r.Task.ExecID)
 	b = le.AppendUint32(b, r.Task.UID)
 	b = le.AppendUint32(b, r.Task.GID)
 	b = le.AppendUint32(b, r.Task.EUID)
@@ -98,7 +100,7 @@ func (r Record) Encode() []byte {
 	b = appendParams(b, r.Params...)
 	if img := r.Image; img != nil {
 		le.PutUint16(b[30:], uint16(len(b)))
-		b = appendParams(b, img.Exe, Strs(img.Args), img.Cwd, img.CapEffective, img.ExecID, img.SensorPID, Strs(img.Envs))
+		b = appendParams(b, img.Exe, Strs(img.Args), img.Cwd, img.CapEffective, img.ParentStartBootTime, img.SensorPID, Strs(img.Envs))
 	}
 
 	le.PutUint16(b[28:], uint16(len(b)))

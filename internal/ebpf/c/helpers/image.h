@@ -13,13 +13,13 @@
  *
  * The address space is read from `owner`. It differs from the task on fork,
  * where the memory of the parent is still the current one. Set `remote` if the
- * owner is not the current task.
+ * owner is not the current task. `parent` is the process that the ppid in the
+ * header refers to.
  */
-static __always_inline void arena__store_image(struct arena *arena,
-                                               struct task_struct *task,
-                                               struct task_struct *owner,
-                                               const bool with_envs,
-                                               const bool remote)
+static __always_inline void
+arena__store_image(struct arena *arena, struct task_struct *task,
+                   struct task_struct *owner, struct task_struct *parent,
+                   const bool with_envs, const bool remote)
 {
   struct mm_struct *mm = owner->mm;
   u64 args[2]          = {};
@@ -55,8 +55,8 @@ static __always_inline void arena__store_image(struct arena *arena,
   /* === Image 4: cap_effective ============================================ */
   arena__store_u64_param(arena, extract__cap_effective(task));
 
-  /* === Image 5: exec_id ================================================== */
-  arena__store_u64_param(arena, extract__exec_id(task));
+  /* === Image 5: parent_start_boottime ==================================== */
+  arena__store_u64_param(arena, extract__start_boottime(parent));
 
   /* === Image 6: sensor_pid =============================================== */
   arena__store_u32_param(arena, extract__sensor_pid(task));

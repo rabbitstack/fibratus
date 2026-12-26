@@ -40,6 +40,13 @@ func newProc(pid, ppid uint32, start, execID uint64, exe string) *pstypes.PS {
 	}
 }
 
+// childOf describes a process that the parent has created.
+func childOf(parent *pstypes.PS, pid uint32, start, execID uint64, exe string) *pstypes.PS {
+	proc := newProc(pid, parent.PID, start, execID, exe)
+	proc.ParentStartBootTime = parent.StartBootTime
+	return proc
+}
+
 func find(t *testing.T, s Snapshotter, pid uint32) *pstypes.PS {
 	t.Helper()
 	proc, ok := s.Find(pid)
@@ -62,7 +69,7 @@ func TestForkInheritsProgram(t *testing.T) {
 	s.AddThread(parent, 11, 6)
 	parent = s.AddMmap(parent, mmapAt(1, "/lib/a.so"))
 
-	child := newProc(20, 10, 2, 5, "/bin/bash")
+	child := childOf(parent, 20, 2, 5, "/bin/bash")
 	child.Name, child.Args, child.Cmdline, child.Cwd = "[kworker]", []string{"[kworker]"}, "[kworker]", "/tmp"
 	s.Fork(child)
 
@@ -84,21 +91,51 @@ func TestForkInheritsProgram(t *testing.T) {
 }
 
 // The parent runs another program than it is known for, because the event of its
-// execution got lost.
+// execution got lost. The child tells which one.
 func TestForkOfUnknownProgram(t *testing.T) {
-	s := NewSnapshotter()
-	parent := newProc(10, 1, 1, 5, "/bin/bash")
-	parent.Envs = map[string]string{"HOME": "/root"}
-	s.Put(parent)
-	parent = s.AddMmap(parent, mmapAt(1, "/lib/a.so"))
-	s.Fork(newProc(20, 10, 2, 6, "/bin/nc"))
+	for name, exe := range map[string]string{"outdated": "/bin/bash", "partial": ""} {
+		t.Run(name, func(t *testing.T) {
+			s := NewSnapshotter()
+			init := newProc(1, 0, 1, 1, "/sbin/init")
+			s.Put(init)
+			known := newProc(10, 1, 2, 5, exe)
+			if exe == "" {
+				known.ExecID = 6
+			}
+			known.Envs = map[string]string{"HOME": "/root"}
+			s.Put(known)
+			known = s.AddMmap(known, mmapAt(1, "/lib/a.so"))
+			s.Fork(childOf(known, 20, 3, 6, "/bin/nc"))
 
-	child := find(t, s, 20)
-	assert.Same(t, parent, child.Parent)
-	assert.Equal(t, "nc", child.Name)
-	assert.Equal(t, "/bin/nc", child.Cmdline)
-	assert.Empty(t, child.Envs)
-	assert.Empty(t, child.Mmaps)
+			child := find(t, s, 20)
+			assert.Equal(t, "nc", child.Name)
+			assert.Equal(t, "/bin/nc", child.Cmdline)
+			assert.Empty(t, child.Envs)
+			assert.Empty(t, child.Mmaps)
+
+			parent := child.Parent
+			require.NotNil(t, parent)
+			assert.Equal(t, Identity{PID: 10, StartBootTime: 2, ExecID: 6}, identityOf(parent))
+			assert.Equal(t, "/bin/nc", parent.Exe)
+			assert.Equal(t, "nc", parent.Name)
+			assert.Equal(t, uint32(10), parent.SensorPID)
+			assert.Equal(t, uint32(1), parent.Ppid)
+			assert.Same(t, init, parent.Parent)
+			assert.Same(t, known, find(t, s, 10), "a scan completes the state")
+		})
+	}
+}
+
+// The scan at the start is ahead of the events, so the parent is already known for the
+// program it executed after it had created the process.
+func TestForkBeforeExecution(t *testing.T) {
+	s := NewSnapshotter()
+	s.Put(newProc(10, 1, 1, 6, "/bin/later"))
+	s.Exec(newProc(10, 1, 1, 5, "/bin/sh"))
+	former := find(t, s, 10)
+	s.Exec(newProc(10, 1, 1, 6, "/bin/later"))
+	s.Fork(childOf(former, 20, 2, 5, "/bin/sh"))
+	assert.Same(t, former, find(t, s, 20).Parent)
 }
 
 // The events are applied in order, so nothing that is known by the identifier of a
@@ -131,8 +168,8 @@ func TestExecKeepsParent(t *testing.T) {
 	s.Put(newProc(1, 0, 1, 1, "/sbin/init"))
 	parent := newProc(10, 1, 2, 5, "/tmp/dropper")
 	s.Put(parent)
-	s.Fork(newProc(20, 10, 3, 5, "/tmp/dropper"))
-	s.Exit(10, 2)
+	s.Fork(childOf(parent, 20, 3, 5, "/tmp/dropper"))
+	s.Exit(Identity{PID: 10, StartBootTime: 2, ExecID: 5})
 	s.Exec(newProc(20, 1, 3, 6, "/bin/nc"))
 
 	proc := find(t, s, 20)
@@ -142,16 +179,40 @@ func TestExecKeepsParent(t *testing.T) {
 	assert.Equal(t, []string{"dropper (10)", "init (1)"}, proc.Ancestors())
 }
 
-// The creation of the parent was lost, so the child could not be linked to it.
-func TestExecLinksParentKnownSince(t *testing.T) {
+// The creation of the parent was lost. The child tells what it was running, no matter
+// what becomes known about it later on.
+func TestForkOfUnknownParent(t *testing.T) {
 	s := NewSnapshotter()
-	s.Fork(newProc(20, 10, 3, 5, "/bin/sh"))
-	assert.Nil(t, find(t, s, 20).Parent)
+	later := newProc(10, 1, 2, 6, "/bin/later")
+	child := childOf(later, 20, 5, 5, "/bin/sh")
+	child.StartTime = time.Unix(0, 1005)
+	s.Fork(child)
+	s.Put(later)
+	s.Exec(childOf(later, 20, 5, 6, "/bin/ls"))
 
-	parent := newProc(10, 1, 2, 5, "/bin/sh")
-	s.Put(parent)
-	s.Exec(newProc(20, 10, 3, 6, "/bin/ls"))
-	assert.Same(t, parent, find(t, s, 20).Parent)
+	parent := find(t, s, 20).Parent
+	require.NotNil(t, parent)
+	assert.Equal(t, Identity{PID: 10, StartBootTime: 2, ExecID: 5}, identityOf(parent))
+	assert.Equal(t, time.Unix(0, 1002), parent.StartTime)
+	assert.Equal(t, "/bin/sh", parent.Exe)
+	assert.Zero(t, parent.SensorPID)
+	assert.Zero(t, parent.Ppid)
+	assert.Nil(t, parent.Parent)
+}
+
+// The identifier of the parent was reused, but only the kernel has seen that. The other
+// process happens to have executed as many programs.
+func TestForkByReusedIdentifier(t *testing.T) {
+	s := NewSnapshotter()
+	former := newProc(10, 1, 2, 5, "/bin/former")
+	s.Put(former)
+	s.Fork(childOf(newProc(10, 1, 3, 5, "/bin/sh"), 20, 4, 5, "/bin/sh"))
+
+	parent := find(t, s, 20).Parent
+	require.NotNil(t, parent)
+	assert.Equal(t, uint64(3), parent.StartBootTime)
+	assert.Equal(t, "/bin/sh", parent.Exe)
+	assert.Nil(t, parent.Parent)
 }
 
 // The kernel starts some programs on its own, and those are not preceded by a fork.
@@ -195,40 +256,43 @@ func TestExit(t *testing.T) {
 	proc := newProc(10, 1, 5, 1, "/bin/app")
 	s.Put(proc)
 
-	last, ok := s.Exit(10, 5)
+	id := identityOf(proc)
+	last, ok := s.Exit(id)
 	assert.True(t, ok)
 	assert.Same(t, proc, last)
 	_, ok = s.Find(10)
 	assert.False(t, ok)
 
 	// threads that exit at the same time may all report the exit
-	last, ok = s.Exit(10, 5)
+	last, ok = s.Exit(id)
 	assert.False(t, ok)
 	assert.Same(t, proc, last)
 
 	// late events still find the process, but they can't change it nor bring it back
-	late, ok := s.FindInstance(10, 5)
+	late, ok := s.FindInstance(id)
 	require.True(t, ok)
 	assert.Same(t, proc, late)
 	assert.Same(t, proc, s.SetCwd(late, "/late", 9))
-	s.Put(newProc(10, 1, 5, 0, ""))
+	assert.False(t, s.Put(newProc(10, 1, 5, 2, "")))
 	assert.Zero(t, s.Size())
 
-	_, ok = s.FindInstance(10, 6)
+	id.StartBootTime++
+	_, ok = s.FindInstance(id)
 	assert.False(t, ok)
 }
 
 func TestExitOfUnknownProcess(t *testing.T) {
 	s := NewSnapshotter()
-	proc, ok := s.Exit(10, 5)
+	id := Identity{PID: 10, StartBootTime: 5, ExecID: 1}
+	proc, ok := s.Exit(id)
 	assert.True(t, ok)
 	assert.Nil(t, proc)
 
-	_, ok = s.Exit(10, 5)
+	_, ok = s.Exit(id)
 	assert.False(t, ok)
-	_, ok = s.FindInstance(10, 5)
+	_, ok = s.FindInstance(id)
 	assert.False(t, ok)
-	s.Put(newProc(10, 1, 5, 0, ""))
+	assert.False(t, s.Put(newProc(10, 1, 5, 1, "")))
 	assert.Zero(t, s.Size())
 }
 
@@ -236,36 +300,112 @@ func TestExitOfReusedIdentifier(t *testing.T) {
 	s := NewSnapshotter()
 	newer := newProc(10, 1, 5, 1, "/bin/newer")
 	s.Put(newer)
-	proc, ok := s.Exit(10, 1)
+	proc, ok := s.Exit(Identity{PID: 10, StartBootTime: 1, ExecID: 1})
 	assert.True(t, ok)
 	assert.Nil(t, proc)
 	assert.Same(t, newer, find(t, s, 10))
 
 	// the exit of the known process must have been lost
-	proc, ok = s.Exit(10, 9)
+	proc, ok = s.Exit(Identity{PID: 10, StartBootTime: 9, ExecID: 1})
 	assert.True(t, ok)
 	assert.Nil(t, proc)
 	assert.Zero(t, s.Size())
 }
 
-func TestExitedProcessesAreForgotten(t *testing.T) {
-	s := NewSnapshotter().(*snapshotter)
-	for pid := range uint32(maxExited + 10) {
-		s.Exit(pid, 1)
+func TestHistoryIsBounded(t *testing.T) {
+	h := newHistory[int]()
+	proc := newProc(10, 1, 5, 1, "/bin/app")
+	for i := range maxHistory + 10 {
+		h.add(i, proc)
 	}
-	assert.Len(t, s.exited.procs, maxExited)
-	assert.Len(t, s.exited.exits, maxExited)
-	_, ok := s.Exit(maxExited, 1)
-	assert.False(t, ok)
-	_, ok = s.Exit(0, 1)
-	assert.True(t, ok, "the first one had to make room")
+	assert.Len(t, h.states, maxHistory)
+	assert.Len(t, h.entries, maxHistory)
+	assert.Contains(t, h.states, maxHistory)
+	assert.NotContains(t, h.states, 0, "the first ones had to make room")
 
-	for i := range s.exited.exits {
-		s.exited.exits[i].time = time.Now().Add(-exitedPeriod - time.Second)
+	for i := range h.entries {
+		h.entries[i].time = time.Now().Add(-historyPeriod - time.Second)
 	}
-	s.Exit(1<<20, 1)
-	assert.Len(t, s.exited.procs, 1)
-	assert.Len(t, s.exited.exits, 1)
+	h.add(-1, proc)
+	assert.Len(t, h.states, 1)
+	assert.Len(t, h.entries, 1)
+}
+
+// Events can arrive after the process has executed another program, for example if they
+// wait for the outcome of a request. They must not be blamed on the new one.
+func TestFindReplacedProgram(t *testing.T) {
+	s := NewSnapshotter()
+	s.Put(newProc(10, 1, 5, 1, "/sbin/init"))
+	malware := newProc(10, 1, 5, 2, "/tmp/malware")
+	s.Exec(malware)
+	s.Exec(newProc(10, 1, 5, 3, "/bin/innocent"))
+	s.Exec(newProc(10, 1, 5, 4, "/bin/other"))
+
+	found := func(execID uint64) string {
+		t.Helper()
+		proc, ok := s.FindInstance(Identity{PID: 10, StartBootTime: 5, ExecID: execID})
+		if !ok {
+			return "unknown"
+		}
+		return proc.Exe
+	}
+	check := func() {
+		t.Helper()
+		assert.Equal(t, "unknown", found(0))
+		assert.Equal(t, "/sbin/init", found(1))
+		assert.Equal(t, "/tmp/malware", found(2))
+		assert.Equal(t, "/bin/innocent", found(3))
+		assert.Equal(t, "/bin/other", found(4))
+		assert.Equal(t, "unknown", found(5))
+	}
+	check()
+
+	// it can't change what the process is running now
+	assert.Same(t, malware, s.SetCwd(malware, "/late", 9))
+	s.AddThread(malware, 11, 9)
+	assert.Equal(t, "/", find(t, s, 10).Cwd)
+	assert.Zero(t, find(t, s, 10).Threads.Len())
+
+	last, ok := s.Exit(Identity{PID: 10, StartBootTime: 5, ExecID: 4})
+	assert.True(t, ok)
+	assert.Equal(t, "/bin/other", last.Exe)
+	check()
+}
+
+// Nothing but an event tells about the program, because its execution was missed.
+func TestPutUnknownProgram(t *testing.T) {
+	s := NewSnapshotter()
+	parent := newProc(1, 0, 1, 1, "/sbin/init")
+	s.Put(parent)
+	s.Put(newProc(2, 0, 1, 1, "/sbin/reaper"))
+	s.Fork(childOf(parent, 10, 5, 1, "/sbin/init"))
+	s.AddThread(find(t, s, 10), 11, 6)
+	s.SetCwd(find(t, s, 10), "/tmp", 7)
+
+	partial := func(execID uint64) *pstypes.PS {
+		proc := newProc(10, 2, 5, execID, "")
+		proc.Name, proc.Cwd = "nc", ""
+		return proc
+	}
+	require.True(t, s.Put(partial(3)))
+	proc := find(t, s, 10)
+	assert.True(t, proc.IsPartial())
+	assert.Equal(t, "nc", proc.Name)
+	assert.Same(t, parent, proc.Parent)
+	assert.Equal(t, uint32(1), proc.Ppid, "the kernel hands orphans over to another parent")
+	assert.Equal(t, "/tmp", proc.Cwd, "the working directory survives an execution")
+	assert.Zero(t, proc.Threads.Len(), "the threads don't")
+
+	// the event is older than what is known by now
+	late := partial(2)
+	assert.False(t, s.Put(late))
+	assert.Same(t, parent, late.Parent)
+	assert.Same(t, proc, find(t, s, 10))
+
+	last, ok := s.Exit(Identity{PID: 10, StartBootTime: 5, ExecID: 4})
+	assert.True(t, ok)
+	assert.Nil(t, last, "it has executed yet another program")
+	assert.Equal(t, uint32(2), s.Size())
 }
 
 func TestThreadsOfProcess(t *testing.T) {
@@ -339,6 +479,11 @@ func TestFindParent(t *testing.T) {
 	assert.Same(t, parent, s.FindParent(newProc(20, 10, 6, 1, "")))
 	assert.Nil(t, s.FindParent(newProc(20, 10, 4, 1, "")), "the identifier belongs to a younger process")
 	assert.Nil(t, s.FindParent(newProc(20, 9, 6, 1, "")))
+
+	child := childOf(parent, 20, 9, 1, "")
+	assert.Same(t, parent, s.FindParent(child))
+	child.ParentStartBootTime = 4
+	assert.Nil(t, s.FindParent(child), "another process went by the identifier")
 }
 
 func TestStateIsBounded(t *testing.T) {
@@ -480,8 +625,8 @@ func TestMerge(t *testing.T) {
 func TestMergeDoesNotReviveExitedProcess(t *testing.T) {
 	s := NewSnapshotter()
 	s.Put(newProc(10, 1, 5, 3, "/bin/app"))
-	s.Exit(10, 5)
-	s.Exit(11, 6)
+	s.Exit(Identity{PID: 10, StartBootTime: 5, ExecID: 3})
+	s.Exit(Identity{PID: 11, StartBootTime: 6, ExecID: 3})
 	s.Merge(newScan(100, 200, newProc(10, 1, 5, 3, "/bin/app"), newProc(11, 1, 6, 3, "/bin/app")))
 	assert.Zero(t, s.Size())
 }
@@ -577,7 +722,7 @@ func TestThreadLogIsBounded(t *testing.T) {
 }
 
 func TestMergeThreadsAndDirectory(t *testing.T) {
-	const visited = 150
+	const visited, partial = 150, 0
 	tests := map[string]struct {
 		execID uint64
 		cwd    string
@@ -588,13 +733,16 @@ func TestMergeThreadsAndDirectory(t *testing.T) {
 		"changed directory since":                         {4, "/new", 160, "/new"},
 		"execution and change of directory missed":        {3, "/old", 5, "/found"},
 		"execution missed and changed directory since":    {3, "/new", 160, "/new"},
-		"known from an event and changed directory since": {0, "/new", 160, "/new"},
-		"known from an event":                             {0, "", 160, "/found"},
+		"known from an event and changed directory since": {partial, "/new", 160, "/new"},
+		"known from an event":                             {partial, "", 160, "/found"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			s := NewSnapshotter()
 			known := newProc(10, 1, 5, tt.execID, "/bin/app")
+			if tt.execID == partial {
+				known.ExecID, known.Exe = 4, ""
+			}
 			known.Cwd, known.CaptureBootTime = tt.cwd, tt.cwdAt
 			s.Put(known)
 			s.AddThread(known, 11, 6)
@@ -606,10 +754,27 @@ func TestMergeThreadsAndDirectory(t *testing.T) {
 			proc := find(t, s, 10)
 			assert.Equal(t, tt.want, proc.Cwd)
 			assert.Equal(t, uint64(4), proc.ExecID)
+			assert.Equal(t, "/bin/app", proc.Exe)
 			assert.Equal(t, 1, proc.Threads.Len())
 			assert.True(t, proc.Threads.Contains(12), "events of threads were lost")
 		})
 	}
+}
+
+// The process changed its directory and executed a program, but nothing told about it until
+// the program did something. The scan knows better, although it is older than that.
+func TestMergeDirectoryOfUnknownProgram(t *testing.T) {
+	s := NewSnapshotter()
+	s.Put(newProc(10, 1, 5, 3, "/bin/app"))
+	partial := at(160, newProc(10, 1, 5, 4, ""))
+	partial.Cwd = ""
+	s.Put(partial)
+	assert.Equal(t, "/", find(t, s, 10).Cwd)
+
+	found := at(150, newProc(10, 1, 5, 4, "/bin/app"))
+	found.Cwd = "/found"
+	s.Merge(newScan(100, 200, found))
+	assert.Equal(t, "/found", find(t, s, 10).Cwd)
 }
 
 // Consumers read the state on their own goroutines while events keep changing it.
@@ -638,7 +803,7 @@ func TestConcurrentReads(t *testing.T) {
 						_ = m.File
 					}
 					_ = s.FindParent(proc)
-					_, _ = s.FindInstance(pid, proc.StartBootTime)
+					_, _ = s.FindInstance(identityOf(proc))
 				}
 			}
 		})
@@ -657,7 +822,7 @@ func TestConcurrentReads(t *testing.T) {
 			s.Exec(newProc(pid, 1, i+2, i+1, "/bin/other"))
 		}
 		if i%5 == 0 {
-			s.Exit(pid, i+2)
+			s.Exit(Identity{PID: pid, StartBootTime: i + 2, ExecID: i})
 		}
 		if i%100 == 0 {
 			s.Merge(newScan(i, i+2, newProc(1, 0, 1, 1, "/sbin/init")))
@@ -672,9 +837,10 @@ func BenchmarkFindInstance(b *testing.B) {
 	for pid := range uint32(1000) {
 		s.Put(newProc(pid, 1, 1, 1, "/bin/app"))
 	}
+	id := Identity{PID: 500, StartBootTime: 1, ExecID: 1}
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, ok := s.FindInstance(500, 1); !ok {
+		if _, ok := s.FindInstance(id); !ok {
 			b.Fatal("missing")
 		}
 	}
@@ -687,9 +853,9 @@ func BenchmarkProcessLifecycle(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		start++
-		s.Fork(&pstypes.PS{PID: 10, Ppid: 1, StartBootTime: start, ExecID: 1})
-		s.Exec(&pstypes.PS{PID: 10, Ppid: 1, StartBootTime: start, ExecID: 2})
-		s.Exit(10, start)
+		s.Fork(&pstypes.PS{PID: 10, Ppid: 1, ParentStartBootTime: 1, StartBootTime: start, ExecID: 1, Exe: "/bin/sh"})
+		s.Exec(&pstypes.PS{PID: 10, Ppid: 1, ParentStartBootTime: 1, StartBootTime: start, ExecID: 2, Exe: "/bin/ls"})
+		s.Exit(Identity{PID: 10, StartBootTime: start, ExecID: 2})
 	}
 }
 

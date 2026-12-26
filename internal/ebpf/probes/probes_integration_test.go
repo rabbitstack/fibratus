@@ -167,13 +167,14 @@ func TestTaskIterator(t *testing.T) {
 	for range 3 {
 		var self *ebpftest.Image
 		var header ebpf.Header
+		var task ebpf.Task
 		threads := 0
 		require.NoError(t, c.manager.RunIterator(TaskIterator, func(rec *ebpf.EventRecord) error {
 			switch rec.Header.Type {
 			case ebpf.RecordProcess:
 				img := ebpftest.DecodeImage(rec)
 				if img.SensorPID == uint32(os.Getpid()) {
-					self, header = &img, rec.Header
+					self, header, task = &img, rec.Header, rec.Task
 				}
 			case ebpf.RecordThread:
 				assert.Zero(t, rec.Header.Image)
@@ -191,7 +192,9 @@ func TestTaskIterator(t *testing.T) {
 		assert.Equal(t, os.Environ(), self.Envs)
 		assert.Equal(t, wd, self.Cwd)
 		assert.NotZero(t, self.CapEffective)
-		assert.NotZero(t, self.ExecID)
+		assert.NotZero(t, task.ExecID)
+		assert.NotZero(t, self.ParentStartBootTime)
+		assert.LessOrEqual(t, self.ParentStartBootTime, task.StartBootTime)
 	}
 }
 
@@ -221,7 +224,11 @@ func TestProcessLifecycle(t *testing.T) {
 	pid := uint32(cmd.Process.Pid)
 	assert.Equal(t, pid, fork.image.SensorPID)
 	assert.Equal(t, pid, execve.image.SensorPID)
-	assert.Equal(t, fork.image.ExecID+1, execve.image.ExecID)
+	assert.Equal(t, fork.task.ExecID+1, execve.task.ExecID)
+	assert.Equal(t, execve.task.ExecID, exit.task.ExecID)
+	assert.NotZero(t, fork.image.ParentStartBootTime)
+	assert.Equal(t, fork.image.ParentStartBootTime, execve.image.ParentStartBootTime)
+	assert.Less(t, fork.image.ParentStartBootTime, fork.task.StartBootTime)
 	assert.Equal(t, kernel.InInitialPIDNamespace(), fork.PID == fork.image.SensorPID)
 	assert.Empty(t, fork.image.Envs, "the environment is inherited")
 	assert.Equal(t, cmd.Environ(), execve.image.Envs)

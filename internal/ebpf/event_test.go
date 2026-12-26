@@ -33,7 +33,7 @@ func sample() ebpftest.Record {
 		Header: ebpf.Header{
 			Timestamp: 10, Ret: -2, PID: 42, TID: 43, PPID: 1, Type: 257, Syscall: 2, CPU: 3, Flags: ebpf.FlagTruncated,
 		},
-		Task:   ebpf.Task{StartBootTime: 5, UID: 1000, GID: 1001, EUID: 0, EGID: 2},
+		Task:   ebpf.Task{StartBootTime: 5, ExecID: 7, UID: 1000, GID: 1001, EUID: 0, EGID: 2},
 		Comm:   "bash",
 		Params: []any{uint16(443), int32(-100), uint64(math.MaxUint64), "/etc/passwd", "", ebpftest.Strs{"a", "", "b"}, []byte("tail")},
 	}
@@ -47,6 +47,7 @@ func TestDecode(t *testing.T) {
 	assert.Equal(t, want.Header, rec.Header)
 	assert.Equal(t, "bash", rec.Task.Comm())
 	assert.Equal(t, uint64(5), rec.Task.StartBootTime)
+	assert.Equal(t, uint64(7), rec.Task.ExecID)
 	assert.Equal(t, uint32(1000), rec.Task.UID)
 	assert.Equal(t, uint32(1001), rec.Task.GID)
 	assert.Equal(t, uint32(0), rec.Task.EUID)
@@ -68,9 +69,9 @@ func TestDecodeRejectsMalformedRecords(t *testing.T) {
 	tests := map[string][]byte{
 		"empty":             nil,
 		"header only":       valid[:40],
-		"partial task":      valid[:79],
+		"partial task":      valid[:ebpf.ParamsOffset-1],
 		"truncated params":  valid[:len(valid)-1],
-		"length too short":  withLen(79),
+		"length too short":  withLen(ebpf.ParamsOffset - 1),
 		"length beyond end": withLen(255),
 	}
 	for name, b := range tests {

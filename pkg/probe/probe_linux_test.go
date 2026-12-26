@@ -105,7 +105,7 @@ const second = uint64(time.Second)
 func newRecord(typ event.Type, pid, ppid uint32, start uint64, comm string, pars ...any) ebpftest.Record {
 	r := ebpftest.Record{
 		Header: ebpf.Header{Type: uint16(typ), PID: pid, TID: pid, PPID: ppid},
-		Task:   ebpf.Task{StartBootTime: start},
+		Task:   ebpf.Task{StartBootTime: start, ExecID: 1},
 		Comm:   comm,
 		Params: pars,
 	}
@@ -121,23 +121,33 @@ func forState(r ebpftest.Record) ebpftest.Record {
 	return r
 }
 
+// procRecord describes a running process. Its parent was started after one second.
 func procRecord(pid, ppid uint32, start uint64, comm, exe, cwd string, args ...string) ebpftest.Record {
 	r := newRecord(event.Type(ebpf.RecordProcess), pid, ppid, start, comm)
-	r.Image = &ebpftest.Image{Exe: exe, Args: args, Cwd: cwd, ExecID: 1, SensorPID: pid, Envs: []string{"USER=" + comm}}
+	r.Image = &ebpftest.Image{
+		Exe: exe, Args: args, Cwd: cwd, ParentStartBootTime: second, SensorPID: pid, Envs: []string{"USER=" + comm},
+	}
 	return r
 }
 
 func execRecord(pid, ppid uint32, start uint64, comm, exe, cwd string, args ...string) ebpftest.Record {
 	r := procRecord(pid, ppid, start, comm, exe, cwd, args...)
 	r.Header.Type = uint16(event.Execve)
-	r.Image.ExecID++
+	return after(1, r)
+}
+
+// after turns the record into one of a process that has executed as many programs since
+// it was created.
+func after(executions uint64, r ebpftest.Record) ebpftest.Record {
+	r.Task.ExecID += executions
 	return r
 }
 
-// forkRecord describes a child that runs the image of its parent.
+// forkRecord describes a child that runs the image of its parent, which was started
+// after one second.
 func forkRecord(pid, ppid uint32, start uint64, comm string) ebpftest.Record {
 	r := newRecord(event.Clone, pid, ppid, start, comm, uint64(unix.SIGCHLD))
-	r.Image = &ebpftest.Image{Exe: "/bin/" + comm, Args: []string{comm}, Cwd: "/", ExecID: 1, SensorPID: pid}
+	r.Image = &ebpftest.Image{Exe: "/bin/" + comm, Args: []string{comm}, Cwd: "/", ParentStartBootTime: second, SensorPID: pid}
 	r.Header.Ret = int64(pid)
 	return r
 }
@@ -298,20 +308,29 @@ func TestEventsCatchUpWithCapturedState(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	h := &recorder{}
 	p.AddEventHandler(h)
-	captured := procRecord(testPID, 1, second, "ls", "/bin/ls", "/", "ls")
-	captured.Image.ExecID = 2
-	f.baseline = []ebpftest.Record{captured}
+	f.baseline = []ebpftest.Record{
+		after(1, procRecord(testPID, 1, second, "ls", "/bin/ls", "/", "ls")),
+		after(1, procRecord(testPID+1, 1, second, "cat", "/bin/cat", "/", "cat")),
+	}
 
 	run(t, p, f,
 		forkRecord(testPID, 1, second, "bash"),
 		execRecord(testPID, 1, second, "ls", "/bin/ls", "/", "ls"),
+		killRecord(testPID+1, second, "nc"),
+		after(1, killRecord(testPID+1, second, "cat")),
 	)
 
 	events := h.all()
-	require.Len(t, events, 2)
+	require.Len(t, events, 4)
 	assert.Equal(t, "/bin/bash", events[0].PS.Exe)
 	assert.Equal(t, "/bin/ls", events[1].PS.Exe)
 	assert.Same(t, find(t, p, testPID), events[1].PS)
+
+	// nobody knows what the process was running before
+	assert.Empty(t, events[2].PS.Exe)
+	assert.Equal(t, "nc", events[2].PS.Name)
+	assert.Equal(t, "/bin/cat", events[3].PS.Exe)
+	assert.Zero(t, p.stats.ProcessesMissed.Load(), "a scan wouldn't tell either")
 }
 
 func TestProcessLifecycle(t *testing.T) {
@@ -325,7 +344,7 @@ func TestProcessLifecycle(t *testing.T) {
 	run(t, p, f,
 		forkRecord(child, parent, 2*second, "bash"),
 		execRecord(child, parent, 2*second, "ls", "/usr/bin/ls", "/tmp", "ls", "-l"),
-		exitRecord(child, 2*second, "ls", 0x100),
+		after(1, exitRecord(child, 2*second, "ls", 0x100)),
 	)
 
 	events := h.all()
@@ -505,6 +524,34 @@ func TestUnknownProcessIsReconstructed(t *testing.T) {
 	assert.True(t, p.missed.Load(), "a scan has to complete the state")
 }
 
+// The process is known, but not for the program it is running, because the event of the
+// execution was lost.
+func TestUnknownProgramIsReconstructed(t *testing.T) {
+	p, f := newTestProbe(t, testConfig())
+	h := &recorder{}
+	p.AddEventHandler(h)
+	f.baseline = []ebpftest.Record{procRecord(1, 0, second, "sh", "/bin/sh", "/", "sh")}
+
+	run(t, p, f,
+		forkRecord(testPID, 1, second, "sh"),
+		after(1, killRecord(testPID, second, "nc")),
+		after(1, killRecord(testPID, second, "nc")),
+		after(1, exitRecord(testPID, second, "nc", 0)),
+	)
+
+	events := h.all()
+	require.Len(t, events, 4)
+	assert.Equal(t, "/bin/sh", events[0].PS.Exe)
+	for _, evt := range events[1:] {
+		assert.Empty(t, evt.PS.Exe, "the event must not be blamed on the former program")
+		assert.Equal(t, "nc", evt.PS.Name)
+		require.NotNil(t, evt.PS.Parent)
+		assert.Equal(t, "/bin/sh", evt.PS.Parent.Exe)
+	}
+	assert.True(t, p.missed.Load(), "a scan has to complete the state")
+	assert.Equal(t, uint64(1), p.stats.ProcessesMissed.Load())
+}
+
 // The scan is merged by the sink, once it handled the events that precede it.
 func TestRepairIsMergedInOrder(t *testing.T) {
 	p, _ := newTestProbe(t, testConfig())
@@ -543,6 +590,8 @@ type modelProc struct {
 	pid, ppid, creator, uid uint32
 	start, execID           uint64
 	exe, cwd                string
+	creatorStart            uint64
+	creatorExe              string
 	threads                 []uint32
 	// when the user last changed
 	uidAt uint64
@@ -576,13 +625,16 @@ func (k *kernelModel) owner(id uint32) *modelProc {
 
 func (k *kernelModel) record(proc *modelProc, typ event.Type, pars ...any) ebpftest.Record {
 	rec := newRecord(typ, proc.pid, proc.ppid, proc.start, path.Base(proc.exe), pars...)
-	rec.Header.Timestamp, rec.Task.UID = k.now, proc.uid
+	rec.Header.Timestamp, rec.Task.UID, rec.Task.ExecID = k.now, proc.uid, proc.execID
 	return rec
 }
 
 func (k *kernelModel) recordImage(proc *modelProc, typ event.Type, pars ...any) ebpftest.Record {
 	rec := k.record(proc, typ, pars...)
-	rec.Image = &ebpftest.Image{Exe: proc.exe, Args: []string{proc.exe}, Cwd: proc.cwd, ExecID: proc.execID, SensorPID: proc.pid}
+	rec.Image = &ebpftest.Image{Exe: proc.exe, Args: []string{proc.exe}, Cwd: proc.cwd, SensorPID: proc.pid}
+	if parent := k.procs[proc.ppid]; parent != nil {
+		rec.Image.ParentStartBootTime = parent.start
+	}
 	return rec
 }
 
@@ -613,7 +665,8 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 			break
 		}
 		child := *proc
-		child.pid, child.ppid, child.creator = id, proc.pid, proc.pid
+		child.pid, child.ppid = id, proc.pid
+		child.creator, child.creatorStart, child.creatorExe = proc.pid, proc.start, proc.exe
 		// the kernel takes the start time a while before it reports the process, but
 		// after the identifier has become available
 		child.start = max(proc.start+1, k.exits[id]+1, k.now-uint64(k.rnd.IntN(30)))
@@ -685,6 +738,24 @@ func (k *kernelModel) diff(want *modelProc, got *pstypes.PS) string {
 		if !got.Threads.Contains(tid) {
 			return "other threads"
 		}
+	}
+	return ""
+}
+
+// misattributed describes what the state of an event gets wrong about the process and
+// its creator. It may lack something if events were lost, but it must not be wrong.
+func (k *kernelModel) misattributed(want *modelProc, got *pstypes.PS) string {
+	switch parent := got.Parent; {
+	case got.PID != want.pid || got.StartBootTime != want.start:
+		return "another process"
+	case !got.IsPartial() && got.Exe != want.exe || got.Name != path.Base(want.exe):
+		return "another program"
+	case want.creatorUnsure || parent == nil:
+		return ""
+	case parent.PID != want.creator || parent.StartBootTime != want.creatorStart:
+		return "another creator"
+	case !parent.IsPartial() && parent.Exe != want.creatorExe || parent.Name != path.Base(want.creatorExe):
+		return "another program of the creator"
 	}
 	return ""
 }
@@ -765,6 +836,7 @@ func TestStateConvergesAfterStart(t *testing.T) {
 		}))
 		for _, h := range backlog {
 			evt := handle(h.rec)
+			require.Emptyf(t, k.misattributed(&h.proc, evt.PS), "%s of process %d", evt.Type, evt.PID)
 			if h.rec.Image != nil {
 				require.Emptyf(t, k.diff(&h.proc, evt.PS), "%s of process %d", evt.Type, evt.PID)
 			}
@@ -795,6 +867,7 @@ func TestStateConvergesAfterLoss(t *testing.T) {
 					return
 				}
 				evt := handle(rec)
+				require.Emptyf(t, k.misattributed(proc, evt.PS), "%s at %d", evt.Type, k.now)
 				if scan != nil && p.repair.Load() == nil {
 					proc.merged(scan)
 					for _, proc := range k.procs {
@@ -809,9 +882,7 @@ func TestStateConvergesAfterLoss(t *testing.T) {
 				if stale {
 					return
 				}
-				if evt.PS != nil {
-					require.Emptyf(t, k.diff(proc, evt.PS), "%s at %d", evt.Type, k.now)
-				}
+				require.Emptyf(t, k.diff(proc, evt.PS), "%s at %d", evt.Type, k.now)
 				k.verify(t, p)
 			}
 			for range 3000 {

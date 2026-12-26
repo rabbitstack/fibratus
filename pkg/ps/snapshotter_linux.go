@@ -36,10 +36,11 @@ const (
 	maxProcesses = 1 << 17
 	// maxMmaps bounds the file mappings retained per process.
 	maxMmaps = 1024
-	// maxExited bounds the number of exited processes that are remembered.
-	maxExited = 1024
-	// exitedPeriod is for how long an exited process is remembered.
-	exitedPeriod = 10 * time.Second
+	// maxHistory bounds the number of former states that are remembered, both of
+	// processes that exited and of processes that executed another program.
+	maxHistory = 1024
+	// historyPeriod is for how long a former state is remembered.
+	historyPeriod = 10 * time.Second
 	// maxThreadChanges bounds the number of changes the thread log remembers.
 	maxThreadChanges = 4096
 )
@@ -60,8 +61,9 @@ type Snapshotter interface {
 	// Exec replaces the state of the process that has just executed a program.
 	Exec(proc *pstypes.PS)
 	// Exit removes the process and returns its last state, which is nil if the
-	// process is unknown. It reports false if the process has already exited.
-	Exit(pid uint32, startBootTime uint64) (*pstypes.PS, bool)
+	// process or its program is unknown. It reports false if the process has already
+	// exited.
+	Exit(id Identity) (*pstypes.PS, bool)
 
 	// AddThread adds the thread that started at the given time, in nanoseconds since
 	// boot, to the process.
@@ -76,8 +78,10 @@ type Snapshotter interface {
 	// SetUser changes the user and group of the process and returns the new state.
 	SetUser(proc *pstypes.PS, uid, gid uint32) *pstypes.PS
 
-	// Put adds a process whose creation was not observed.
-	Put(proc *pstypes.PS)
+	// Put adds a process whose creation or last execution was not observed. It reports
+	// false if the state is outdated, because the process has exited or executed
+	// another program since.
+	Put(proc *pstypes.PS) bool
 	// Merge repairs the state with the processes found by the scan, which must not be
 	// used afterwards. All events that precede the end of the scan must have been
 	// applied, except for the lost ones. It returns the number of processes that were
@@ -86,9 +90,10 @@ type Snapshotter interface {
 
 	// Find returns the state of the running process with the given identifier.
 	Find(pid uint32) (*pstypes.PS, bool)
-	// FindInstance returns the state of the process that started at the given time.
-	// Events can arrive late, so it also finds the processes that exited recently.
-	FindInstance(pid uint32, startBootTime uint64) (*pstypes.PS, bool)
+	// FindInstance returns the state of the process while it was running the program.
+	// Events can arrive late, so it also finds the processes that exited or executed
+	// another program recently.
+	FindInstance(id Identity) (*pstypes.PS, bool)
 	// FindParent returns the state of the parent process, or nil if it is unknown.
 	FindParent(proc *pstypes.PS) *pstypes.PS
 
@@ -98,20 +103,37 @@ type Snapshotter interface {
 	Close() error
 }
 
-// instance identifies a process even if its PID gets reused.
+// Identity tells which process an event is about, and what it was running back then.
+type Identity struct {
+	PID uint32
+	// StartBootTime tells the process apart from others that went by the same PID.
+	StartBootTime uint64
+	// ExecID tells the program apart from others that the process has executed.
+	ExecID uint64
+}
+
+func identityOf(proc *pstypes.PS) Identity {
+	return Identity{PID: proc.PID, StartBootTime: proc.StartBootTime, ExecID: proc.ExecID}
+}
+
+// instance identifies a process no matter what it is running.
 type instance struct {
 	pid   uint32
 	start uint64
 }
 
-func instanceOf(proc *pstypes.PS) instance {
-	return instance{pid: proc.PID, start: proc.StartBootTime}
-}
+func instanceOf(proc *pstypes.PS) instance { return identityOf(proc).instance() }
+
+func (id Identity) instance() instance { return instance{pid: id.PID, start: id.StartBootTime} }
 
 type snapshotter struct {
-	mu     sync.RWMutex // guards procs and exited
-	procs  map[uint32]*pstypes.PS
-	exited exitedProcs
+	mu    sync.RWMutex // guards the fields below
+	procs map[uint32]*pstypes.PS
+	// exited holds the last states of processes. They are nil if the process was
+	// unknown.
+	exited history[instance]
+	// replaced holds the last states of processes before they executed another program
+	replaced history[Identity]
 
 	// users and threads are owned by the goroutine that changes the state
 	users   *UserResolver
@@ -121,9 +143,10 @@ type snapshotter struct {
 // NewSnapshotter builds an in-memory Linux process snapshotter.
 func NewSnapshotter() Snapshotter {
 	return &snapshotter{
-		procs:  make(map[uint32]*pstypes.PS),
-		exited: exitedProcs{procs: make(map[instance]*pstypes.PS)},
-		users:  NewUserResolver(),
+		procs:    make(map[uint32]*pstypes.PS),
+		exited:   newHistory[instance](),
+		replaced: newHistory[Identity](),
+		users:    NewUserResolver(),
 	}
 }
 
@@ -131,17 +154,34 @@ func NewSnapshotter() Snapshotter {
 // identifier is more recent. It either belongs to an older process whose exit was
 // lost, or a scan found the child before the events caught up with it.
 func (s *snapshotter) Fork(child *pstypes.PS) {
-	parent := s.FindParent(child)
+	parent := s.creatorOf(child)
 	child.SetParent(parent)
 	// The child runs the program of its parent. A program can overwrite its name,
-	// arguments and environment, so the ones from the time of the execution count. They
-	// belong to another program if the last execution of the parent was missed.
-	if parent != nil && parent.ExecID == child.ExecID {
-		child.Name, child.Args, child.Cmdline = parent.Name, parent.Args, parent.Cmdline
-		child.Envs = parent.Envs
-		child.Mmaps = slices.Clip(parent.Mmaps)
-	}
+	// arguments and environment, so the ones from the time of the execution count.
+	child.Name, child.Args, child.Cmdline = parent.Name, parent.Args, parent.Cmdline
+	child.Envs = parent.Envs
+	child.Mmaps = slices.Clip(parent.Mmaps)
 	s.store(child)
+}
+
+// creatorOf returns the state of the parent at the time it created the process. If the
+// parent or its last execution was missed, the child tells what it was running.
+func (s *snapshotter) creatorOf(child *pstypes.PS) *pstypes.PS {
+	id := Identity{PID: child.Ppid, StartBootTime: child.ParentStartBootTime, ExecID: child.ExecID}
+	if proc, ok := s.FindInstance(id); ok && !proc.IsPartial() {
+		return proc
+	}
+	known := s.FindParent(child)
+	if known == nil {
+		known = &pstypes.PS{}
+	}
+	creator := child.Clone()
+	creator.PID, creator.SensorPID, creator.StartBootTime = id.PID, known.SensorPID, id.StartBootTime
+	creator.StartTime = child.StartTime.Add(-time.Duration(child.StartBootTime - id.StartBootTime))
+	creator.Username = s.users.GetUser(creator.UID)
+	creator.Threads = known.Threads
+	keepParent(creator, known)
+	return creator
 }
 
 // Exec keeps the parent, because the kernel may have handed the process over to
@@ -150,8 +190,7 @@ func (s *snapshotter) Fork(child *pstypes.PS) {
 // even if that has already exited.
 func (s *snapshotter) Exec(proc *pstypes.PS) {
 	if known, ok := s.Find(proc.PID); ok && instanceOf(known) == instanceOf(proc) {
-		proc.Ppid = known.Ppid
-		proc.SetParent(known.Parent)
+		keepParent(proc, known)
 	}
 	s.link(proc)
 	s.store(proc)
@@ -160,23 +199,23 @@ func (s *snapshotter) Exec(proc *pstypes.PS) {
 
 // Exit ignores the repeated reports of threads that exit at the same time and all
 // consider themselves the last one of the process.
-func (s *snapshotter) Exit(pid uint32, startBootTime uint64) (*pstypes.PS, bool) {
-	id := instance{pid: pid, start: startBootTime}
+func (s *snapshotter) Exit(id Identity) (*pstypes.PS, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if proc, ok := s.exited.procs[id]; ok {
-		return proc, false
+	last := s.find(id)
+	if _, ok := s.exited.states[id.instance()]; ok {
+		return last, false
 	}
-	proc := s.procs[pid]
-	if proc != nil && proc.StartBootTime <= startBootTime {
+	proc := s.procs[id.PID]
+	if proc != nil && proc.StartBootTime <= id.StartBootTime {
 		// an older process has to be gone too, or its identifier would still be taken
-		delete(s.procs, pid)
+		delete(s.procs, id.PID)
 	}
-	if proc != nil && proc.StartBootTime != startBootTime {
+	if proc != nil && proc.StartBootTime != id.StartBootTime {
 		proc = nil
 	}
-	s.exited.add(id, proc)
-	return proc, true
+	s.exited.add(id.instance(), proc)
+	return last, true
 }
 
 func (s *snapshotter) AddThread(proc *pstypes.PS, tid uint32, bootTime uint64) {
@@ -234,12 +273,24 @@ func (s *snapshotter) change(proc *pstypes.PS, apply func(*pstypes.PS)) *pstypes
 }
 
 // Put must not bring back a process that has exited, nor replace the one that has
-// taken over its identifier.
-func (s *snapshotter) Put(proc *pstypes.PS) {
-	s.link(proc)
-	if !s.isGone(proc) {
-		s.store(proc)
+// taken over its identifier. Only what a process keeps when it executes a program is
+// adopted from the known state.
+func (s *snapshotter) Put(proc *pstypes.PS) bool {
+	if known, ok := s.Find(proc.PID); ok && instanceOf(known) == instanceOf(proc) {
+		keepParent(proc, known)
+		if known.ExecID > proc.ExecID {
+			return false
+		}
+		if proc.Cwd == "" {
+			proc.Cwd, proc.CaptureBootTime = known.Cwd, known.CaptureBootTime
+		}
 	}
+	s.link(proc)
+	if s.isGone(proc) {
+		return false
+	}
+	s.store(proc)
+	return true
 }
 
 func (s *snapshotter) Merge(scan *Scan) (added, updated, removed int) {
@@ -252,7 +303,7 @@ func (s *snapshotter) Merge(scan *Scan) (added, updated, removed int) {
 		if known, ok := s.Find(proc.PID); !ok || instanceOf(known) != instanceOf(proc) {
 			added++
 		} else {
-			if known.ExecID < proc.ExecID {
+			if known.ExecID < proc.ExecID || known.IsPartial() {
 				updated++
 			}
 			for _, c := range changes[instanceOf(proc)] {
@@ -273,14 +324,13 @@ func reconcile(known, found *pstypes.PS) *pstypes.PS {
 	switch {
 	case found.ExecID < known.ExecID:
 		return proc
-	case found.ExecID == known.ExecID:
+	case found.ExecID == known.ExecID && !known.IsPartial():
 		proc.Threads.Assign(found.Threads)
 		proc.UID, proc.GID = found.UID, found.GID
 	default:
-		// An execution was missed. It doesn't change who created the process.
+		// an execution was missed
 		proc = found.Clone()
-		proc.Ppid = known.Ppid
-		proc.SetParent(known.Parent)
+		keepParent(proc, known)
 	}
 	latest := known
 	if known.Cwd == "" || known.CaptureBootTime < found.CaptureBootTime {
@@ -303,6 +353,14 @@ func (s *snapshotter) removeMissing(scan *Scan) int {
 	return size - len(s.procs)
 }
 
+// keepParent adopts the parent from the known state of the process. Executing a program
+// doesn't change who created the process, but the kernel may have handed it over to
+// another parent since.
+func keepParent(proc, known *pstypes.PS) {
+	proc.Ppid, proc.ParentStartBootTime = known.Ppid, known.ParentStartBootTime
+	proc.SetParent(known.Parent)
+}
+
 // link connects the process with its parent, unless it already is.
 func (s *snapshotter) link(proc *pstypes.PS) {
 	if proc.Parent == nil {
@@ -310,7 +368,8 @@ func (s *snapshotter) link(proc *pstypes.PS) {
 	}
 }
 
-// store completes the state and makes it the current one of the process.
+// store completes the state and makes it the current one of the process. The former
+// state is remembered if it belongs to another program.
 func (s *snapshotter) store(proc *pstypes.PS) {
 	if proc.Threads == nil {
 		proc.Threads = pstypes.NewThreads()
@@ -319,9 +378,13 @@ func (s *snapshotter) store(proc *pstypes.PS) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.procs[proc.PID]; !ok && len(s.procs) >= maxProcesses {
+	former, ok := s.procs[proc.PID]
+	if !ok && len(s.procs) >= maxProcesses {
 		processDrops.Add(1)
 		return
+	}
+	if ok && instanceOf(former) == instanceOf(proc) && former.ExecID != proc.ExecID {
+		s.replaced.add(identityOf(former), former)
 	}
 	s.procs[proc.PID] = proc
 }
@@ -331,7 +394,7 @@ func (s *snapshotter) store(proc *pstypes.PS) {
 func (s *snapshotter) isGone(proc *pstypes.PS) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if _, ok := s.exited.procs[instanceOf(proc)]; ok {
+	if _, ok := s.exited.states[instanceOf(proc)]; ok {
 		return true
 	}
 	known, ok := s.procs[proc.PID]
@@ -345,21 +408,33 @@ func (s *snapshotter) Find(pid uint32) (*pstypes.PS, bool) {
 	return proc, ok
 }
 
-func (s *snapshotter) FindInstance(pid uint32, startBootTime uint64) (*pstypes.PS, bool) {
+func (s *snapshotter) FindInstance(id Identity) (*pstypes.PS, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if proc, ok := s.procs[pid]; ok && proc.StartBootTime == startBootTime {
-		return proc, true
-	}
-	proc := s.exited.procs[instance{pid: pid, start: startBootTime}]
+	proc := s.find(id)
 	return proc, proc != nil
 }
 
-// FindParent rules out a process that is younger than its child. It was given the
-// identifier of the parent after that had exited.
+// find is FindInstance for callers that hold the lock.
+func (s *snapshotter) find(id Identity) *pstypes.PS {
+	proc := s.procs[id.PID]
+	if proc == nil || proc.StartBootTime != id.StartBootTime {
+		proc = s.exited.states[id.instance()]
+	}
+	if proc == nil || proc.ExecID != id.ExecID {
+		proc = s.replaced.states[id]
+	}
+	return proc
+}
+
+// FindParent rules out a process that was given the identifier of the parent after that
+// had exited. It is younger than the child in any case.
 func (s *snapshotter) FindParent(proc *pstypes.PS) *pstypes.PS {
 	parent, ok := s.Find(proc.Ppid)
 	if !ok || parent.StartBootTime > proc.StartBootTime {
+		return nil
+	}
+	if proc.ParentStartBootTime != 0 && parent.StartBootTime != proc.ParentStartBootTime {
 		return nil
 	}
 	return parent
@@ -375,32 +450,36 @@ func (s *snapshotter) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	clear(s.procs)
-	s.exited = exitedProcs{procs: make(map[instance]*pstypes.PS)}
+	s.exited = newHistory[instance]()
+	s.replaced = newHistory[Identity]()
 	return nil
 }
 
-// exitedProcs remembers the processes that exited recently. Their state is nil if
-// they were unknown.
-type exitedProcs struct {
-	procs map[instance]*pstypes.PS
-	// exits lists the processes in the order they exited
-	exits []exit
+// history remembers former states of processes for a while.
+type history[K comparable] struct {
+	states map[K]*pstypes.PS
+	// entries lists the keys in the order they were added
+	entries []historyEntry[K]
 }
 
-type exit struct {
-	id   instance
+type historyEntry[K comparable] struct {
+	key  K
 	time time.Time
 }
 
-// add remembers the process and forgets the ones whose time is up.
-func (e *exitedProcs) add(id instance, proc *pstypes.PS) {
+func newHistory[K comparable]() history[K] {
+	return history[K]{states: make(map[K]*pstypes.PS)}
+}
+
+// add remembers the state and forgets the ones whose time is up.
+func (h *history[K]) add(key K, proc *pstypes.PS) {
 	now := time.Now()
-	for len(e.exits) > 0 && (len(e.exits) >= maxExited || now.Sub(e.exits[0].time) > exitedPeriod) {
-		delete(e.procs, e.exits[0].id)
-		e.exits = e.exits[1:]
+	for len(h.entries) > 0 && (len(h.entries) >= maxHistory || now.Sub(h.entries[0].time) > historyPeriod) {
+		delete(h.states, h.entries[0].key)
+		h.entries = h.entries[1:]
 	}
-	e.exits = append(e.exits, exit{id: id, time: now})
-	e.procs[id] = proc
+	h.entries = append(h.entries, historyEntry[K]{key: key, time: now})
+	h.states[key] = proc
 }
 
 // threadLog remembers the latest changes of threads. A scan visits the threads one after

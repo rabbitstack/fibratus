@@ -32,7 +32,7 @@ int BPF_PROG(sched_process_exec, struct task_struct *p, pid_t old_pid,
     return 0;
 
   /* === Parameter 1: exe, parameter 2: cmdline ============================ */
-  arena__store_image(arena, task, task, true, false);
+  arena__store_image(arena, task, task, task->real_parent, true, false);
 
   arena__submit_event(arena, task, EVT_EXECVE, nr, 0);
   return 0;

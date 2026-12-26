@@ -35,6 +35,9 @@ type platformFields struct {
 	// to the timestamp, it is comparable to other events even if the wall clock was
 	// set in between.
 	BootTime uint64 `json:"-"`
+	// ExecID tells which of the programs that the process has executed the event
+	// belongs to.
+	ExecID uint64 `json:"-"`
 	// StateOnly tells that the event merely keeps the process state current. The
 	// handlers and consumers never get to see it.
 	StateOnly bool `json:"-"`
@@ -59,6 +62,7 @@ func (e *Event) Parse(r *ebpf.EventRecord, clock *ebpf.Clock) error {
 	e.StateOnly = r.Header.Flags&ebpf.FlagState != 0
 	e.Timestamp = clock.Time(r.Header.Timestamp).UnixNano()
 	e.BootTime = r.Header.Timestamp
+	e.ExecID = r.Task.ExecID
 	e.Params = e.Params.Init(typ)
 
 	d := AcquireDecoder()

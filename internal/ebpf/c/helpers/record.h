@@ -36,6 +36,7 @@ static __always_inline void record__init_task(struct task_ctx *ctx,
   const u64 *comm         = (const void *)&task->comm;
 
   ctx->start_boottime = extract__start_boottime(task);
+  ctx->exec_id        = task->self_exec_id;
   ctx->uid            = cred->uid.val;
   ctx->gid            = cred->gid.val;
   ctx->euid           = cred->euid.val;

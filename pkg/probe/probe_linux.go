@@ -110,7 +110,7 @@ type Probe struct {
 
 	errs chan error
 
-	// missed is set when an event refers to a process absent from the state
+	// missed is set when an event refers to a process or program absent from the state
 	missed atomic.Bool
 	// repair is the scan waiting to be merged into the state by the sink
 	repair atomic.Pointer[ps.Scan]
@@ -472,7 +472,7 @@ func (p *Probe) updateState(evt *event.Event) bool {
 		p.psnap.Fork(evt.PS)
 		return true
 	case evt.Type == event.Exit:
-		proc, ok := p.psnap.Exit(evt.PID, evt.Params.GetUint64ByName(params.StartBootTime))
+		proc, ok := p.psnap.Exit(ps.IdentityOf(evt))
 		if proc == nil {
 			proc = p.mapper.PartialProc(evt)
 		}
@@ -494,16 +494,17 @@ func (p *Probe) updateState(evt *event.Event) bool {
 	return true
 }
 
-// findProcess returns the state of the process that generated the event. A
-// process that is missing, because its creation was lost, is reconstructed from
-// what the event tells about it. The next scan completes the rest.
+// findProcess returns the state of the process that generated the event. If the
+// process or the program it was running is unknown, because an event was lost, the
+// state is made up of what this one tells about it. The next scan completes the rest.
 func (p *Probe) findProcess(evt *event.Event) *pstypes.PS {
-	proc, ok := p.psnap.FindInstance(evt.PID, evt.Params.GetUint64ByName(params.StartBootTime))
+	proc, ok := p.psnap.FindInstance(ps.IdentityOf(evt))
 	if !ok {
-		p.stats.ProcessesMissed.Add(1)
-		p.missed.Store(true)
 		proc = p.mapper.PartialProc(evt)
-		p.psnap.Put(proc)
+		if p.psnap.Put(proc) {
+			p.stats.ProcessesMissed.Add(1)
+			p.missed.Store(true)
+		}
 		return proc
 	}
 	// the credentials belong to threads, and the main one stands for the process

@@ -104,6 +104,12 @@ struct task_ctx
    * process even if the pid gets reused.
    */
   u64 start_boottime;
+  /*
+   * How many programs the process has executed, counting the ones its
+   * ancestors executed before they forked. It only ever grows within a
+   * process, so it tells which program the event belongs to.
+   */
+  u64 exec_id;
   u32 uid;
   u32 gid;
   u32 euid;
@@ -111,6 +117,6 @@ struct task_ctx
   char comm[COMM_LEN];
 };
 
-_Static_assert(sizeof(struct task_ctx) == 40, "task_ctx size");
+_Static_assert(sizeof(struct task_ctx) == 48, "task_ctx size");
 
 #endif /* EVENT_DEFINITIONS */

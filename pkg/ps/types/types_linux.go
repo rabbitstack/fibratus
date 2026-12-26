@@ -57,6 +57,10 @@ type PS struct {
 	// another process.
 	Ppid uint32 `json:"ppid"`
 
+	// ParentStartBootTime is the start time of the process that Ppid refers to. It is
+	// zero if nothing but an event tells about this process.
+	ParentStartBootTime uint64 `json:"-"`
+
 	// Name is the process name as of the last execution. The process can't disguise
 	// itself by changing it later on.
 	Name string `json:"name"`
@@ -109,7 +113,7 @@ type PS struct {
 
 	// ExecID counts the programs executed by the process and its ancestors. It
 	// grows with every execution, so it tells which of two states is the newer
-	// one. It is zero if the program is unknown.
+	// one.
 	ExecID uint64 `json:"-"`
 
 	// CaptureBootTime is when the kernel captured the working directory, measured
@@ -155,6 +159,10 @@ func (ps *PS) withAncestors(n int) *PS {
 		n--
 	}
 }
+
+// IsPartial reports whether it is unknown what the process is running, because its
+// execution was missed. The state only contains what some event tells about it.
+func (ps *PS) IsPartial() bool { return ps.Exe == "" }
 
 // UUID returns a stable identifier for this process instance.
 func (ps *PS) UUID() uint64 {

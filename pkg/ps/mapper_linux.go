@@ -65,6 +65,7 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 		StartBootTime:   r.Task.StartBootTime,
 		StartTime:       m.clock.Time(r.Task.StartBootTime),
 		CaptureBootTime: r.Header.Timestamp,
+		ExecID:          r.Task.ExecID,
 	}
 
 	// the order is given by arena__store_image in the C source
@@ -73,7 +74,7 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 	proc.Args = cur.Strs()
 	proc.Cwd = cur.Str()
 	proc.CapEffective = cur.U64()
-	proc.ExecID = cur.U64()
+	proc.ParentStartBootTime = cur.U64()
 	proc.SensorPID = cur.U32()
 	proc.Envs = envs(cur.Strs())
 	if err := cur.Err(); err != nil {
@@ -85,12 +86,18 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 	return proc, nil
 }
 
+// IdentityOf returns the identity of the process that the event is about.
+func IdentityOf(e *event.Event) Identity {
+	return Identity{PID: e.PID, StartBootTime: e.Params.GetUint64ByName(params.StartBootTime), ExecID: e.ExecID}
+}
+
 // PartialProc builds the state of a process from what any of its events tells
 // about it. The program the process runs is unknown.
 func (m *Mapper) PartialProc(e *event.Event) *pstypes.PS {
 	start := e.Params.GetUint64ByName(params.StartBootTime)
 	proc := &pstypes.PS{
 		PID:             e.PID,
+		ExecID:          e.ExecID,
 		Ppid:            e.Params.GetPpid(),
 		Name:            e.GetParamAsString(params.ProcessName),
 		UID:             e.Params.GetUint32ByName(params.UID),

@@ -48,7 +48,7 @@ int iter_task(struct bpf_iter__task *ctx)
     return 0;
 
   if (type == EVT_TASK_PROCESS)
-    arena__store_image(arena, task, task, true, true);
+    arena__store_image(arena, task, task, task->real_parent, true, true);
 
   len = arena__finalize(arena, task, type, 0, 0);
   barrier_var(len);

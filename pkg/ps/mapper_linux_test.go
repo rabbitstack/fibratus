@@ -36,17 +36,17 @@ import (
 func imageRecord(typ uint16, pars ...any) ebpftest.Record {
 	return ebpftest.Record{
 		Header: ebpf.Header{Type: typ, PID: 10, TID: 10, PPID: 1, Timestamp: 99},
-		Task:   ebpf.Task{UID: 1000, GID: 1001, StartBootTime: uint64(time.Second)},
+		Task:   ebpf.Task{UID: 1000, GID: 1001, StartBootTime: uint64(time.Second), ExecID: 5},
 		Comm:   "ls",
 		Params: pars,
 		Image: &ebpftest.Image{
-			Exe:          "/bin/ls",
-			Args:         []string{"ls", "-l", "a b"},
-			Cwd:          "/root",
-			CapEffective: 1 << 21,
-			ExecID:       5,
-			SensorPID:    7,
-			Envs:         []string{"HOME=/root", "EMPTY=", "bogus", "HOME=/evil", "A=b=c"},
+			Exe:                 "/bin/ls",
+			Args:                []string{"ls", "-l", "a b"},
+			Cwd:                 "/root",
+			CapEffective:        1 << 21,
+			ParentStartBootTime: 3,
+			SensorPID:           7,
+			Envs:                []string{"HOME=/root", "EMPTY=", "bogus", "HOME=/evil", "A=b=c"},
 		},
 	}
 }
@@ -66,16 +66,17 @@ func TestMapperProc(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, &pstypes.PS{
 				PID: 10, Ppid: 1, Name: "ls", Exe: "/bin/ls", Cwd: "/root", Cmdline: "ls -l a b",
-				Args:            []string{"ls", "-l", "a b"},
-				Envs:            map[string]string{"HOME": "/root", "EMPTY": "", "A": "b=c"},
-				UID:             1000,
-				GID:             1001,
-				CapEffective:    1 << 21,
-				ExecID:          5,
-				SensorPID:       7,
-				StartBootTime:   uint64(time.Second),
-				StartTime:       clock.Time(uint64(time.Second)),
-				CaptureBootTime: 99,
+				Args:                []string{"ls", "-l", "a b"},
+				Envs:                map[string]string{"HOME": "/root", "EMPTY": "", "A": "b=c"},
+				UID:                 1000,
+				GID:                 1001,
+				CapEffective:        1 << 21,
+				ExecID:              5,
+				ParentStartBootTime: 3,
+				SensorPID:           7,
+				StartBootTime:       uint64(time.Second),
+				StartTime:           clock.Time(uint64(time.Second)),
+				CaptureBootTime:     99,
 			}, proc)
 		})
 	}
@@ -111,13 +112,13 @@ func TestMapperPartialProc(t *testing.T) {
 	clock := ebpf.NewClock()
 	evt := eventOf(t, ebpftest.Record{
 		Header: ebpf.Header{Type: uint16(event.Kill), PID: 10, TID: 11, PPID: 1, Timestamp: uint64(time.Minute)},
-		Task:   ebpf.Task{UID: 1000, GID: 1001, StartBootTime: uint64(time.Second)},
+		Task:   ebpf.Task{UID: 1000, GID: 1001, StartBootTime: uint64(time.Second), ExecID: 5},
 		Comm:   "sshd",
 		Params: []any{int32(1), int32(9)},
 	}, clock)
 
 	want := &pstypes.PS{
-		PID: 10, Ppid: 1, SensorPID: 10, Name: "sshd", UID: 1000, GID: 1001,
+		PID: 10, Ppid: 1, SensorPID: 10, ExecID: 5, Name: "sshd", UID: 1000, GID: 1001,
 		StartBootTime:   uint64(time.Second),
 		StartTime:       clock.Time(uint64(time.Second)),
 		CaptureBootTime: uint64(time.Minute),
