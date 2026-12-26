@@ -79,6 +79,31 @@ func TestManagerEdit(t *testing.T) {
 		assert.Contains(t, spec.Programs, "used")
 		assert.NotContains(t, spec.Programs, "excluded")
 	})
+	t.Run("excluded kernel functions are not called", func(t *testing.T) {
+		m, spec := probes(pair("", "used")), testSpec("used")
+		call := func(kfunc string) asm.Instruction {
+			ins := asm.Instruction{OpCode: asm.OpCode(asm.JumpClass).SetJumpOp(asm.Call), Src: asm.PseudoKfuncCall}
+			return ins.WithReference(kfunc)
+		}
+		fn := &btf.Func{Name: "used", Type: &btf.FuncProto{Return: &btf.Void{}}}
+		spec.Programs["used"].Instructions = asm.Instructions{
+			btf.WithFuncMetadata(call("missing"), fn).WithSymbol("used").WithSource(asm.Comment("line 1")),
+			call("present"),
+			asm.Mov.Reg(asm.R1, asm.R0),
+			asm.Return(),
+		}
+		require.NoError(t, m.edit(spec, Options{ExcludedKfuncs: []string{"missing"}}))
+
+		got := spec.Programs["used"].Instructions
+		assert.Equal(t, asm.Mov.Imm(asm.R0, 0).OpCode, got[0].OpCode)
+		assert.Equal(t, asm.R0, got[0].Dst)
+		assert.Empty(t, got[0].Reference())
+		assert.Equal(t, "used", got[0].Symbol())
+		assert.Equal(t, fn, btf.FuncMetadata(&got[0]))
+		assert.Equal(t, asm.Comment("line 1"), got[0].Source())
+		assert.True(t, got[1].IsKfuncCall())
+		assert.Len(t, got, 4)
+	})
 	t.Run("maps are edited", func(t *testing.T) {
 		m, spec := probes(), testSpec()
 		editors := map[string]MapSpecEditor{"table": func(ms *ebpf.MapSpec) { ms.MaxEntries = 42 }}
@@ -153,11 +178,11 @@ func TestLayoutMatchesObject(t *testing.T) {
 	}, task)
 
 	size, stats := offsets("stats")
-	assert.Equal(t, uint32(unsafe.Sizeof(Stats{})), size)
+	assert.Equal(t, uint32(unsafe.Sizeof(counters{})), size)
 	assert.Equal(t, map[string]uint32{
-		"ringbuf_full": uint32(unsafe.Offsetof(Stats{}.RingbufFull)),
-		"arena_busy":   uint32(unsafe.Offsetof(Stats{}.ArenaBusy)),
-		"state_lost":   uint32(unsafe.Offsetof(Stats{}.StateLost)),
+		"ringbuf_full": uint32(unsafe.Offsetof(counters{}.RingbufFull)),
+		"arena_busy":   uint32(unsafe.Offsetof(counters{}.ArenaBusy)),
+		"state_lost":   uint32(unsafe.Offsetof(counters{}.StateLost)),
 	}, stats)
 	assert.Contains(t, spec.Maps, statsMap)
 

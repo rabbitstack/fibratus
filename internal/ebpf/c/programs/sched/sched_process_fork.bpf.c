@@ -11,12 +11,14 @@
 #include <helpers/clone.h>
 #include <helpers/common.h>
 #include <helpers/image.h>
+#include <helpers/preempt.h>
 #include <helpers/syscall.h>
 
 SEC("tp_btf/sched_process_fork")
 int BPF_PROG(sched_process_fork, struct task_struct *parent,
              struct task_struct *child)
 {
+  preempt__guard();
   struct task_struct *task = bpf_get_current_task_btf();
   struct pt_regs *regs     = (struct pt_regs *)bpf_task_pt_regs(task);
   u32 nr                   = syscall__native_nr(task, regs);

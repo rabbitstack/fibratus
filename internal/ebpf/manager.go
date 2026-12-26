@@ -28,6 +28,8 @@ import (
 	"sync"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/rlimit"
 	log "github.com/sirupsen/logrus"
 )
@@ -70,6 +72,12 @@ type Options struct {
 	// ExcludedFunctions lists the eBPF functions that are never loaded, for
 	// example because the kernel lacks the hook they attach to.
 	ExcludedFunctions []string
+
+	// ExcludedKfuncs lists the kernel functions that the programs can do without,
+	// and that the kernel lacks. The calls are replaced with no-ops. Otherwise, the
+	// functions would be searched for in all modules, which takes long and fails if
+	// one of them is unloaded at the same time.
+	ExcludedKfuncs []string
 
 	// Constants holds the values of the constants the programs declare with
 	// const volatile. The verifier knows them, so it eliminates the branches
@@ -197,13 +205,32 @@ func (m *Manager) edit(spec *ebpf.CollectionSpec, opts Options) error {
 			used[p.EBPFFuncName] = struct{}{}
 		}
 	}
-	for name := range spec.Programs {
+	for name, ps := range spec.Programs {
 		if _, ok := used[name]; !ok {
 			delete(spec.Programs, name)
+			continue
 		}
+		removeCalls(ps.Instructions, opts.ExcludedKfuncs)
 	}
 
 	return nil
+}
+
+// removeCalls replaces the calls of the kernel functions with instructions that set
+// their return value to zero.
+func removeCalls(instructions asm.Instructions, kfuncs []string) {
+	for i := range instructions {
+		ins := &instructions[i]
+		if !ins.IsKfuncCall() || !slices.Contains(kfuncs, ins.Reference()) {
+			continue
+		}
+		noop := asm.Mov.Imm(asm.R0, 0).WithSymbol(ins.Symbol()).WithSource(ins.Source())
+		if fn := btf.FuncMetadata(ins); fn != nil {
+			// it is the first instruction of a function
+			noop = btf.WithFuncMetadata(noop, fn)
+		}
+		*ins = noop
+	}
 }
 
 // Start starts reading the ring buffers and attaches the activated probes. If

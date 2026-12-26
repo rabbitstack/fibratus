@@ -98,11 +98,11 @@ func haveCopyFromUserTask() error {
 	return prog.Close()
 }
 
-// MissingHooks returns the kernel functions and tracepoints that programs can't
-// attach to, because the type information of the kernel doesn't describe them.
-// That is the case if they were renamed, inlined or left out of the
+// MissingSymbols returns the kernel functions and tracepoints that programs can
+// neither attach to nor call, because the type information of the kernel doesn't
+// describe them. That is the case if they were renamed, inlined or left out of the
 // configuration.
-func MissingHooks(names ...string) ([]string, error) {
+func MissingSymbols(names ...string) ([]string, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}

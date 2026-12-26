@@ -22,6 +22,7 @@ package ebpf
 
 import (
 	"testing"
+	"unsafe"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
@@ -112,4 +113,42 @@ func TestRunProgram(t *testing.T) {
 	require.ErrorContains(t, m.RunProgram(pair("", "bad")), "exit code -1")
 	require.ErrorIs(t, m.RunProgram(pair("", "excluded")), ErrExcluded)
 	require.ErrorContains(t, m.RunProgram(pair("", "missing")), "unknown probe")
+}
+
+// Deleting an entry from the hash map runs the program, which does the same. The kernel
+// doesn't run it again from within itself.
+func TestStatsCountSkippedRuns(t *testing.T) {
+	spec := testSpec()
+	spec.Maps[statsMap] = &ebpf.MapSpec{
+		Type: ebpf.PerCPUArray, KeySize: 4, ValueSize: uint32(unsafe.Sizeof(counters{})), MaxEntries: 1,
+	}
+	spec.Maps["hash"] = &ebpf.MapSpec{Type: ebpf.Hash, KeySize: 4, ValueSize: 4, MaxEntries: 1}
+	spec.Programs["recursive"] = &ebpf.ProgramSpec{
+		Type:        ebpf.Tracing,
+		AttachType:  ebpf.AttachTraceFEntry,
+		SectionName: "fentry/htab_map_delete_elem",
+		AttachTo:    "htab_map_delete_elem",
+		License:     "GPL",
+		Instructions: asm.Instructions{
+			asm.StoreImm(asm.R10, -4, 0, asm.Word),
+			asm.LoadMapPtr(asm.R1, 0).WithReference("hash"),
+			asm.Mov.Reg(asm.R2, asm.R10),
+			asm.Add.Imm(asm.R2, -4),
+			asm.FnMapDeleteElem.Call(),
+			asm.Mov.Imm(asm.R0, 0),
+			asm.Return(),
+		},
+	}
+	m := &Manager{Probes: []*Probe{{ProbeIdentificationPair: pair("", "recursive")}}}
+	startManager(t, m, spec, Options{ActivatedProbes: []ProbesSelector{one("", "recursive")}})
+
+	before, err := m.Stats()
+	require.NoError(t, err)
+	hash, err := m.GetMap("hash")
+	require.NoError(t, err)
+	require.ErrorIs(t, hash.Delete(uint32(0)), ebpf.ErrKeyNotExist)
+	after, err := m.Stats()
+	require.NoError(t, err)
+	assert.Greater(t, after.Skipped, before.Skipped)
+	assert.Zero(t, after.Lost())
 }

@@ -25,10 +25,11 @@ import "fmt"
 // statsMap is the name of the map that holds the counters of the programs.
 const statsMap = "stats"
 
-// Stats holds the counters of the records that didn't make it to userspace. They
-// only ever grow. The fields mirror struct stats in c/maps/maps.h.
+// Stats tells what userspace didn't get to see. The counters only ever grow.
 type Stats struct {
-	// RingbufFull counts the records lost because the reader fell behind.
+	// RingbufFull counts the records lost because the reader fell behind. A part
+	// of the ring buffer is reserved for the records the process state depends on,
+	// so the other ones are the first to go.
 	RingbufFull uint64
 	// ArenaBusy counts the records lost because there was no memory left to
 	// assemble them.
@@ -36,12 +37,24 @@ type Stats struct {
 	// StateLost tells how many of the lost records described the creation, the
 	// execution or the end of a process.
 	StateLost uint64
+	// Skipped counts the runs that the kernel skipped, because another task was
+	// preempted in the middle of the same program. The programs keep that window as
+	// short as they can, see c/helpers/preempt.h. Most of these runs would have been
+	// for a syscall nobody is interested in, so they don't count as lost records.
+	Skipped uint64
+}
+
+// counters mirrors struct stats in c/maps/maps.h.
+type counters struct {
+	RingbufFull uint64
+	ArenaBusy   uint64
+	StateLost   uint64
 }
 
 // Lost returns the number of lost records.
 func (s Stats) Lost() uint64 { return s.RingbufFull + s.ArenaBusy }
 
-// Stats reads the counters of the programs.
+// Stats reads the counters that the programs and the kernel maintain.
 func (m *Manager) Stats() (Stats, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -49,15 +62,22 @@ func (m *Manager) Stats() (Stats, error) {
 	if err != nil {
 		return Stats{}, err
 	}
-	var perCPU []Stats
+	var perCPU []counters
 	if err := table.Lookup(uint32(0), &perCPU); err != nil {
 		return Stats{}, fmt.Errorf("reading eBPF counters: %w", err)
 	}
-	var sum Stats
-	for _, s := range perCPU {
-		sum.RingbufFull += s.RingbufFull
-		sum.ArenaBusy += s.ArenaBusy
-		sum.StateLost += s.StateLost
+	var stats Stats
+	for _, c := range perCPU {
+		stats.RingbufFull += c.RingbufFull
+		stats.ArenaBusy += c.ArenaBusy
+		stats.StateLost += c.StateLost
 	}
-	return sum, nil
+	for name, prog := range m.coll.Programs {
+		s, err := prog.Stats()
+		if err != nil {
+			return Stats{}, fmt.Errorf("reading statistics of eBPF function %s: %w", name, err)
+		}
+		stats.Skipped += s.RecursionMisses
+	}
+	return stats, nil
 }

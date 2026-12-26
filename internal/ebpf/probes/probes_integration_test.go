@@ -56,21 +56,16 @@ type capture struct {
 }
 
 // startManager attaches the probes of the given event types.
-func startManager(tb testing.TB, opts ebpf.RingBufferOptions, reportSensor bool, types ...uint16) *ebpf.Manager {
+func startManager(tb testing.TB, ring ebpf.RingBufferOptions, reportSensor bool, types ...uint16) *ebpf.Manager {
 	tb.Helper()
 	m := &ebpf.Manager{
 		Probes:      All(),
-		RingBuffers: []*ebpf.RingBuffer{{Name: EventsRingBuffer, RingBufferOptions: opts}},
+		RingBuffers: []*ebpf.RingBuffer{{Name: EventsRingBuffer, RingBufferOptions: ring}},
 	}
-	editors, err := MapSpecEditors()
+	opts, err := Options()
 	require.NoError(tb, err)
-	excluded, err := ExcludedFunctions()
-	require.NoError(tb, err)
-	require.NoError(tb, m.Init(bytes.NewReader(bytecode.Probe), ebpf.Options{
-		ExcludedFunctions: excluded,
-		Constants:         map[string]any{ReportSensor: reportSensor},
-		MapSpecEditors:    editors,
-	}))
+	opts.Constants = map[string]any{ReportSensor: reportSensor}
+	require.NoError(tb, m.Init(bytes.NewReader(bytecode.Probe), opts))
 	tb.Cleanup(func() { assert.NoError(tb, m.Close()) })
 	require.NoError(tb, m.RunProgram(IdentifySensor))
 	require.NoError(tb, Enable(m, types...))
@@ -243,7 +238,7 @@ func TestOnlySelectedSyscallsAreObserved(t *testing.T) {
 
 	stats, err := c.manager.Stats()
 	require.NoError(t, err)
-	assert.Zero(t, stats)
+	assert.Zero(t, stats.Lost())
 }
 
 // The process state depends on events nobody may have asked for. They are reported
@@ -346,7 +341,7 @@ func BenchmarkSyscallOverhead(b *testing.B) {
 			run(b)
 			stats, err := m.Stats()
 			require.NoError(b, err)
-			assert.Zero(b, stats)
+			assert.Zero(b, stats.Lost())
 		})
 	}
 }

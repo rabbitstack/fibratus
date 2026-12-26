@@ -9,6 +9,7 @@
  */
 
 #include <helpers/common.h>
+#include <helpers/preempt.h>
 #include <helpers/ring.h>
 #include <helpers/syscall.h>
 
@@ -17,6 +18,7 @@
 SEC("tp_btf/sched_process_exit")
 int BPF_PROG(sched_process_exit, struct task_struct *task)
 {
+  preempt__guard();
   struct pt_regs *regs         = (struct pt_regs *)bpf_task_pt_regs(task);
   struct signal_struct *signal = task->signal;
   enum event_type type         = EVT_EXIT_THREAD;

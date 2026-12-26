@@ -3,6 +3,7 @@
 
 #include <definitions/syscalls.h>
 #include <helpers/common.h>
+#include <helpers/preempt.h>
 
 /*
  * syscall.h -- the syscall that the current task is executing.
@@ -153,6 +154,7 @@ struct syscall
   SEC("tp_btf/sys_exit")                                                      \
   int BPF_PROG(sys_##name, struct pt_regs *regs, long ret)                    \
   {                                                                           \
+    preempt__guard();                                                         \
     struct task_struct *task = bpf_get_current_task_btf();                    \
     const bool ia32          = in_ia32_syscall(task);                         \
     const struct syscall sc  = {                                              \

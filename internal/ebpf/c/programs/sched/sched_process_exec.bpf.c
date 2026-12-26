@@ -11,12 +11,14 @@
 #include <helpers/arena.h>
 #include <helpers/common.h>
 #include <helpers/image.h>
+#include <helpers/preempt.h>
 #include <helpers/syscall.h>
 
 SEC("tp_btf/sched_process_exec")
 int BPF_PROG(sched_process_exec, struct task_struct *p, pid_t old_pid,
              struct linux_binprm *bprm)
 {
+  preempt__guard();
   struct task_struct *task = bpf_get_current_task_btf();
   struct pt_regs *regs     = (struct pt_regs *)bpf_task_pt_regs(task);
   u32 nr                   = syscall__native_nr(task, regs);

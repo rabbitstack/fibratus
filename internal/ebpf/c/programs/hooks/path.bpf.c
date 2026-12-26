@@ -8,11 +8,13 @@
 
 #include <helpers/common.h>
 #include <helpers/pending.h>
+#include <helpers/preempt.h>
 
 SEC("fentry/security_path_mkdir")
 int BPF_PROG(security_path_mkdir, const struct path *dir,
              struct dentry *dentry)
 {
+  preempt__guard();
   u32 nr = pending__syscall();
 
   if (nr == NR_MKDIR || nr == NR_MKDIRAT)
@@ -24,6 +26,7 @@ SEC("fentry/security_path_rmdir")
 int BPF_PROG(security_path_rmdir, const struct path *dir,
              struct dentry *dentry)
 {
+  preempt__guard();
   u32 nr = pending__syscall();
 
   if (nr == NR_RMDIR || nr == NR_UNLINKAT)
@@ -35,6 +38,7 @@ SEC("fentry/security_path_unlink")
 int BPF_PROG(security_path_unlink, const struct path *dir,
              struct dentry *dentry)
 {
+  preempt__guard();
   u32 nr = pending__syscall();
 
   if (nr == NR_UNLINK || nr == NR_UNLINKAT)
@@ -47,6 +51,7 @@ int BPF_PROG(security_path_rename, const struct path *old_dir,
              struct dentry *old_dentry, const struct path *new_dir,
              struct dentry *new_dentry)
 {
+  preempt__guard();
   u32 nr = pending__syscall();
 
   if (nr != NR_RENAME && nr != NR_RENAMEAT && nr != NR_RENAMEAT2)
@@ -60,6 +65,7 @@ SEC("fentry/security_path_symlink")
 int BPF_PROG(security_path_symlink, const struct path *dir,
              struct dentry *dentry, const char *target)
 {
+  preempt__guard();
   u32 nr = pending__syscall();
 
   if (nr != NR_SYMLINK && nr != NR_SYMLINKAT)

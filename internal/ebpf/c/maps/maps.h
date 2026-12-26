@@ -35,6 +35,27 @@ struct
 
 u64 last_wakeup __weak;
 
+/* Whether the process state depends on the events of the type. */
+static __always_inline bool is_state_event(enum event_type type)
+{
+  return type == EVT_CLONE || type == EVT_EXECVE || type == EVT_EXIT
+         || type == EVT_EXIT_THREAD || type == EVT_CHDIR;
+}
+
+/*
+ * The last quarter of the ring buffer is reserved for the events the process
+ * state depends on. They are few, but every one counts, and a flood of other
+ * events must not crowd them out.
+ */
+#define RINGBUF_RESERVE (RINGBUF_SIZE / 4)
+
+static __always_inline bool maps__has_room(enum event_type type)
+{
+  return is_state_event(type)
+         || bpf_ringbuf_query(&events, BPF_RB_AVAIL_DATA)
+                < RINGBUF_SIZE - RINGBUF_RESERVE;
+}
+
 /* The flags to commit a record with, given its timestamp. */
 static __always_inline u64 maps__wakeup_flags(u64 ts)
 {
@@ -153,12 +174,6 @@ struct
   __type(value, struct stats);
 } stats __weak SEC(".maps");
 
-static __always_inline bool is_state_event(enum event_type type)
-{
-  return type == EVT_CLONE || type == EVT_EXECVE || type == EVT_EXIT
-         || type == EVT_EXIT_THREAD || type == EVT_CHDIR;
-}
-
 static __always_inline void stats__ringbuf_full(enum event_type type)
 {
   u32 key         = 0;
@@ -181,6 +196,22 @@ static __always_inline void stats__arena_busy(enum event_type type)
   s->arena_busy++;
   if (is_state_event(type))
     s->state_lost++;
+}
+
+/* == admission ========================================================== */
+
+/*
+ * Decides about an event before anything is collected. If there is no room for
+ * it in the ring buffer, it is accounted for as lost and dropped as well.
+ */
+static __always_inline enum event_policy maps__admit(enum event_type type)
+{
+  const enum event_policy policy = maps__get_policy(type);
+
+  if (policy == POLICY_DROP || maps__has_room(type))
+    return policy;
+  stats__ringbuf_full(type);
+  return POLICY_DROP;
 }
 
 /* == syscall table ====================================================== */

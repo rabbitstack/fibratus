@@ -188,23 +188,15 @@ func (p *Probe) start() error {
 	if err := kernel.CheckRequirements(); err != nil {
 		return err
 	}
-	editors, err := probes.MapSpecEditors()
+	opts, err := probes.Options()
 	if err != nil {
 		return err
 	}
-	excluded, err := probes.ExcludedFunctions()
-	if err != nil {
-		return err
+	if len(opts.ExcludedFunctions) > 0 {
+		log.Warnf("kernel %s lacks the hooks of the eBPF functions %v", kernel.Host(), opts.ExcludedFunctions)
 	}
-	if len(excluded) > 0 {
-		log.Warnf("kernel %s lacks the hooks of the eBPF functions %v", kernel.Host(), excluded)
-	}
-	err = p.manager.Init(bytes.NewReader(bytecode.Probe), ebpf.Options{
-		ExcludedFunctions: excluded,
-		Constants:         map[string]any{probes.ReportSensor: !event.DropCurrentProc},
-		MapSpecEditors:    editors,
-	})
-	if err != nil {
+	opts.Constants = map[string]any{probes.ReportSensor: !event.DropCurrentProc}
+	if err := p.manager.Init(bytes.NewReader(bytecode.Probe), opts); err != nil {
 		return err
 	}
 	log.Infof("loaded eBPF programs on kernel %s", kernel.Host())

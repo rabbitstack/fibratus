@@ -31,7 +31,7 @@ static __always_inline bool ring__reserve_event(struct ring *ring,
                                                 enum event_type type, u16 nr,
                                                 s64 ret, const u32 size)
 {
-  const enum event_policy policy = maps__get_policy(type);
+  const enum event_policy policy = maps__admit(type);
   const u32 len                  = RECORD_PREFIX_LEN + size;
   struct event_hdr *hdr;
 

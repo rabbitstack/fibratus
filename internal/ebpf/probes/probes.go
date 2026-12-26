@@ -49,6 +49,14 @@ const (
 	arenasPerCPU = 2
 )
 
+// preemptKfuncs are the kernel functions that keep the programs from being preempted.
+var preemptKfuncs = []string{
+	"bpf_preempt_disable",
+	"bpf_preempt_enable",
+	"bpf_local_irq_save",
+	"bpf_local_irq_restore",
+}
+
 // All returns the probes that make up the instrumentation. The probes keep track
 // of their attachment, so every call returns new ones.
 func All() []*ebpf.Probe {
@@ -129,8 +137,24 @@ func lifecycleSelectors() []ebpf.ProbesSelector {
 	}, chdirSelectors()...)
 }
 
-// MapSpecEditors returns the editors of the maps whose size depends on the host.
-func MapSpecEditors() (map[string]ebpf.MapSpecEditor, error) {
+// Options returns the options of the manager that depend on the host.
+func Options() (ebpf.Options, error) {
+	var (
+		opts ebpf.Options
+		err  error
+	)
+	if opts.MapSpecEditors, err = mapSpecEditors(); err != nil {
+		return opts, err
+	}
+	if opts.ExcludedFunctions, err = excludedFunctions(); err != nil {
+		return opts, err
+	}
+	opts.ExcludedKfuncs, err = excludedKfuncs()
+	return opts, err
+}
+
+// mapSpecEditors returns the editors of the maps whose size depends on the host.
+func mapSpecEditors() (map[string]ebpf.MapSpecEditor, error) {
 	cpus, err := cebpf.PossibleCPU()
 	if err != nil {
 		return nil, fmt.Errorf("counting processors: %w", err)
@@ -140,10 +164,10 @@ func MapSpecEditors() (map[string]ebpf.MapSpecEditor, error) {
 	}, nil
 }
 
-// ExcludedFunctions returns the eBPF functions whose hook the kernel was built
+// excludedFunctions returns the eBPF functions whose hook the kernel was built
 // without. Attempting to load them would fail. Only the functions that the
 // selectors can do without are considered.
-func ExcludedFunctions() ([]string, error) {
+func excludedFunctions() ([]string, error) {
 	optional := make(map[string]struct{})
 	for _, fn := range selectors {
 		for _, s := range fn() {
@@ -156,7 +180,17 @@ func ExcludedFunctions() ([]string, error) {
 		}
 	}
 	// the functions go by the name of the hook
-	return kernel.MissingHooks(slices.Sorted(maps.Keys(optional))...)
+	return kernel.MissingSymbols(slices.Sorted(maps.Keys(optional))...)
+}
+
+// excludedKfuncs returns the functions that control preemption if the kernel lacks
+// any of them, because they only work together.
+func excludedKfuncs() ([]string, error) {
+	missing, err := kernel.MissingSymbols(preemptKfuncs...)
+	if err != nil || len(missing) == 0 {
+		return nil, err
+	}
+	return preemptKfuncs, nil
 }
 
 // pair returns the identification pair of a function that has a single probe.

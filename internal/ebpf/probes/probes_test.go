@@ -22,9 +22,12 @@ package probes
 
 import (
 	"bytes"
+	"maps"
+	"slices"
 	"testing"
 
 	cebpf "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
 	"github.com/rabbitstack/fibratus/internal/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf/bytecode"
 	"github.com/stretchr/testify/assert"
@@ -63,6 +66,29 @@ func TestProbesMatchObject(t *testing.T) {
 	}
 	assert.Contains(t, spec.Maps, EventsRingBuffer)
 	assert.True(t, pairs[TaskIterator])
+}
+
+// The kernel skips a program for whoever preempts it, see c/helpers/preempt.h. Programs
+// that sleep or jump to another one are unable to disable preemption.
+func TestProgramsDisablePreemption(t *testing.T) {
+	for name, prog := range loadObject(t).Programs {
+		unable := prog.Flags&unix.BPF_F_SLEEPABLE != 0
+		called := make(map[string]bool)
+		for _, ins := range prog.Instructions {
+			switch {
+			case ins.IsKfuncCall():
+				called[ins.Reference()] = true
+			case ins.IsBuiltinCall() && ins.Constant == int64(asm.FnTailCall):
+				unable = true
+			}
+		}
+		if unable {
+			assert.Empty(t, called, name)
+			continue
+		}
+		// the programs don't load on older kernels if they call any others
+		assert.ElementsMatch(t, preemptKfuncs, slices.Collect(maps.Keys(called)), name)
+	}
 }
 
 func TestSelectors(t *testing.T) {
@@ -124,7 +150,7 @@ func TestPolicies(t *testing.T) {
 
 func TestMapSpecEditors(t *testing.T) {
 	spec := loadObject(t)
-	editors, err := MapSpecEditors()
+	editors, err := mapSpecEditors()
 	require.NoError(t, err)
 	for name, edit := range editors {
 		require.Contains(t, spec.Maps, name)

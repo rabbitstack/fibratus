@@ -7,11 +7,13 @@
 #include <helpers/common.h>
 #include <helpers/mount.h>
 #include <helpers/pending.h>
+#include <helpers/preempt.h>
 
 SEC("fentry/security_sb_mount")
 int BPF_PROG(security_sb_mount, const char *source, const struct path *target,
              const char *type, unsigned long flags)
 {
+  preempt__guard();
   struct pending_mount m = { .flags = flags };
   u32 key                = bpf_get_current_pid_tgid();
 
@@ -41,6 +43,7 @@ SEC("fexit/kern_path")
 int BPF_PROG(kern_path, const char *name, unsigned int flags,
              struct path *path, int ret)
 {
+  preempt__guard();
   u32 key                 = bpf_get_current_pid_tgid();
   struct pending_mount *m = bpf_map_lookup_elem(&pending_mounts, &key);
 
@@ -57,6 +60,7 @@ SEC("fentry/security_move_mount")
 int BPF_PROG(security_move_mount, const struct path *from,
              const struct path *to)
 {
+  preempt__guard();
   struct vfsmount *mnt   = from->mnt, *original;
   struct dentry *root    = from->dentry;
   struct mount *mount    = mount__of(mnt);
