@@ -81,12 +81,15 @@ func (e *Event) IsDropped(_ bool) bool {
 	return DropCurrentProc && e.PS != nil && e.PS.SensorPID == currentPid
 }
 
-// IsViewOfSection reports whether the event maps or unmaps a section view.
-// There are no such events on Linux.
-func (e *Event) IsViewOfSection() bool { return false }
+// HasFile reports whether the event refers to a file. Files are mapped into
+// memory, and kernel modules are loaded from them.
+func (e *Event) HasFile() bool {
+	return e.Category() == File || e.Type == Mmap || e.Type == InitModule
+}
 
-// IsStackWalk reports whether the event is a stack walk record.
-func (e *Event) IsStackWalk() bool { return false }
+// HasSocket reports whether the event may refer to a socket. The duplicated
+// descriptor can be one.
+func (e *Event) HasSocket() bool { return e.Category() == Network || e.Type == Dup }
 
 // IsState reports whether the event is used only for state management.
 func (e *Event) IsState() bool { return e.Type.OnlyState() }

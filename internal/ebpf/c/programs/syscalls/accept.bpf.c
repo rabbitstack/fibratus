@@ -25,14 +25,7 @@ static __always_inline int submit_accept(const struct syscall *sc, u32 flags)
    */
   sk = extract__sock(extract__file(sc->task, sc->ret >= 0 ? sc->ret : fd));
   if (sk)
-  {
-    family = sock__family(sk);
-    if (family == AF_INET || family == AF_INET6)
-    {
-      sock__local(sk, &local);
-      sock__remote(sk, &remote);
-    }
-  }
+    family = sock__endpoints(sk, &local, &remote);
 
   /* === Parameter 1: sock_family ========================================== */
   arena__store_u16_param(arena, family);

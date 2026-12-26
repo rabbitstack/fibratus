@@ -23,7 +23,7 @@
 /*
  * Callbacks must be static, thus every source that includes one ends up with a
  * copy. The Go loader rejects duplicate names in the linked object, so the
- * name of the source, set by the Makefile, is appended to them.
+ * directory and the name of the source, set by the Makefile, are appended.
  */
 #ifndef BPF_UNIT
 #define BPF_UNIT unit
@@ -35,16 +35,23 @@
 /* == UAPI constants missing from the kernel BTF ========================= */
 
 #define AT_FDCWD -100
+#define AT_REMOVEDIR 0x200
 #define AT_EMPTY_PATH 0x1000
 
 #define O_WRONLY 01
 #define O_CREAT 0100
 #define O_TRUNC 01000
+#define O_CLOEXEC 02000000
+#define __O_TMPFILE 020000000
+
+#define F_DUPFD 0
+#define F_DUPFD_CLOEXEC 1030
 
 #define MAP_ANONYMOUS 0x20
 
 #define S_IFMT 0170000
 #define S_IFSOCK 0140000
+#define S_IALLUGO 07777
 
 #define PIPEFS_MAGIC 0x50495045
 #define SOCKFS_MAGIC 0x534f434b

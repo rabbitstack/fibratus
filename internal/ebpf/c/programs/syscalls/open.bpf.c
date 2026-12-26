@@ -32,7 +32,10 @@ static __always_inline int submit_open(const struct syscall *sc, s32 dirfd,
   arena__store_u64_param(arena, flags);
 
   /* === Parameter 4: file_mode ============================================ */
-  arena__store_u32_param(arena, mode);
+  /* the argument is garbage unless the syscall may create the file */
+  arena__store_s32_param(arena,
+                         flags & (O_CREAT | __O_TMPFILE) ? mode & S_IALLUGO
+                                                         : -1);
 
   arena__submit_event(arena, sc->task, EVT_OPENAT, sc->nr, sc->ret);
   return 0;

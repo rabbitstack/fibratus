@@ -23,6 +23,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
@@ -47,17 +48,19 @@ func TestEventSourceConfig(t *testing.T) {
 }
 
 func TestValidateEventSource(t *testing.T) {
+	var events strings.Builder
+	for _, info := range event.GetTypesInfo() {
+		events.WriteString("\n      - " + info.Name)
+	}
 	file := filepath.Join(t.TempDir(), "fibratus.yml")
 	require.NoError(t, os.WriteFile(file, []byte(`eventsource:
   enable-fileio: true
+  enable-net: true
+  enable-mem: true
   blacklist:
-    events:
-      - execve
-      - exit
-      - clone
     images:
       - systemd
-`), 0o600))
+    events:`+events.String()), 0o600))
 
 	c := NewWithOpts(WithRun())
 	require.NoError(t, c.flags.Parse([]string{"--config-file=" + file}))
@@ -68,12 +71,13 @@ func TestValidateEventSource(t *testing.T) {
 }
 
 func TestEventSourceIsFieldEnabled(t *testing.T) {
+	flds := []fields.Field{fields.NetDport, fields.FilePath, fields.MountTarget, fields.MemBaseAddress, fields.MemfdName}
 	c := &EventSourceConfig{EnableNetEvents: true, EnableFileIOEvents: true, EnableMemEvents: true}
-	for _, f := range []fields.Field{fields.NetDport, fields.FilePath, fields.MemBaseAddress} {
-		require.True(t, c.IsFieldEnabled(f))
+	for _, f := range flds {
+		require.True(t, c.IsFieldEnabled(f), f)
 	}
 	c = &EventSourceConfig{}
-	for _, f := range []fields.Field{fields.NetDport, fields.FilePath, fields.MemBaseAddress} {
+	for _, f := range flds {
 		require.False(t, c.IsFieldEnabled(f), f)
 	}
 	require.True(t, c.IsFieldEnabled(fields.PsName))

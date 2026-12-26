@@ -32,6 +32,12 @@ struct path_walk
   u32 pseudo; /* the file hangs off no directory */
 };
 
+/* The mount that embeds the structure most of the kernel refers to. */
+static __always_inline struct mount *mount__of(struct vfsmount *mnt)
+{
+  return (void *)mnt - bpf_core_field_offset(struct mount, mnt);
+}
+
 #define path__walk_component UNIQUE(path__walk_component)
 
 /* Prepends one component. Returns 1 to end the walk. */
@@ -63,10 +69,17 @@ static long path__walk_component(u32 i, struct path_walk *w)
   if (!arena)
     return 1;
 
-  BPF_CORE_READ_INTO(&name, dentry, d_name);
   parent = BPF_CORE_READ(dentry, d_parent);
-  len    = name.len;
-  pos    = w->pos;
+  if (dentry == parent && i > 0)
+  {
+    /* the root of the file system contributes nothing but a separator */
+    w->done = 1;
+    return 1;
+  }
+
+  BPF_CORE_READ_INTO(&name, dentry, d_name);
+  len = name.len;
+  pos = w->pos;
   if (len > 255 || pos < len + 1)
     return 1;
 
@@ -86,7 +99,7 @@ static long path__walk_component(u32 i, struct path_walk *w)
   if (dentry == parent)
   {
     w->done   = 1;
-    w->pseudo = i == 0;
+    w->pseudo = 1;
     return 1;
   }
   return 0;
@@ -131,7 +144,8 @@ static __always_inline u32 path__name_pseudo(struct arena *arena,
 /*
  * Assembles the absolute path of the dentry in arena->path and returns the
  * offset of its first byte. If the path is too long, the leading components
- * are lost and the record is flagged as truncated.
+ * are lost and the record is flagged as truncated. Without a mount, the path
+ * starts at the root of the file system.
  */
 static __always_inline u32 path__resolve(struct arena *arena,
                                          struct dentry *dentry,
@@ -139,8 +153,8 @@ static __always_inline u32 path__resolve(struct arena *arena,
 {
   struct path_walk w = {
     .dentry = dentry,
-    .root   = BPF_CORE_READ(mnt, mnt_root),
-    .mount  = (void *)mnt - bpf_core_field_offset(struct mount, mnt),
+    .root   = mnt ? BPF_CORE_READ(mnt, mnt_root) : NULL,
+    .mount  = mount__of(mnt),
     .slot   = arena->slot,
     .pos    = PATH_BUF_LEN - 1,
   };
@@ -170,7 +184,7 @@ static __always_inline void arena__store_path_param(struct arena *arena,
 {
   struct dentry *dentry = BPF_CORE_READ(path, dentry);
   struct vfsmount *mnt  = BPF_CORE_READ(path, mnt);
-  u32 pos, start;
+  u32 start;
 
   if (!dentry || !mnt)
   {
@@ -179,13 +193,7 @@ static __always_inline void arena__store_path_param(struct arena *arena,
   }
 
   start = path__resolve(arena, dentry, mnt);
-  pos   = arena__pos(arena);
-  arena__commit_str(arena,
-                    pos,
-                    bpf_probe_read_kernel_str(&arena->data[pos],
-                                              PATH_BUF_LEN,
-                                              &arena->path[start]),
-                    PATH_BUF_LEN + 1);
+  arena__store_kernel_str_param(arena, &arena->path[start]);
 }
 
 /*

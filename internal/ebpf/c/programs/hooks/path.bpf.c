@@ -9,6 +9,28 @@
 #include <helpers/common.h>
 #include <helpers/pending.h>
 
+SEC("fentry/security_path_mkdir")
+int BPF_PROG(security_path_mkdir, const struct path *dir,
+             struct dentry *dentry)
+{
+  u32 nr = pending__syscall();
+
+  if (nr == NR_MKDIR || nr == NR_MKDIRAT)
+    pending__keep_path(PENDING_PATH, dir->mnt, dentry);
+  return 0;
+}
+
+SEC("fentry/security_path_rmdir")
+int BPF_PROG(security_path_rmdir, const struct path *dir,
+             struct dentry *dentry)
+{
+  u32 nr = pending__syscall();
+
+  if (nr == NR_RMDIR || nr == NR_UNLINKAT)
+    pending__keep_path(PENDING_PATH, dir->mnt, dentry);
+  return 0;
+}
+
 SEC("fentry/security_path_unlink")
 int BPF_PROG(security_path_unlink, const struct path *dir,
              struct dentry *dentry)
@@ -31,5 +53,18 @@ int BPF_PROG(security_path_rename, const struct path *old_dir,
     return 0;
   pending__keep_path(PENDING_PATH, old_dir->mnt, old_dentry);
   pending__keep_path(PENDING_NEW_PATH, new_dir->mnt, new_dentry);
+  return 0;
+}
+
+SEC("fentry/security_path_symlink")
+int BPF_PROG(security_path_symlink, const struct path *dir,
+             struct dentry *dentry, const char *target)
+{
+  u32 nr = pending__syscall();
+
+  if (nr != NR_SYMLINK && nr != NR_SYMLINKAT)
+    return 0;
+  pending__keep_path(PENDING_PATH, dir->mnt, dentry);
+  pending__keep_str(PENDING_LINK_TARGET, target);
   return 0;
 }

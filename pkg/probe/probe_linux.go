@@ -181,11 +181,12 @@ func (p *Probe) enabledTypes() []uint16 {
 	for _, t := range event.AllTypes() {
 		var disabled bool
 		switch t {
-		case event.Openat, event.Unlink, event.Rename:
+		case event.Openat, event.Unlink, event.Rename, event.Mkdir, event.Rmdir,
+			event.Symlink, event.Mount, event.Dup:
 			disabled = !cfg.EnableFileIOEvents
 		case event.Connect, event.Accept:
 			disabled = !cfg.EnableNetEvents
-		case event.Mmap, event.ProcessVMRead, event.ProcessVMWrite:
+		case event.Mmap, event.MemfdCreate, event.ProcessVMRead, event.ProcessVMWrite:
 			disabled = !cfg.EnableMemEvents
 		}
 		if !disabled && !t.OnlyState() && !p.isDropped(t) {

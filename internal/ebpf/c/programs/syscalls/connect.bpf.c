@@ -50,12 +50,7 @@ SYSCALL_EXIT(connect, NR_CONNECT)
   if (!arena)
     return 0;
 
-  family = sk ? sock__family(sk) : addr.family;
-  if (sk && (family == AF_INET || family == AF_INET6))
-  {
-    sock__local(sk, &local);
-    sock__remote(sk, &remote);
-  }
+  family = sk ? sock__endpoints(sk, &local, &remote) : addr.family;
   /* the socket has no peer after a failed attempt */
   if (!remote.port && addr.family == family)
   {

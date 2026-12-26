@@ -46,6 +46,7 @@ type Cursor struct {
 	err  error
 
 	family uint16 // address family of the current socket
+	path   string // the last path
 }
 
 // NewCursor returns a cursor positioned at the given offset of the record.
@@ -230,9 +231,9 @@ func (d *ParamDecoder) read(format params.WireFormat) params.Value {
 		return params.U64(c.U64())
 	case params.WireI32:
 		return params.I32(c.I32())
-	case params.WireFD:
-		if fd := c.I32(); fd >= 0 {
-			return params.I64(int64(fd))
+	case params.WireOptI32:
+		if v := c.I32(); v >= 0 {
+			return params.I64(int64(v))
 		}
 	case params.WireString:
 		if s := c.Str(); s != "" {
@@ -243,7 +244,15 @@ func (d *ParamDecoder) read(format params.WireFormat) params.Value {
 			if c.r.Header.Flags&ebpf.FlagUserPath != 0 {
 				s = filepath.Clean(s)
 			}
+			c.path = s
 			return params.Str(s)
+		}
+	case params.WireLinkTarget:
+		if s := c.Str(); s != "" {
+			if !filepath.IsAbs(s) {
+				return params.Str(filepath.Join(filepath.Dir(c.path), s))
+			}
+			return params.Str(filepath.Clean(s))
 		}
 	case params.WireStrings:
 		return params.Str(strings.Join(c.Strs(), " "))

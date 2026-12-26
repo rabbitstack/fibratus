@@ -34,6 +34,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/ruleengine"
 	"github.com/rabbitstack/fibratus/pkg/rulemodel"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/rabbitstack/fibratus/pkg/util/multierror"
 	log "github.com/sirupsen/logrus"
 )
@@ -82,6 +83,7 @@ func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
 		alerts.Start()
 		engine = ruleengine.NewRuleEngine(cfg.Rules, app.probe,
 			ruleengine.WithModel(rulemodel.New(rulemodel.WithProcessSnapshotter(psnap))),
+			ruleengine.WithRuleSetOptions(rules.WithEnabledFields(cfg.EventSource.IsFieldEnabled)),
 			ruleengine.WithAlertSender(alerts),
 			ruleengine.WithSupervisor(supervisor))
 		// the engine applies the rule set to the probe, so the kernel

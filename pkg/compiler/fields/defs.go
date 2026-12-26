@@ -117,15 +117,15 @@ const (
 	PsUID Field = "ps.uid"
 	// PsGID represents the real group identifier of the process
 	PsGID Field = "ps.gid"
-	// PsSignal represents the POSIX signal number
+	// PsSignal represents the POSIX signal
 	PsSignal Field = "ps.signal"
 	// PsTargetPID represents the target process identifier of kill, ptrace, or process_vm operations
 	PsTargetPID Field = "ps.target.pid"
-	// PsPtraceRequest represents the ptrace request code
+	// PsPtraceRequest represents the ptrace request
 	PsPtraceRequest Field = "ps.ptrace.request"
-	// PsPrctlOption represents the prctl option code
+	// PsPrctlOption represents the prctl option
 	PsPrctlOption Field = "ps.prctl.option"
-	// PsCloneFlags represents the clone flags bitmask
+	// PsCloneFlags represents the clone flags
 	PsCloneFlags Field = "ps.clone_flags"
 	// PsTokenIntegrityLevel represents the field that indicates the current process integrity level
 	PsTokenIntegrityLevel = "ps.token.integrity_level"
@@ -423,9 +423,11 @@ const (
 	FileDirFD Field = "file.dirfd"
 	// FileFD represents a file descriptor
 	FileFD Field = "file.fd"
-	// FileFlags represents the raw openat, unlinkat, or renameat flags bitmask
+	// FileFDTarget represents the file descriptor that a duplicate ends up with
+	FileFDTarget Field = "file.fd.target"
+	// FileFlags represents the flags of the file operation
 	FileFlags Field = "file.flags"
-	// FileMode represents the file creation mode supplied to openat
+	// FileMode represents the permissions of the file or directory to create
 	FileMode Field = "file.mode"
 	// FileOperation represents the file operation (e.g. create)
 	FileOperation Field = "file.operation"
@@ -612,6 +614,20 @@ const (
 	ModuleIsExecutable Field = "module.is_exec"
 	// ModuleIsDotnet indicates if the loaded module is a .NET assembly
 	ModuleIsDotnet Field = "module.pe.is_dotnet"
+	// ModuleParams represents the parameters a kernel module is loaded with
+	ModuleParams Field = "module.params"
+
+	// MountSource represents the device, the directory or whatever else is mounted
+	MountSource Field = "mount.source"
+	// MountTarget represents the directory the source is mounted on
+	MountTarget Field = "mount.target"
+	// MountType represents the type of the mounted file system
+	MountType Field = "mount.type"
+	// MountFlags represents the mount flags
+	MountFlags Field = "mount.flags"
+
+	// MemfdName represents the name of an anonymous file that lives in memory
+	MemfdName Field = "memfd.name"
 
 	// MemBaseAddress identifies the field that denotes the allocation base address
 	MemBaseAddress Field = "mem.address"
@@ -625,7 +641,7 @@ const (
 	MemProtection Field = "mem.protection"
 	// MemProtectionMask identifies the field that represents the memory protection in mask notation
 	MemProtectionMask Field = "mem.protection.mask"
-	// MemMmapFlags represents the mmap flags bitmask
+	// MemMmapFlags represents the mmap flags
 	MemMmapFlags Field = "mem.mmap.flags"
 	// MemMmapFD represents the file descriptor backing a mapping
 	MemMmapFD Field = "mem.mmap.fd"
@@ -665,8 +681,10 @@ func (f Field) IsPeField() bool {
 func (f Field) IsModuleField() bool {
 	return strings.HasPrefix(string(f), "module.") || strings.HasPrefix(string(f), "dll.")
 }
-func (f Field) IsMemField() bool { return strings.HasPrefix(string(f), "mem.") }
-func (f Field) IsDNSField() bool { return strings.HasPrefix(string(f), "dns.") }
+func (f Field) IsMemField() bool   { return strings.HasPrefix(string(f), "mem.") }
+func (f Field) IsDNSField() bool   { return strings.HasPrefix(string(f), "dns.") }
+func (f Field) IsMountField() bool { return strings.HasPrefix(string(f), "mount.") }
+func (f Field) IsMemfdField() bool { return strings.HasPrefix(string(f), "memfd.") }
 
 func (f Field) IsPeSection() bool { return f == PeNumSections || f == PsPeNumSections }
 func (f Field) IsPeSymbol() bool {

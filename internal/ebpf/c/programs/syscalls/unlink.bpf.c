@@ -1,5 +1,5 @@
 /*
- * unlink.bpf.c -- unlink and unlinkat syscalls
+ * unlink.bpf.c -- unlink, unlinkat and rmdir syscalls
  */
 
 #include <helpers/arena.h>
@@ -8,10 +8,11 @@
 #include <helpers/pending.h>
 #include <helpers/syscall.h>
 
-static __always_inline int submit_unlink(const struct syscall *sc, s32 dirfd,
-                                         u64 path, u32 flags)
+static __always_inline int submit_unlink(const struct syscall *sc,
+                                         enum event_type type, s32 dirfd,
+                                         u64 path)
 {
-  struct arena *arena = arena__get(EVT_UNLINK);
+  struct arena *arena = arena__get(type);
 
   if (!arena)
     goto out;
@@ -23,26 +24,30 @@ static __always_inline int submit_unlink(const struct syscall *sc, s32 dirfd,
   /* === Parameter 2: dirfd ================================================ */
   arena__store_s32_param(arena, dirfd);
 
-  /* === Parameter 3: file_flags =========================================== */
-  arena__store_u32_param(arena, flags);
-
-  arena__submit_event(arena, sc->task, EVT_UNLINK, sc->nr, sc->ret);
+  arena__submit_event(arena, sc->task, type, sc->nr, sc->ret);
 out:
-  pending__clear_path(PENDING_PATH);
+  pending__clear_str(PENDING_PATH);
   return 0;
 }
 
 /* int unlink(const char *pathname) */
 SYSCALL_EXIT(unlink, NR_UNLINK)
 {
-  return submit_unlink(sc, AT_FDCWD, syscall__arg(sc, 0), 0);
+  return submit_unlink(sc, EVT_UNLINK, AT_FDCWD, syscall__arg(sc, 0));
 }
 
 /* int unlinkat(int dirfd, const char *pathname, int flags) */
 SYSCALL_EXIT(unlinkat, NR_UNLINKAT)
 {
   return submit_unlink(sc,
+                       syscall__arg(sc, 2) & AT_REMOVEDIR ? EVT_RMDIR
+                                                          : EVT_UNLINK,
                        syscall__arg(sc, 0),
-                       syscall__arg(sc, 1),
-                       syscall__arg(sc, 2));
+                       syscall__arg(sc, 1));
+}
+
+/* int rmdir(const char *pathname) */
+SYSCALL_EXIT(rmdir, NR_RMDIR)
+{
+  return submit_unlink(sc, EVT_RMDIR, AT_FDCWD, syscall__arg(sc, 0));
 }

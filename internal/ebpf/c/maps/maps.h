@@ -171,10 +171,10 @@ struct
 /* == pending syscalls =================================================== */
 
 /*
- * What the kernel acted on during a syscall, kept by the security hooks until
- * the syscall returns. The key is the thread id, combined with the position in
- * the case of the strings. If the maps are full, the programs make do with the
- * arguments of the syscall.
+ * What the kernel acted on during a syscall, kept by the hooks until it
+ * returns. The key is the thread id, combined with the kind in the case of the
+ * strings. If the maps are full, the programs make do with the arguments of
+ * the syscall.
  */
 #define MAX_PENDING_STRS 256
 #define MAX_PENDING_ADDRS 1024
@@ -207,6 +207,22 @@ struct
   __type(key, u32);
   __type(value, union sockaddr_any);
 } pending_addrs __weak SEC(".maps");
+
+#define MAX_PENDING_MOUNTS 256
+
+struct pending_mount
+{
+  u64 flags;  /* MS_* */
+  u64 source; /* where the kernel keeps the name of the source, or zero */
+};
+
+struct
+{
+  __uint(type, BPF_MAP_TYPE_HASH);
+  __uint(max_entries, MAX_PENDING_MOUNTS);
+  __type(key, u32);
+  __type(value, struct pending_mount);
+} pending_mounts __weak SEC(".maps");
 
 /* == sensor ============================================================= */
 

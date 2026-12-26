@@ -35,10 +35,10 @@ func TestFormatFlags(t *testing.T) {
 		value  uint64
 		want   string
 	}{
-		{"none", UnlinkFlags.Format, 0, "0"},
+		{"none", RenameFlags.Format, 0, "0"},
 		{"named zero", ProtectFlags.Format, 0, "PROT_NONE"},
-		{"unnamed bits", UnlinkFlags.Format, unix.AT_REMOVEDIR | 0x1, "AT_REMOVEDIR|0x1"},
-		{"only unnamed bits", UnlinkFlags.Format, 0x1, "0x1"},
+		{"unnamed bits", RenameFlags.Format, unix.RENAME_EXCHANGE | 0x8, "RENAME_EXCHANGE|0x8"},
+		{"only unnamed bits", RenameFlags.Format, 0x8, "0x8"},
 		{"all bits", RenameFlags.Format, math.MaxUint64, "RENAME_NOREPLACE|RENAME_EXCHANGE|RENAME_WHITEOUT|0xfffffffffffffff8"},
 		{"composite", MapFlags.Format, unix.MAP_SHARED_VALIDATE | unix.MAP_SYNC, "MAP_SHARED_VALIDATE|MAP_SYNC"},
 		{"part of composite", MapFlags.Format, unix.MAP_SHARED, "MAP_SHARED"},
@@ -55,7 +55,12 @@ func TestFormatFlags(t *testing.T) {
 		{"real-time exit signal", formatCloneFlags, unix.CLONE_VM | 40, "CLONE_VM|40"},
 
 		{"mode", formatFileMode, 0o4755, "04755"},
-		{"no mode", formatFileMode, 0, "0"},
+		{"no permissions", formatFileMode, 0, "0"},
+
+		{"success", formatWaitStatus, 0, "0"},
+		{"exit code", formatWaitStatus, 255 << 8, "255"},
+		{"terminated by signal", formatWaitStatus, uint64(unix.SIGKILL), "SIGKILL"},
+		{"core dumped", formatWaitStatus, uint64(unix.SIGSEGV) | 0x80, "SIGSEGV"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) { assert.Equal(t, tt.want, tt.format(tt.value)) })

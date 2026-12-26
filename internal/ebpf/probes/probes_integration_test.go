@@ -24,7 +24,9 @@ import (
 	"bytes"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -121,6 +123,23 @@ func executes(marker string) func(record) bool {
 
 func newMarker() string { return strconv.FormatInt(time.Now().UnixNano(), 10) }
 
+// calls returns the predicate of the syscalls made by the test process.
+func calls(t *testing.T, types ...uint16) func(record) bool {
+	comm, err := os.ReadFile("/proc/self/comm")
+	require.NoError(t, err)
+	return func(rec record) bool {
+		return rec.comm == strings.TrimSpace(string(comm)) && slices.Contains(types, rec.Type)
+	}
+}
+
+// createMemfd makes a syscall that the Go runtime never makes on its own.
+func createMemfd(t *testing.T) {
+	t.Helper()
+	fd, err := unix.MemfdCreate("", 0)
+	require.NoError(t, err)
+	require.NoError(t, unix.Close(fd))
+}
+
 func TestTaskIterator(t *testing.T) {
 	c := startCapture(t, false)
 
@@ -202,29 +221,23 @@ func TestProcessLifecycle(t *testing.T) {
 }
 
 func TestOnlySelectedSyscallsAreObserved(t *testing.T) {
-	c := startCapture(t, true, unix.SYS_KILL)
+	c := startCapture(t, true, unix.SYS_MEMFD_CREATE)
 
 	open := func() {
 		f, err := os.Open(os.DevNull)
 		require.NoError(t, err)
 		require.NoError(t, f.Close())
 	}
-	kill := func() { require.NoError(t, unix.Kill(os.Getpid(), 0)) }
-	expect := func(typ, other uint16) {
-		c.await(t, "syscall", func(rec record) bool {
-			assert.NotEqual(t, other, rec.Type)
-			return rec.Type == typ
-		})
-	}
+	both := calls(t, unix.SYS_MEMFD_CREATE, unix.SYS_OPENAT)
 
 	open()
-	kill()
-	expect(unix.SYS_KILL, unix.SYS_OPENAT)
+	createMemfd(t)
+	assert.Equal(t, uint16(unix.SYS_MEMFD_CREATE), c.await(t, "syscall", both).Type)
 
 	require.NoError(t, c.manager.UpdateActivatedProbes(Selectors(unix.SYS_OPENAT)))
-	kill()
+	createMemfd(t)
 	open()
-	expect(unix.SYS_OPENAT, unix.SYS_KILL)
+	assert.Equal(t, uint16(unix.SYS_OPENAT), c.await(t, "syscall", both).Type)
 
 	stats, err := c.manager.Stats()
 	require.NoError(t, err)
@@ -234,17 +247,17 @@ func TestOnlySelectedSyscallsAreObserved(t *testing.T) {
 // The sensor makes syscalls to deliver the events. If they were reported, they
 // would keep it busy forever.
 func TestSyscallsOfSensorAreNotObserved(t *testing.T) {
-	c := startCapture(t, false, unix.SYS_KILL)
+	c := startCapture(t, false, unix.SYS_MEMFD_CREATE)
 
-	require.NoError(t, unix.Kill(os.Getpid(), 0))
-	self := c.await(t, "syscall", func(rec record) bool { return rec.Type == unix.SYS_KILL })
+	createMemfd(t)
+	self := c.await(t, "syscall", calls(t, unix.SYS_MEMFD_CREATE))
 	require.NoError(t, c.manager.RunIterator(TaskIterator, func(*ebpf.EventRecord) error { return nil }))
 
-	require.NoError(t, unix.Kill(os.Getpid(), 0))
+	createMemfd(t)
 	marker := newMarker()
 	require.NoError(t, exec.Command("true", marker).Run())
 	c.await(t, "exec", func(rec record) bool {
-		assert.False(t, rec.Type == unix.SYS_KILL && rec.PID == self.PID)
+		assert.False(t, rec.Type == unix.SYS_MEMFD_CREATE && rec.PID == self.PID)
 		return executes(marker)(rec)
 	})
 }

@@ -247,7 +247,7 @@ func TestEnabledTypes(t *testing.T) {
 		cfg.EventSource.ExcludedEvents = []string{"prctl", "execve"}
 		cfg.EventSource.Init()
 		p, _ := newTestProbe(t, cfg)
-		assert.ElementsMatch(t, []event.Type{event.Exit, event.Clone, event.Kill, event.Ptrace}, enabled(p))
+		assert.ElementsMatch(t, []event.Type{event.Exit, event.Clone, event.Kill, event.Ptrace, event.InitModule}, enabled(p))
 	})
 
 	t.Run("narrowed by rules", func(t *testing.T) {

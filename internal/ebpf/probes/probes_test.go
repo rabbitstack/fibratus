@@ -81,6 +81,7 @@ func TestSelectors(t *testing.T) {
 	}, lifecycle)
 	assert.Equal(t, append(lifecycle, pair("sys_unlink"), pair("sys_unlinkat"), pair("security_path_unlink")),
 		pairs(unix.SYS_UNLINK))
+	assert.Contains(t, pairs(unix.SYS_RMDIR), pair("sys_unlinkat"))
 	assert.Equal(t, lifecycle, pairs(unix.SYS_READ), "there is no event for the syscall")
 
 	// the selectors have to refer to the declared probes, and reach all of them

@@ -25,6 +25,7 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/eval"
+	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 )
 
@@ -63,9 +64,9 @@ func init() {
 		Field: fields.PsGID,
 	})
 
-	RegisterEvaluator(&eval.Int64Evaluator{
-		Get: func(ctx *eval.Context) int64 {
-			return int64(ctx.Evt.Params.GetInt32ByName(params.Signal))
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.Signal)
 		},
 		Field: fields.PsSignal,
 	})
@@ -77,23 +78,23 @@ func init() {
 		Field: fields.PsTargetPID,
 	})
 
-	RegisterEvaluator(&eval.Int64Evaluator{
-		Get: func(ctx *eval.Context) int64 {
-			return ctx.Evt.Params.GetInt64ByName(params.PtraceRequest)
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.PtraceRequest)
 		},
 		Field: fields.PsPtraceRequest,
 	})
 
-	RegisterEvaluator(&eval.Int64Evaluator{
-		Get: func(ctx *eval.Context) int64 {
-			return ctx.Evt.Params.GetInt64ByName(params.PrctlOption)
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.PrctlOption)
 		},
 		Field: fields.PsPrctlOption,
 	})
 
-	RegisterEvaluator(&eval.Uint64Evaluator{
-		Get: func(ctx *eval.Context) uint64 {
-			return ctx.Evt.Params.GetUint64ByName(params.CloneFlags)
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			return ctx.Evt.GetFlagsAsSlice(params.CloneFlags)
 		},
 		Field: fields.PsCloneFlags,
 	})
@@ -132,6 +133,9 @@ func init() {
 
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
+			if ctx.Evt.Type == event.Symlink {
+				return ctx.Evt.GetParamAsString(params.LinkTarget)
+			}
 			return ctx.Evt.GetParamAsString(params.FileNewPath)
 		},
 		Field: fields.FilePathTarget,
@@ -151,18 +155,60 @@ func init() {
 		Field: fields.FileFD,
 	})
 
-	RegisterEvaluator(&eval.Uint64Evaluator{
-		Get: func(ctx *eval.Context) uint64 {
-			return ctx.Evt.Params.GetUint64ByName(params.FileFlags)
+	RegisterEvaluator(&eval.Int64Evaluator{
+		Get: func(ctx *eval.Context) int64 {
+			return ctx.Evt.Params.GetInt64ByName(params.NewFD)
+		},
+		Field: fields.FileFDTarget,
+	})
+
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			return ctx.Evt.GetFlagsAsSlice(params.FileFlags)
 		},
 		Field: fields.FileFlags,
 	})
 
-	RegisterEvaluator(&eval.Uint64Evaluator{
-		Get: func(ctx *eval.Context) uint64 {
-			return ctx.Evt.Params.GetUint64ByName(params.FileMode)
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.FileMode)
 		},
 		Field: fields.FileMode,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.MountSource)
+		},
+		Field: fields.MountSource,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.MountTarget)
+		},
+		Field: fields.MountTarget,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.MountType)
+		},
+		Field: fields.MountType,
+	})
+
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			return ctx.Evt.GetFlagsAsSlice(params.MountFlags)
+		},
+		Field: fields.MountFlags,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.ModuleParams)
+		},
+		Field: fields.ModuleParams,
 	})
 
 	RegisterEvaluator(&eval.IPEvaluator{
@@ -193,9 +239,9 @@ func init() {
 		Field: fields.NetSport,
 	})
 
-	RegisterEvaluator(&eval.Uint16Evaluator{
-		Get: func(ctx *eval.Context) uint16 {
-			return ctx.Evt.Params.GetUint16ByName(params.SockFamily)
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.SockFamily)
 		},
 		Field: fields.NetFamily,
 	})
@@ -228,16 +274,16 @@ func init() {
 		Field: fields.MemRegionSize,
 	})
 
-	RegisterEvaluator(&eval.Uint32Evaluator{
-		Get: func(ctx *eval.Context) uint32 {
-			return ctx.Evt.Params.GetUint32ByName(params.MemProtect)
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			return ctx.Evt.GetFlagsAsSlice(params.MemProtect)
 		},
 		Field: fields.MemProtection,
 	})
 
-	RegisterEvaluator(&eval.Uint64Evaluator{
-		Get: func(ctx *eval.Context) uint64 {
-			return ctx.Evt.Params.GetUint64ByName(params.MmapFlags)
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			return ctx.Evt.GetFlagsAsSlice(params.MmapFlags)
 		},
 		Field: fields.MemMmapFlags,
 	})
@@ -261,6 +307,13 @@ func init() {
 			return ctx.Evt.Params.GetInt64ByName(params.TargetProcessID)
 		},
 		Field: fields.MemTargetPID,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.MemfdName)
+		},
+		Field: fields.MemfdName,
 	})
 
 	RegisterEvaluator(&eval.Uint32Evaluator{

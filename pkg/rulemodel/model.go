@@ -102,13 +102,13 @@ func accessibleFor(f fields.Field) func(*event.Event) bool {
 			return !e.Callstack.IsEmpty() || e.Category() == event.Thread || e.IsCreateThread()
 		}
 	case f.IsFileField():
-		return func(e *event.Event) bool { return e.Category() == event.File || e.IsViewOfSection() }
+		return (*event.Event).HasFile
 	case f.IsImageField(), f.IsModuleField():
 		return func(e *event.Event) bool { return e.Category() == event.Module }
 	case f.IsRegistryField():
 		return func(e *event.Event) bool { return e.Category() == event.Registry }
 	case f.IsNetworkField():
-		return func(e *event.Event) bool { return e.Category() == event.Network }
+		return (*event.Event).HasSocket
 	case f.IsMemField():
 		return func(e *event.Event) bool { return e.Category() == event.Memory }
 	case f.IsDNSField():

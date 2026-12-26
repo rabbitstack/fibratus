@@ -29,6 +29,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rabbitstack/fibratus/internal/ebpf/kernel"
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
@@ -361,6 +363,15 @@ func TestProbeRestart(t *testing.T) {
 	}
 }
 
+const pythonPrelude = `
+import ctypes, mmap, os, socket, sys, threading, time
+libc = ctypes.CDLL(None, use_errno=True)
+def fails(fn, *args, **kwargs):
+    try: fn(*args, **kwargs)
+    except OSError: return
+    raise AssertionError("the call is supposed to fail")
+`
+
 // python runs the script in a process of its own.
 func python(t *testing.T, script string, args ...string) *exec.Cmd {
 	t.Helper()
@@ -368,7 +379,7 @@ func python(t *testing.T, script string, args ...string) *exec.Cmd {
 	if err != nil {
 		t.Skip("requires python3")
 	}
-	cmd := exec.Command(path, append([]string{"-c", "import ctypes, mmap, os, socket, sys, threading, time\nlibc = ctypes.CDLL(None, use_errno=True)\n" + script}, args...)...)
+	cmd := exec.Command(path, append([]string{"-c", pythonPrelude + script}, args...)...)
 	cmd.Stderr = os.Stderr
 	return cmd
 }
@@ -378,6 +389,27 @@ func runPython(t *testing.T, script string, args ...string) int {
 	cmd := python(t, script, args...)
 	require.NoError(t, cmd.Run())
 	return cmd.Process.Pid
+}
+
+// eventsOf waits for the process to exit and returns its events of the given
+// types.
+func eventsOf(t *testing.T, h *recorder, pid int, types ...event.Type) []*event.Event {
+	t.Helper()
+	await(t, h, "exit", of(event.Exit, pid))
+	return slices.DeleteFunc(h.all(), func(e *event.Event) bool {
+		return pidOf(e) != pid || !slices.Contains(types, e.Type)
+	})
+}
+
+// describe renders the given parameters, leaving out the absent ones.
+func describe(evt *event.Event, names ...string) string {
+	s := evt.Type.String()
+	for _, name := range names {
+		if v := evt.GetParamAsString(name); v != "" {
+			s += " " + v
+		}
+	}
+	return s
 }
 
 // Paths are reported in absolute form, whatever they are relative to. The links
@@ -391,10 +423,6 @@ func TestProbeResolvesPaths(t *testing.T) {
 	require.NoError(t, os.Symlink("sub", filepath.Join(dir, "alias")))
 
 	pid := runPython(t, `
-def fails(fn, *args, **kwargs):
-    try: fn(*args, **kwargs)
-    except OSError: return
-    raise AssertionError("the call is supposed to fail")
 os.chdir(sys.argv[1])
 d = os.open("sub", os.O_RDONLY | os.O_DIRECTORY)
 os.close(os.open("../sub/a", os.O_CREAT | os.O_RDWR, 0o640, dir_fd=d))
@@ -417,11 +445,9 @@ os.close(os.open("leaf", os.O_CREAT | os.O_RDWR))
 
 	deep := strings.Repeat("/"+strings.Repeat("d", 200), 15) + "/leaf"
 	var events []*event.Event
-	await(t, h, "last file", func(e *event.Event) bool { return e.GetParamAsString(params.FilePath) == dir+deep })
-	for _, evt := range h.all() {
+	for _, evt := range eventsOf(t, h, pid, event.Openat, event.Unlink, event.Rename) {
 		path := evt.GetParamAsString(params.FilePath)
-		if pidOf(evt) == pid && evt.Type != event.Mmap &&
-			(strings.HasPrefix(path, dir) || path == "/etc/passwd" || path == "relative" || strings.HasPrefix(path, "pipe:")) {
+		if strings.HasPrefix(path, dir) || path == "/etc/passwd" || path == "relative" || strings.HasPrefix(path, "pipe:") {
 			events = append(events, evt)
 		}
 	}
@@ -459,6 +485,165 @@ os.close(os.open("leaf", os.O_CREAT | os.O_RDWR))
 	assert.Equal(t, dir, events[1].PS.Cwd, "the change of directory is not reflected")
 	assert.Equal(t, "O_WRONLY|O_CREAT|O_TRUNC", events[10].GetParamAsString(params.FileFlags))
 	assert.Equal(t, "85", events[10].GetParamAsString(params.SyscallID))
+}
+
+func TestProbeDirectoriesAndLinks(t *testing.T) {
+	_, h := startProbe(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	pid := runPython(t, `
+os.chdir(sys.argv[1])
+d = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+os.mkdir("a", 0o750)
+os.mkdir("a/../b", 0o1700, dir_fd=d)
+os.symlink("a", "alias")
+os.symlink("../b/file", "alias/link", dir_fd=d)
+os.mkdir("alias/inner")
+os.rmdir("alias/inner")
+os.rmdir("b", dir_fd=d)
+fails(os.mkdir, "alias/missing/c")
+fails(os.mkdir, "a")
+fails(os.rmdir, "a")
+fails(os.rmdir, "missing", dir_fd=d)
+fails(os.symlink, "/etc/passwd", "a")
+`, dir)
+
+	var got []string
+	for _, evt := range eventsOf(t, h, pid, event.Mkdir, event.Rmdir, event.Symlink, event.Unlink) {
+		s := describe(evt, params.FilePath, params.LinkTarget, params.FileMode, params.Retval, params.SyscallID)
+		got = append(got, strings.ReplaceAll(s, dir, ""))
+	}
+	assert.Equal(t, []string{
+		"mkdir /a 0750 0 83",
+		"mkdir /b 01700 0 258",
+		"symlink /alias /a 0 88",
+		"symlink /a/link /b/file 0 266",
+		"mkdir /a/inner 0777 0 83",
+		"rmdir /a/inner 0 84",
+		"rmdir /b 0 263",
+		"mkdir /alias/missing/c 0777 -2 83",
+		"mkdir /a 0777 -17 83",
+		"rmdir /a -39 84",
+		"rmdir /missing -2 263",
+		"symlink /a /etc/passwd -17 88",
+	}, got)
+}
+
+// Nothing in userspace keeps track of the descriptors, so the event has to tell
+// what they refer to.
+func TestProbeDuplicatedDescriptors(t *testing.T) {
+	_, h := startProbe(t)
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = l.Close() }()
+	_, port, err := net.SplitHostPort(l.Addr().String())
+	require.NoError(t, err)
+
+	pid := runPython(t, `
+f = os.open("/etc/passwd", os.O_RDONLY)
+libc.dup2(f, 100)
+libc.dup(100)
+libc.dup3(100, 101, os.O_CLOEXEC)
+libc.fcntl(100, 0, 102)    # F_DUPFD
+libc.fcntl(100, 1030, 103) # F_DUPFD_CLOEXEC
+libc.fcntl(100, 1)         # F_GETFD
+libc.dup2(9999, 104)
+r, w = os.pipe()
+libc.dup2(r, 105)
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
+libc.dup2(s.fileno(), 0)
+`, port)
+
+	events := eventsOf(t, h, pid, event.Dup)
+	first := slices.IndexFunc(events, func(e *event.Event) bool {
+		return e.GetParamAsString(params.FilePath) == "/etc/passwd"
+	})
+	require.GreaterOrEqual(t, first, 0)
+	events = events[first:]
+	require.Len(t, events, 8)
+
+	var got []string
+	for _, evt := range events[:6] {
+		got = append(got, describe(evt, params.FilePath, params.NewFD, params.FileFlags, params.Retval, params.SyscallID))
+	}
+	assert.Regexp(t, `^dup /etc/passwd (\d+) \d+ 32$`, got[1])
+	got[1] = "dup"
+	assert.Equal(t, []string{
+		"dup /etc/passwd 100 100 33",
+		"dup",
+		"dup /etc/passwd 101 O_CLOEXEC 101 292",
+		"dup /etc/passwd 102 102 72",
+		"dup /etc/passwd 103 O_CLOEXEC 103 72",
+		"dup -9 33",
+	}, got)
+	assert.Equal(t, "9999", events[5].GetParamAsString(params.FD))
+	assert.Regexp(t, `^pipe:\[\d+\]$`, events[6].GetParamAsString(params.FilePath))
+
+	sock := events[7]
+	assert.Regexp(t, `^socket:\[\d+\]$`, sock.GetParamAsString(params.FilePath))
+	assert.Equal(t, "dup 0 AF_INET 127.0.0.1 "+port+" 127.0.0.1",
+		describe(sock, params.NewFD, params.SockFamily, params.NetDIP, params.NetDport, params.NetSIP))
+	assert.NotEmpty(t, sock.GetParamAsString(params.NetSport))
+}
+
+// The mounts live in a namespace of their own, which ends with the process.
+func TestProbeMounts(t *testing.T) {
+	_, h := startProbe(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	pid := runPython(t, `
+def mount(source, target, type, flags):
+    return libc.mount(source, target, type, ctypes.c_ulong(flags), None)
+assert libc.unshare(0x20000) == 0                       # CLONE_NEWNS
+os.chdir(sys.argv[1])
+for d in "abcdefg": os.mkdir(d)
+os.symlink("b", "alias")
+assert mount(b"none", b"/", None, 0x44000) == 0         # MS_REC | MS_PRIVATE
+assert mount(b"//host/x", b"./a", b"tmpfs", 0xc0ed0006) == 0
+os.mkdir("a/sub")
+assert mount(b"a/sub", b"alias", b"ignored", 0x1000) == 0 # MS_BIND
+assert mount(b"ignored", b"b", None, 0x1021) == 0       # MS_REMOUNT | MS_BIND | MS_RDONLY
+assert mount(b"b", b"c", None, 0x2000) == 0             # MS_MOVE
+assert mount(b"src", b"missing", b"tmpfs", 1) < 0
+assert mount(b"missing", b"d", None, 0x1000) < 0
+
+fs = libc.syscall(430, b"tmpfs", 1)                     # fsopen
+assert libc.syscall(431, fs, 1, b"source", b"src", 0) == 0 # fsconfig(FSCONFIG_SET_STRING)
+assert libc.syscall(431, fs, 6, None, None, 0) == 0     # fsconfig(FSCONFIG_CMD_CREATE)
+mnt = libc.syscall(432, fs, 1, 0xa)                     # fsmount
+assert libc.syscall(429, mnt, b"", -100, b"d", 4) == 0
+os.mkdir("d/sub")
+assert mount(None, b"d", None, 0x100000) == 0           # MS_SHARED
+tree = libc.syscall(428, -100, b"d", 1)                 # open_tree(OPEN_TREE_CLONE)
+assert libc.syscall(429, tree, b"", -100, b"e", 4) == 0
+tree = libc.syscall(428, -100, b"d/sub", 1)
+assert libc.syscall(429, tree, b"", -100, b"f", 4) == 0
+assert libc.syscall(429, -100, b"f", -100, b"g", 0) == 0
+assert libc.syscall(429, -100, b"a/nope", -100, b"g", 0) < 0
+`, dir)
+
+	var got []string
+	for _, evt := range eventsOf(t, h, pid, event.Mount) {
+		s := describe(evt, params.MountSource, params.MountTarget, params.MountType, params.MountFlags, params.Retval, params.SyscallID)
+		got = append(got, strings.ReplaceAll(s, dir, ""))
+	}
+	assert.Equal(t, []string{
+		"mount / MS_REC|MS_PRIVATE 0 165",
+		"mount //host/x /a tmpfs MS_NOSUID|MS_NODEV 0 165",
+		"mount /a/sub /b MS_BIND 0 165",
+		"mount /b MS_RDONLY|MS_REMOUNT|MS_BIND 0 165",
+		"mount /b /c MS_MOVE 0 165",
+		"mount src /missing tmpfs MS_RDONLY -2 165",
+		"mount /missing /d MS_BIND -2 165",
+		"mount src /d tmpfs MS_NOSUID|MS_NOEXEC 0 429",
+		"mount /d MS_SHARED 0 165",
+		"mount /d /e MS_NOSUID|MS_NOEXEC|MS_BIND 0 429",
+		"mount /d/sub /f MS_NOSUID|MS_NOEXEC|MS_BIND 0 429",
+		"mount /f /g MS_NOSUID|MS_NOEXEC|MS_MOVE 0 429",
+		"mount /a/nope /g 0 -2 429",
+	}, got)
 }
 
 func TestProbeSocketFamilies(t *testing.T) {
@@ -517,6 +702,8 @@ libc.ptrace(16, 1 << 22, 0, 0)
 libc.kill(-(1 << 22), 15)
 libc.syscall(200, os.getpid(), 0)
 libc.syscall(234, os.getpid(), os.getpid(), 0)
+libc.memfd_create(b"payload", 3)
+libc.memfd_create(b"payload", 0x100)
 `)
 
 	find := func(typ event.Type, param, value string) *event.Event {
@@ -541,6 +728,61 @@ libc.syscall(234, os.getpid(), os.getpid(), 0)
 	for _, nr := range []string{"200", "234"} {
 		assert.Equal(t, self, find(event.Kill, params.SyscallID, nr).GetParamAsString(params.TargetProcessID))
 	}
+
+	memfds := eventsOf(t, h, pid, event.MemfdCreate)
+	require.Len(t, memfds, 2)
+	assert.Equal(t, "memfd_create payload MFD_CLOEXEC|MFD_ALLOW_SEALING", describe(memfds[0], params.MemfdName, params.MemfdFlags))
+	assert.Equal(t, memfds[0].GetParamAsString(params.Retval), memfds[0].GetParamAsString(params.FD))
+	assert.Equal(t, "memfd_create payload 0x100 -22", describe(memfds[1], params.MemfdName, params.MemfdFlags, params.FD, params.Retval))
+}
+
+func TestProbeKernelModules(t *testing.T) {
+	names := []string{params.ModuleName, params.ModuleParams, params.FilePath, params.ModuleFlags, params.Retval, params.SyscallID}
+
+	t.Run("rejected", func(t *testing.T) {
+		_, h := startProbe(t)
+		path := filepath.Join(t.TempDir(), "bogus.ko")
+		require.NoError(t, os.WriteFile(path, []byte("bogus"), 0o600))
+		pid := runPython(t, `
+f = os.open(sys.argv[1], os.O_RDONLY)
+libc.syscall(313, f, b"a=1", 2)
+libc.syscall(175, b"bogus", 5, b"b=2")
+libc.syscall(313, 9999, b"", 0)
+`, path)
+		events := eventsOf(t, h, pid, event.InitModule)
+		require.Len(t, events, 3)
+		// the error depends on the privileges
+		assert.Regexp(t, `^init_module a=1 `+path+` MODULE_INIT_IGNORE_VERMAGIC -\d+ 313$`, describe(events[0], names...))
+		assert.Regexp(t, `^init_module b=2 -\d+ 175$`, describe(events[1], names...))
+		assert.Regexp(t, `^init_module -\d+ 313$`, describe(events[2], names...))
+	})
+
+	// it creates no network interfaces unless it is told to
+	t.Run("loaded", func(t *testing.T) {
+		path := "/lib/modules/" + kernel.Host().Release + "/kernel/drivers/net/dummy.ko"
+		if _, err := os.Stat(path); err != nil {
+			t.Skip("requires the dummy module")
+		}
+		if _, err := os.Stat("/sys/module/dummy"); err == nil {
+			t.Skip("the dummy module is in use")
+		}
+		path, err := filepath.EvalSymlinks(path)
+		require.NoError(t, err)
+
+		_, h := startProbe(t)
+		pid := runPython(t, `
+f = os.open(sys.argv[1], os.O_RDONLY)
+assert libc.syscall(313, f, b"numdummies=0", 0) == 0
+assert libc.syscall(176, b"dummy", os.O_NONBLOCK) == 0
+image = open(sys.argv[1], "rb").read()
+assert libc.syscall(175, image, ctypes.c_ulong(len(image)), b"numdummies=0") == 0
+assert libc.syscall(176, b"dummy", os.O_NONBLOCK) == 0
+`, path)
+		events := eventsOf(t, h, pid, event.InitModule)
+		require.Len(t, events, 2)
+		assert.Equal(t, "init_module dummy numdummies=0 "+path+" 0 313", describe(events[0], names...))
+		assert.Equal(t, "init_module dummy numdummies=0 0 175", describe(events[1], names...))
+	})
 }
 
 // With vfork, the parent is suspended until the child executes a program, so the
@@ -709,25 +951,68 @@ func TestProbe32BitProgram(t *testing.T) {
 		atFDCWD  = 0xffffff9c
 		loopback = 0x0100007f
 	)
+	type (
+		args = []uint32
+		want = map[string]string
+	)
 	var p program32
 	addr := p.words(syscall.AF_INET|1<<24, loopback, 0, 0) // port 1
-	args := p.words(p.str("nope"), p.str("-x"), 0)
-	p.syscall(5, p.str("/etc/passwd"), 0)                 // open, returns 3
-	p.syscall(295, atFDCWD, p.str("a"), 0o101, 0o600)     // openat, returns 4
-	p.syscall(38, p.str("a"), p.str("b"))                 // rename
-	p.syscall(10, p.str("b"))                             // unlink
-	p.syscall(90, p.words(0, 4096, 1, 2, 3, 0))           // mmap
-	p.syscall(192, 0, 4096, 1, 2, 3, 1)                   // mmap2, whose offset is a page number
-	p.syscall(102, 1, p.words(syscall.AF_INET, 1, 0))     // socketcall(SYS_SOCKET), returns 5
-	p.syscall(102, 3, p.words(5, addr, 16))               // socketcall(SYS_CONNECT)
-	p.syscall(362, 5, addr, 16)                           // connect
-	p.syscall(172, 4, 1)                                  // prctl(PR_SET_DUMPABLE)
-	p.syscall(37, 0xffc00000, 15)                         // kill
-	p.syscall(11, p.str("/nope"), args, 0)                // execve
-	p.syscall(347, 0x400000, 0, 0, p.words(0x1234, 5), 1) // process_vm_readv
-	p.syscall(26, 16, 0x400000)                           // ptrace(PTRACE_ATTACH)
-	p.syscall(2)                                          // fork
-	p.syscall(1, 7)                                       // exit
+
+	// The program makes the calls one after the other. The events refer to them by
+	// the numbers of the 64-bit table.
+	calls := []struct {
+		nr   uint32
+		args args
+		typ  event.Type // unset if there is no event
+		id   string
+		want want
+	}{
+		// open
+		{5, args{p.str("/etc/passwd"), 0}, event.Openat, "2", want{params.FilePath: "/etc/passwd", params.FD: "3"}},
+		// openat, rename and unlink
+		{295, args{atFDCWD, p.str("a"), 0o101, 0o600}, event.Openat, "257", want{params.FilePath: dir + "/a", params.FileFlags: "O_WRONLY|O_CREAT", params.FileMode: "0600"}},
+		{38, args{p.str("a"), p.str("b")}, event.Rename, "82", want{params.FilePath: dir + "/a", params.FileNewPath: dir + "/b", params.Retval: "0"}},
+		{10, args{p.str("b")}, event.Unlink, "87", want{params.FilePath: dir + "/b", params.Retval: "0"}},
+		// mkdir, symlink, symlinkat, rmdir, mkdirat and unlinkat
+		{39, args{p.str("d"), 0o700}, event.Mkdir, "83", want{params.FilePath: dir + "/d", params.FileMode: "0700", params.Retval: "0"}},
+		{83, args{p.str("d"), p.str("l")}, event.Symlink, "88", want{params.FilePath: dir + "/l", params.LinkTarget: dir + "/d", params.Retval: "0"}},
+		{304, args{p.str("/x"), atFDCWD, p.str("l")}, event.Symlink, "266", want{params.FilePath: dir + "/l", params.LinkTarget: "/x", params.Retval: "-17"}},
+		{40, args{p.str("d")}, event.Rmdir, "84", want{params.FilePath: dir + "/d", params.Retval: "0"}},
+		{296, args{atFDCWD, p.str("d"), 0o711}, event.Mkdir, "258", want{params.FilePath: dir + "/d", params.FileMode: "0711", params.Retval: "0"}},
+		{301, args{atFDCWD, p.str("d"), 0x200}, event.Rmdir, "263", want{params.FilePath: dir + "/d", params.Retval: "0"}},
+		// mmap, and mmap2 whose offset is a page number
+		{90, args{p.words(0, 4096, 1, 2, 3, 0)}, event.Mmap, "9", want{params.FilePath: "/etc/passwd", params.MemRegionSize: "4096", params.MmapOffset: "0"}},
+		{192, args{0, 4096, 1, 2, 3, 1}, event.Mmap, "9", want{params.FilePath: "/etc/passwd", params.MemProtect: "PROT_READ", params.MmapFlags: "MAP_PRIVATE", params.MmapOffset: "4096"}},
+		// socketcall with SYS_SOCKET and SYS_CONNECT, and connect
+		{102, args{1, p.words(syscall.AF_INET, 1, 0)}, 0, "", nil},
+		{102, args{3, p.words(5, addr, 16)}, event.Connect, "42", want{params.NetDIP: "127.0.0.1", params.NetDport: "1", params.FD: "5", params.Retval: "-111"}},
+		{362, args{5, addr, 16}, event.Connect, "42", want{params.NetDIP: "127.0.0.1", params.NetDport: "1", params.FD: "5", params.Retval: "-111"}},
+		// dup, dup2, dup3, fcntl and fcntl64
+		{41, args{3}, event.Dup, "32", want{params.FilePath: "/etc/passwd", params.FD: "3", params.NewFD: "6"}},
+		{63, args{3, 20}, event.Dup, "33", want{params.FilePath: "/etc/passwd", params.NewFD: "20"}},
+		{330, args{3, 21, 0x80000}, event.Dup, "292", want{params.FilePath: "/etc/passwd", params.NewFD: "21", params.FileFlags: "O_CLOEXEC"}},
+		{55, args{3, 0, 22}, event.Dup, "72", want{params.FilePath: "/etc/passwd", params.NewFD: "22"}},
+		{221, args{3, 1030, 23}, event.Dup, "72", want{params.FilePath: "/etc/passwd", params.NewFD: "23", params.FileFlags: "O_CLOEXEC"}},
+		// memfd_create
+		{356, args{p.str("m"), 1}, event.MemfdCreate, "319", want{params.MemfdName: "m", params.MemfdFlags: "MFD_CLOEXEC"}},
+		// mount and move_mount
+		{21, args{p.str("src"), p.str("nope"), p.str("tmpfs"), 1, 0}, event.Mount, "165", want{params.MountSource: "src", params.MountTarget: dir + "/nope", params.MountType: "tmpfs", params.MountFlags: "MS_RDONLY", params.Retval: "-2"}},
+		{429, args{atFDCWD, p.str("nope"), atFDCWD, p.str("l"), 0}, event.Mount, "429", want{params.MountSource: dir + "/nope", params.MountTarget: dir + "/l", params.Retval: "-2"}},
+		// init_module and finit_module
+		{128, args{p.str("bogus"), 5, p.str("a=1")}, event.InitModule, "175", want{params.ModuleParams: "a=1", params.FilePath: ""}},
+		{350, args{3, p.str("a=1"), 2}, event.InitModule, "313", want{params.ModuleParams: "a=1", params.FilePath: "/etc/passwd", params.ModuleFlags: "MODULE_INIT_IGNORE_VERMAGIC"}},
+		// prctl, kill, execve, process_vm_readv and ptrace
+		{172, args{4, 1}, event.Prctl, "157", want{params.PrctlOption: "PR_SET_DUMPABLE", params.PrctlArg2: "1"}},
+		{37, args{0xffc00000, 15}, event.Kill, "62", want{params.TargetProcessID: "-4194304", params.Signal: "SIGTERM", params.Retval: "-3"}},
+		{11, args{p.str("/nope"), p.words(p.str("nope"), p.str("-x"), 0), 0}, event.Execve, "59", want{params.Exe: "/nope", params.Cmdline: "nope -x", params.Retval: "-2"}},
+		{347, args{0x400000, 0, 0, p.words(0x1234, 5), 1}, event.ProcessVMRead, "310", want{params.TargetProcessID: "4194304", params.MemBaseAddress: "1234", params.MemRegionSize: "5"}},
+		{26, args{16, 0x400000}, event.Ptrace, "101", want{params.PtraceRequest: "PTRACE_ATTACH", params.TargetProcessID: "4194304", params.Retval: "-3"}},
+	}
+	for _, c := range calls {
+		p.syscall(c.nr, c.args...)
+	}
+	p.syscall(2)    // fork
+	p.syscall(1, 7) // exit
 
 	path := filepath.Join(dir, "elf32")
 	require.NoError(t, os.WriteFile(path, p.elf(), 0o755))
@@ -748,40 +1033,26 @@ func TestProbe32BitProgram(t *testing.T) {
 	assert.Equal(t, "59", execve.GetParamAsString(params.SyscallID))
 	assert.Equal(t, "60", await(t, h, "exit", of(event.Exit, pid)).GetParamAsString(params.SyscallID))
 
-	tests := []struct {
-		typ  event.Type
-		nr   string
-		want map[string]string
-	}{
-		{event.Openat, "2", map[string]string{params.FilePath: "/etc/passwd", params.FD: "3"}},
-		{event.Openat, "257", map[string]string{params.FilePath: dir + "/a", params.FileFlags: "O_WRONLY|O_CREAT", params.FileMode: "0600"}},
-		{event.Rename, "82", map[string]string{params.FilePath: dir + "/a", params.FileNewPath: dir + "/b", params.Retval: "0"}},
-		{event.Unlink, "87", map[string]string{params.FilePath: dir + "/b", params.Retval: "0"}},
-		{event.Mmap, "9", map[string]string{params.FilePath: "/etc/passwd", params.MemRegionSize: "4096", params.MmapOffset: "0"}},
-		{event.Mmap, "9", map[string]string{params.FilePath: "/etc/passwd", params.MemProtect: "PROT_READ", params.MmapFlags: "MAP_PRIVATE", params.MmapOffset: "4096"}},
-		{event.Connect, "42", map[string]string{params.NetDIP: "127.0.0.1", params.NetDport: "1", params.FD: "5", params.Retval: "-111"}},
-		{event.Connect, "42", map[string]string{params.NetDIP: "127.0.0.1", params.NetDport: "1", params.FD: "5", params.Retval: "-111"}},
-		{event.Prctl, "157", map[string]string{params.PrctlOption: "PR_SET_DUMPABLE", params.PrctlArg2: "1"}},
-		{event.Kill, "62", map[string]string{params.TargetProcessID: "-4194304", params.Signal: "SIGTERM", params.Retval: "-3"}},
-		{event.Execve, "59", map[string]string{params.Exe: "/nope", params.Cmdline: "nope -x", params.Retval: "-2"}},
-		{event.ProcessVMRead, "310", map[string]string{params.TargetProcessID: "4194304", params.MemBaseAddress: "1234", params.MemRegionSize: "5"}},
-		{event.Ptrace, "101", map[string]string{params.PtraceRequest: "PTRACE_ATTACH", params.TargetProcessID: "4194304", params.Retval: "-3"}},
-	}
 	var events []*event.Event
 	for _, evt := range h.all() {
 		if pidOf(evt) == pid && evt.Num > execve.Num && evt.Type != event.Exit {
 			events = append(events, evt)
 		}
 	}
-	require.Len(t, events, len(tests))
-	for i, tt := range tests {
-		evt := events[i]
-		assert.Equal(t, tt.typ, evt.Type)
-		assert.Equal(t, tt.nr, evt.GetParamAsString(params.SyscallID), evt.Type)
-		for name, want := range tt.want {
+	for _, c := range calls {
+		if c.typ == event.Unknown {
+			continue
+		}
+		require.NotEmptyf(t, events, "%s is missing", c.typ)
+		evt := events[0]
+		events = events[1:]
+		require.Equal(t, c.typ, evt.Type)
+		assert.Equal(t, c.id, evt.GetParamAsString(params.SyscallID), evt.Type)
+		for name, want := range c.want {
 			assert.Equal(t, want, evt.GetParamAsString(name), "%s %s", evt.Type, name)
 		}
 	}
+	assert.Empty(t, events)
 
 	fork := await(t, h, "fork", func(e *event.Event) bool {
 		return e.Type == event.Clone && e.PS != nil && e.PS.Exe == path
@@ -855,24 +1126,45 @@ func TestProbeStateConvergesUnderLoad(t *testing.T) {
 	assertStateMatchesKernel(t, p)
 }
 
-// assertStateMatchesKernel compares the process state with a fresh scan.
+// assertStateMatchesKernel compares the process state with the kernel. Unrelated
+// processes come and go in the meantime. The state has to know the ones that run
+// all the time, and must not contain any that are gone.
 func assertStateMatchesKernel(t *testing.T, p *Probe) {
 	t.Helper()
-	snap, err := p.scan()
-	require.NoError(t, err)
-	state := make(map[uint32]string)
-	p.psnap.Purge(func(proc *pstypes.PS) bool {
-		// the scan doesn't reach the processes outside of the container
-		if proc.SensorPID != 0 {
-			state[proc.PID] = proc.Exe
-		}
-		return false
-	})
-	want := make(map[uint32]string)
-	for pid, proc := range snap.procs {
-		want[pid] = proc.Exe
+	// the state is read once the events that precede the scan have been handled
+	capture := func() (*snapshot, map[uint32]*pstypes.PS) {
+		snap, err := p.scan()
+		require.NoError(t, err)
+		time.Sleep(300 * time.Millisecond)
+		state := make(map[uint32]*pstypes.PS)
+		p.psnap.Purge(func(proc *pstypes.PS) bool {
+			// the scan doesn't reach the processes outside of the container
+			if proc.SensorPID != 0 {
+				state[proc.PID] = proc
+			}
+			return false
+		})
+		return snap, state
 	}
-	assert.Equal(t, want, state)
+	first, known := capture()
+	last, remaining := capture()
+
+	for pid, proc := range first.procs {
+		same := last.procs[pid]
+		if same == nil || same.StartBootTime != proc.StartBootTime || same.Exe != proc.Exe {
+			continue
+		}
+		if known[pid] == nil {
+			t.Errorf("process %d (%s) is missing", pid, proc.Exe)
+			continue
+		}
+		assert.Equal(t, proc.Exe, known[pid].Exe)
+	}
+	for pid, proc := range remaining {
+		if proc.StartBootTime < last.start && last.procs[pid] == nil {
+			t.Errorf("process %d (%s) is gone", pid, proc.Exe)
+		}
+	}
 }
 
 // Losing events is not supposed to leave a permanent mark.

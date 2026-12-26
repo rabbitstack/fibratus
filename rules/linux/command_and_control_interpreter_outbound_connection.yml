@@ -1,6 +1,6 @@
 name: Interpreter established an outbound connection
 id: bf1a30dc-8e54-46c7-9b9c-28c3b7169129
-version: 1.0.0
+version: 1.0.1
 description: |
   Identifies a script interpreter that executes and then opens an outbound
   IP connection. This sequence is commonly used for reverse shells and
@@ -22,7 +22,7 @@ condition: >
   maxspan 30s
   by ps.uuid
     |execve and ps.name in script_interpreters|
-    |connect and net.family in (2, 10) and net.dport != 0|
+    |connect and net.family in ('AF_INET', 'AF_INET6') and net.dport != 0|
 
 
 output: >

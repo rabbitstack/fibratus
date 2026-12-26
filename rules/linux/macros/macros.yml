@@ -10,10 +10,10 @@
     Matches a ptrace request, whether or not the kernel permitted it.
 
 - macro: ptrace_attach
-  expr: ptrace and (ps.ptrace.request = 16 or ps.ptrace.request = 16902)
+  expr: ptrace and ps.ptrace.request in ('PTRACE_ATTACH', 'PTRACE_SEIZE')
   description: |
-    Matches a PTRACE_ATTACH (16) or PTRACE_SEIZE (16902) request. Denied
-    attempts are in scope because they reveal the same intent.
+    Matches a request to attach to another process. Denied attempts are in
+    scope because they reveal the same intent.
 
 - macro: send_signal
   expr: evt.name = 'kill'
@@ -21,7 +21,7 @@
     Matches a kill syscall, whether or not the signal was delivered.
 
 - macro: sigkill
-  expr: send_signal and ps.signal = 9
+  expr: send_signal and ps.signal = 'SIGKILL'
   description: |
     Matches a SIGKILL request. Denied attempts are in scope because they
     reveal the same intent.

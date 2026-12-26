@@ -23,6 +23,7 @@ package kernel
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,4 +33,10 @@ import (
 func TestRequirementsAreMet(t *testing.T) {
 	t.Logf("kernel %s", Host())
 	require.NoError(t, CheckRequirements())
+}
+
+func TestMissingHooks(t *testing.T) {
+	missing, err := MissingHooks("no_such_function", "kern_path", "module_load")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"no_such_function"}, missing, "neither functions nor tracepoints are missing")
 }

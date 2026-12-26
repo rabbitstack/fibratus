@@ -36,6 +36,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 var linuxMacros = []string{filepath.Join("..", "..", "rules", "linux", "macros", "*.yml")}
@@ -87,16 +88,22 @@ func testPS(name, exe string, pid uint32, start uint64) *pstypes.PS {
 	}
 }
 
-func linuxEvent(typ event.Type, seq uint64, ps *pstypes.PS, args ...event.Param) *event.Event {
-	return &event.Event{
+// linuxEvent creates an event with the parameters of its schema, so the values are
+// rendered like the ones that come from the probe.
+func linuxEvent(typ event.Type, seq uint64, ps *pstypes.PS, values map[string]params.Value) *event.Event {
+	evt := &event.Event{
 		Num:       seq,
 		Type:      typ,
 		PID:       ps.PID,
 		Timestamp: time.Now().Add(time.Duration(seq) * time.Millisecond).UnixNano(),
 		PS:        ps,
-		Params:    event.ParamsOf(args...),
+		Params:    event.NewParams(typ),
 		Tags:      make(map[string]string),
 	}
+	for name, v := range values {
+		evt.Params.SetByName(name, v)
+	}
+	return evt
 }
 
 func TestRunLinuxDetectionRules(t *testing.T) {
@@ -108,28 +115,25 @@ func TestRunLinuxDetectionRules(t *testing.T) {
 	assert.True(t, rs.ContainsEventType(event.Kill))
 	assert.True(t, rs.ContainsEventType(event.Connect))
 
-	execTmp := linuxEvent(event.Execve, 1, testPS("dropper", "/tmp/dropper", 4242, 200),
-		event.NewParam(params.ProcessID, params.PID, params.U32(4242)),
-		event.NewParam(params.Exe, params.Path, params.Str("/tmp/dropper")),
-		event.NewParam(params.Retval, params.Int64, params.I64(0)),
-	)
+	execTmp := linuxEvent(event.Execve, 1, testPS("dropper", "/tmp/dropper", 4242, 200), map[string]params.Value{
+		params.Exe:    params.Str("/tmp/dropper"),
+		params.Retval: params.I64(0),
+	})
 	require.NoError(t, e.HandleEvent(execTmp))
 	assert.Len(t, m.take(), 1)
 
-	ptrace := linuxEvent(event.Ptrace, 2, testPS("injector", "/usr/bin/injector", 4242, 200),
-		event.NewParam(params.ProcessID, params.PID, params.U32(4242)),
-		event.NewParam(params.PtraceRequest, params.Int64, params.I64(16)),
-		event.NewParam(params.TargetProcessID, params.Int64, params.I64(99)),
-	)
+	ptrace := linuxEvent(event.Ptrace, 2, testPS("injector", "/usr/bin/injector", 4242, 200), map[string]params.Value{
+		params.PtraceRequest:   params.I64(unix.PTRACE_ATTACH),
+		params.TargetProcessID: params.I64(99),
+	})
 	require.NoError(t, e.HandleEvent(ptrace))
 	assert.Len(t, m.take(), 1)
 
 	sigkill := func(target int64) *event.Event {
-		return linuxEvent(event.Kill, 3, testPS("killer", "/usr/bin/killer", 4242, 200),
-			event.NewParam(params.ProcessID, params.PID, params.U32(4242)),
-			event.NewParam(params.Signal, params.Int32, params.I32(9)),
-			event.NewParam(params.TargetProcessID, params.Int64, params.I64(target)),
-		)
+		return linuxEvent(event.Kill, 3, testPS("killer", "/usr/bin/killer", 4242, 200), map[string]params.Value{
+			params.Signal:          params.I64(int64(unix.SIGKILL)),
+			params.TargetProcessID: params.I64(target),
+		})
 	}
 	require.NoError(t, e.HandleEvent(sigkill(99)))
 	assert.Len(t, m.take(), 1)
@@ -143,17 +147,15 @@ func TestLinuxLifecycleSequence(t *testing.T) {
 	require.Equal(t, 1, e.GetRuleSet().Len())
 
 	ps := testPS("bash", "/bin/bash", 4242, 200)
-	execve := linuxEvent(event.Execve, 1, ps,
-		event.NewParam(params.ProcessID, params.PID, params.U32(4242)),
-		event.NewParam(params.Exe, params.Path, params.Str("/bin/bash")),
-		event.NewParam(params.Retval, params.Int64, params.I64(0)),
-	)
-	connect := linuxEvent(event.Connect, 2, ps,
-		event.NewParam(params.ProcessID, params.PID, params.U32(4242)),
-		event.NewParam(params.SockFamily, params.Uint16, params.U16(2)),
-		event.NewParam(params.NetDIP, params.IPv4, params.IPAddr(net.IPv4(1, 2, 3, 4).To4())),
-		event.NewParam(params.NetDport, params.Port, params.U16(4444)),
-	)
+	execve := linuxEvent(event.Execve, 1, ps, map[string]params.Value{
+		params.Exe:    params.Str("/bin/bash"),
+		params.Retval: params.I64(0),
+	})
+	connect := linuxEvent(event.Connect, 2, ps, map[string]params.Value{
+		params.SockFamily: params.U16(unix.AF_INET),
+		params.NetDIP:     params.IPAddr(net.IPv4(1, 2, 3, 4).To4()),
+		params.NetDport:   params.U16(4444),
+	})
 
 	require.NoError(t, e.HandleEvent(execve))
 	assert.Empty(t, m.take())

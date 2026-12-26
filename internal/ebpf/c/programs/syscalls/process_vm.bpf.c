@@ -24,7 +24,7 @@ static __always_inline int submit_process_vm(const struct syscall *sc,
                            type,
                            sc->nr,
                            sc->ret,
-                           sizeof(s32) + 3 * sizeof(u64)))
+                           sizeof(s32) + 2 * sizeof(u64)))
     return 0;
 
   /* === Parameter 1: target_pid =========================================== */
@@ -35,9 +35,6 @@ static __always_inline int submit_process_vm(const struct syscall *sc,
 
   /* === Parameter 3: region_size ========================================== */
   ring__store_u64_param(&ring, read_user_ptr(rvec, 1, sc->ptr32));
-
-  /* === Parameter 4: mmap_flags =========================================== */
-  ring__store_u64_param(&ring, syscall__arg(sc, 5));
 
   ring__submit_event(&ring);
   return 0;

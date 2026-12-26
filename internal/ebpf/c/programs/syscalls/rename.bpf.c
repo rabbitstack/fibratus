@@ -37,8 +37,8 @@ static __always_inline int submit_rename(const struct syscall *sc,
 
   arena__submit_event(arena, sc->task, EVT_RENAME, sc->nr, sc->ret);
 out:
-  pending__clear_path(PENDING_PATH);
-  pending__clear_path(PENDING_NEW_PATH);
+  pending__clear_str(PENDING_PATH);
+  pending__clear_str(PENDING_NEW_PATH);
   return 0;
 }
 

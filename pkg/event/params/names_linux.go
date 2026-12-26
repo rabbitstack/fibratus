@@ -43,13 +43,23 @@ const (
 	NewDirFD = "new_dirfd"
 	// FileNewPath is the destination path of a rename.
 	FileNewPath = "file_new_path"
-	// FileFlags is the raw openat, unlinkat, or renameat2 flags bitmask.
+	// LinkTarget is the path a symbolic link points to.
+	LinkTarget = "link_target"
+	// FileFlags is the flags bitmask supplied to openat, renameat2 or dup3.
 	FileFlags = "file_flags"
-	// FileMode is the file creation mode supplied to openat.
+	// FileMode holds the permissions of the file or directory to create.
 	FileMode = "file_mode"
+	// MountSource is the device, the directory or whatever else is mounted.
+	MountSource = "mount_source"
+	// MountTarget is the directory the source is mounted on.
+	MountTarget = "mount_target"
+	// MountType is the type of the mounted file system.
+	MountType = "mount_type"
+	// MountFlags is the flags bitmask supplied to mount.
+	MountFlags = "mount_flags"
 	// FD is a file descriptor.
 	FD = "fd"
-	// NewFD is the connected file descriptor returned by accept.
+	// NewFD is the file descriptor returned by accept or dup.
 	NewFD = "new_fd"
 	// SockFamily is the socket address family (AF_INET, AF_INET6, AF_UNIX).
 	SockFamily = "sock_family"
@@ -61,6 +71,16 @@ const (
 	MmapFlags = "mmap_flags"
 	// MmapOffset is the file offset of a memory mapping.
 	MmapOffset = "mmap_offset"
+	// MemfdName is the name of an anonymous file that lives in memory.
+	MemfdName = "memfd_name"
+	// MemfdFlags is the flags bitmask supplied to memfd_create.
+	MemfdFlags = "memfd_flags"
+	// ModuleName is the name of a kernel module.
+	ModuleName = "module_name"
+	// ModuleParams holds the parameters a kernel module is loaded with.
+	ModuleParams = "module_params"
+	// ModuleFlags is the flags bitmask supplied to finit_module.
+	ModuleFlags = "module_flags"
 	// Signal is a POSIX signal number.
 	Signal = "signal"
 	// PtraceRequest is the ptrace request code.

@@ -83,16 +83,39 @@ var OpenFlags = Flags{
 	{Name: "O_LARGEFILE", Value: 0x8000},
 }
 
-// UnlinkFlags maps the unlinkat flags to their names.
-var UnlinkFlags = Flags{
-	{Name: "AT_REMOVEDIR", Value: unix.AT_REMOVEDIR},
-}
-
 // RenameFlags maps the renameat2 flags to their names.
 var RenameFlags = Flags{
 	{Name: "RENAME_NOREPLACE", Value: unix.RENAME_NOREPLACE},
 	{Name: "RENAME_EXCHANGE", Value: unix.RENAME_EXCHANGE},
 	{Name: "RENAME_WHITEOUT", Value: unix.RENAME_WHITEOUT},
+}
+
+// MountBits maps the mount flags to their names.
+var MountBits = Flags{
+	{Name: "MS_RDONLY", Value: unix.MS_RDONLY},
+	{Name: "MS_NOSUID", Value: unix.MS_NOSUID},
+	{Name: "MS_NODEV", Value: unix.MS_NODEV},
+	{Name: "MS_NOEXEC", Value: unix.MS_NOEXEC},
+	{Name: "MS_SYNCHRONOUS", Value: unix.MS_SYNCHRONOUS},
+	{Name: "MS_REMOUNT", Value: unix.MS_REMOUNT},
+	{Name: "MS_MANDLOCK", Value: unix.MS_MANDLOCK},
+	{Name: "MS_DIRSYNC", Value: unix.MS_DIRSYNC},
+	{Name: "MS_NOSYMFOLLOW", Value: unix.MS_NOSYMFOLLOW},
+	{Name: "MS_NOATIME", Value: unix.MS_NOATIME},
+	{Name: "MS_NODIRATIME", Value: unix.MS_NODIRATIME},
+	{Name: "MS_BIND", Value: unix.MS_BIND},
+	{Name: "MS_MOVE", Value: unix.MS_MOVE},
+	{Name: "MS_REC", Value: unix.MS_REC},
+	{Name: "MS_SILENT", Value: unix.MS_SILENT},
+	{Name: "MS_POSIXACL", Value: unix.MS_POSIXACL},
+	{Name: "MS_UNBINDABLE", Value: unix.MS_UNBINDABLE},
+	{Name: "MS_PRIVATE", Value: unix.MS_PRIVATE},
+	{Name: "MS_SLAVE", Value: unix.MS_SLAVE},
+	{Name: "MS_SHARED", Value: unix.MS_SHARED},
+	{Name: "MS_RELATIME", Value: unix.MS_RELATIME},
+	{Name: "MS_I_VERSION", Value: unix.MS_I_VERSION},
+	{Name: "MS_STRICTATIME", Value: unix.MS_STRICTATIME},
+	{Name: "MS_LAZYTIME", Value: unix.MS_LAZYTIME},
 }
 
 // SocketFlags maps the accept4 flags to their names.
@@ -130,6 +153,22 @@ var MapFlags = Flags{
 	{Name: "MAP_HUGETLB", Value: unix.MAP_HUGETLB},
 	{Name: "MAP_SYNC", Value: unix.MAP_SYNC},
 	{Name: "MAP_FIXED_NOREPLACE", Value: unix.MAP_FIXED_NOREPLACE},
+}
+
+// MemfdBits maps the memfd_create flags to their names.
+var MemfdBits = Flags{
+	{Name: "MFD_CLOEXEC", Value: unix.MFD_CLOEXEC},
+	{Name: "MFD_ALLOW_SEALING", Value: unix.MFD_ALLOW_SEALING},
+	{Name: "MFD_HUGETLB", Value: unix.MFD_HUGETLB},
+	{Name: "MFD_NOEXEC_SEAL", Value: unix.MFD_NOEXEC_SEAL},
+	{Name: "MFD_EXEC", Value: unix.MFD_EXEC},
+}
+
+// ModuleInitFlags maps the finit_module flags to their names.
+var ModuleInitFlags = Flags{
+	{Name: "MODULE_INIT_IGNORE_MODVERSIONS", Value: unix.MODULE_INIT_IGNORE_MODVERSIONS},
+	{Name: "MODULE_INIT_IGNORE_VERMAGIC", Value: unix.MODULE_INIT_IGNORE_VERMAGIC},
+	{Name: "MODULE_INIT_COMPRESSED_FILE", Value: unix.MODULE_INIT_COMPRESSED_FILE},
 }
 
 // TruncatedFlags maps the reasons for incomplete parameters to their names.
@@ -195,17 +234,32 @@ func formatOpenFlags(v uint64) string {
 // highest bit, which stands for CLONE_NEWTIME.
 func formatCloneFlags(v uint64) string {
 	sig, flags := v&0x7f, v&^0x7f
-	if sig == 0 {
+	switch {
+	case sig == 0:
 		return CloneBits.Format(flags)
+	case flags == 0:
+		return signalName(uint32(sig))
+	default:
+		return CloneBits.Format(flags) + "|" + signalName(uint32(sig))
 	}
-	name, ok := Signals[uint32(sig)]
-	if !ok {
-		name = strconv.FormatUint(sig, 10)
-	}
-	if flags == 0 {
+}
+
+// signalName returns the name of the signal, or its number if it has none.
+func signalName(sig uint32) string {
+	if name, ok := Signals[sig]; ok {
 		return name
 	}
-	return CloneBits.Format(flags) + "|" + name
+	return strconv.FormatUint(uint64(sig), 10)
+}
+
+// formatWaitStatus renders the exit code of the process, or the signal that has
+// terminated it.
+func formatWaitStatus(v uint64) string {
+	status := unix.WaitStatus(v)
+	if status.Signaled() {
+		return signalName(uint32(status.Signal()))
+	}
+	return strconv.Itoa(status.ExitStatus())
 }
 
 // formatFileMode renders the permission bits in the octal notation.

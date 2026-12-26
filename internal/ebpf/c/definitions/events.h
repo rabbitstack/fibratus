@@ -34,6 +34,7 @@
 enum event_type
 {
   EVT_MMAP             = NR_MMAP,
+  EVT_DUP              = NR_DUP,
   EVT_CONNECT          = NR_CONNECT,
   EVT_ACCEPT           = NR_ACCEPT,
   EVT_CLONE            = NR_CLONE,
@@ -42,13 +43,19 @@ enum event_type
   EVT_KILL             = NR_KILL,
   EVT_CHDIR            = NR_CHDIR,
   EVT_RENAME           = NR_RENAME,
+  EVT_MKDIR            = NR_MKDIR,
+  EVT_RMDIR            = NR_RMDIR,
   EVT_UNLINK           = NR_UNLINK,
+  EVT_SYMLINK          = NR_SYMLINK,
   EVT_PTRACE           = NR_PTRACE,
   EVT_PRCTL            = NR_PRCTL,
+  EVT_MOUNT            = NR_MOUNT,
+  EVT_INIT_MODULE      = NR_INIT_MODULE,
   EVT_EXIT             = NR_EXIT_GROUP,
   EVT_OPENAT           = NR_OPENAT,
   EVT_PROCESS_VM_READ  = NR_PROCESS_VM_READV,
   EVT_PROCESS_VM_WRITE = NR_PROCESS_VM_WRITEV,
+  EVT_MEMFD_CREATE     = NR_MEMFD_CREATE,
 
   EVT_TASK_PROCESS = 2048, /* task iterator: running process */
   EVT_TASK_THREAD  = 2049, /* task iterator: thread of a process */

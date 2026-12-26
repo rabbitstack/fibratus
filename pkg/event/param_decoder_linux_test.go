@@ -51,7 +51,7 @@ func execveRecord() ebpftest.Record {
 }
 
 func openatRecord() ebpftest.Record {
-	return newRecord(Openat, unix.SYS_OPENAT, 3, "/etc/passwd", int32(unix.AT_FDCWD), uint64(unix.O_CREAT|unix.O_WRONLY), uint32(0o644))
+	return newRecord(Openat, unix.SYS_OPENAT, 3, "/etc/passwd", int32(unix.AT_FDCWD), uint64(unix.O_CREAT|unix.O_WRONLY), int32(0o644))
 }
 
 func parse(t testing.TB, r ebpftest.Record) *Event {
@@ -123,7 +123,7 @@ func TestParseParams(t *testing.T) {
 		{
 			name: "exit",
 			rec:  newRecord(Exit, unix.SYS_EXIT_GROUP, 3<<8),
-			want: map[string]string{params.ExitStatus: "768"},
+			want: map[string]string{params.ExitStatus: "3", params.Retval: "768"},
 		},
 		{
 			name: "chdir",
@@ -140,27 +140,97 @@ func TestParseParams(t *testing.T) {
 		},
 		{
 			name:   "failed open",
-			rec:    newRecord(Openat, unix.SYS_OPEN, -2, "/tmp/a/.././b", cwd, uint64(0), uint32(0)),
+			rec:    newRecord(Openat, unix.SYS_OPEN, -2, "/tmp/a/.././b", cwd, uint64(0), int32(-1)),
 			flags:  ebpf.FlagUserPath,
 			want:   map[string]string{params.FilePath: "/tmp/b", params.FileFlags: "O_RDONLY", params.Retval: "-2"},
-			absent: []string{params.FD},
+			absent: []string{params.FD, params.FileMode},
 		},
 		{
 			name: "path from the kernel is not altered",
-			rec:  newRecord(Openat, unix.SYS_OPEN, 3, "pipe:[1]", cwd, uint64(0), uint32(0)),
+			rec:  newRecord(Openat, unix.SYS_OPEN, 3, "pipe:[1]", cwd, uint64(0), int32(-1)),
 			want: map[string]string{params.FilePath: "pipe:[1]"},
 		},
 		{
 			name:   "unreadable path",
-			rec:    newRecord(Openat, unix.SYS_OPENAT, -14, "", int32(77), uint64(0), uint32(0)),
+			rec:    newRecord(Openat, unix.SYS_OPENAT, -14, "", int32(77), uint64(0), int32(-1)),
 			flags:  ebpf.FlagUnreadable | ebpf.FlagUserPath,
 			want:   map[string]string{params.DirFD: "77", params.Truncated: "UNREADABLE"},
 			absent: []string{params.FilePath},
 		},
 		{
 			name: "unlinkat",
-			rec:  newRecord(Unlink, unix.SYS_UNLINKAT, 0, "/var/log/sub", int32(4), uint32(unix.AT_REMOVEDIR)),
-			want: map[string]string{params.FilePath: "/var/log/sub", params.DirFD: "4", params.FileFlags: "AT_REMOVEDIR"},
+			rec:  newRecord(Unlink, unix.SYS_UNLINKAT, 0, "/var/log/sub", int32(4)),
+			want: map[string]string{params.FilePath: "/var/log/sub", params.DirFD: "4"},
+		},
+		{
+			name: "rmdir",
+			rec:  newRecord(Rmdir, unix.SYS_RMDIR, 0, "/var/log/sub", cwd),
+			want: map[string]string{params.FilePath: "/var/log/sub", params.DirFD: "AT_FDCWD"},
+		},
+		{
+			name: "mkdirat",
+			rec:  newRecord(Mkdir, unix.SYS_MKDIRAT, 0, "/tmp/.x", int32(4), int32(0o1777)),
+			want: map[string]string{params.FilePath: "/tmp/.x", params.DirFD: "4", params.FileMode: "01777"},
+		},
+		{
+			name: "symlink",
+			rec:  newRecord(Symlink, unix.SYS_SYMLINK, 0, "/tmp/link", "/etc//shadow", cwd),
+			want: map[string]string{params.FilePath: "/tmp/link", params.LinkTarget: "/etc/shadow", params.DirFD: "AT_FDCWD"},
+		},
+		{
+			name: "relative symlink",
+			rec:  newRecord(Symlink, unix.SYS_SYMLINKAT, 0, "/tmp/sub/link", "../../etc/shadow", int32(4)),
+			want: map[string]string{params.FilePath: "/tmp/sub/link", params.LinkTarget: "/etc/shadow"},
+		},
+		{
+			name:   "symlink without target",
+			rec:    newRecord(Symlink, unix.SYS_SYMLINK, -2, "/tmp/link", "", cwd),
+			want:   map[string]string{params.FilePath: "/tmp/link"},
+			absent: []string{params.LinkTarget},
+		},
+		{
+			name: "mount",
+			// the source is not a path, so it must not be altered
+			rec:   newRecord(Mount, unix.SYS_MOUNT, -1, "//server/share", "/mnt//x", "cifs", uint64(unix.MS_NOSUID|unix.MS_NODEV)),
+			flags: ebpf.FlagUserPath,
+			want: map[string]string{
+				params.MountSource: "//server/share", params.MountTarget: "/mnt/x", params.MountType: "cifs", params.MountFlags: "MS_NOSUID|MS_NODEV",
+			},
+		},
+		{
+			name:   "altered mount",
+			rec:    newRecord(Mount, unix.SYS_MOUNT, 0, "", "/", "", uint64(unix.MS_REC|unix.MS_PRIVATE)),
+			want:   map[string]string{params.MountTarget: "/", params.MountFlags: "MS_REC|MS_PRIVATE"},
+			absent: []string{params.MountSource, params.MountType},
+		},
+		{
+			name: "duplicate of a connected socket",
+			rec: newRecord(Dup, unix.SYS_DUP2, 0, "socket:[42]", int32(3), uint32(0), uint16(unix.AF_INET),
+				v4(1, 2, 3, 4), uint16(443), v4(10, 0, 0, 1), uint16(40000)),
+			want: map[string]string{
+				params.FilePath: "socket:[42]", params.FD: "3", params.NewFD: "0", params.SockFamily: "AF_INET",
+				params.NetDIP: "1.2.3.4", params.NetDport: "443", params.NetSIP: "10.0.0.1", params.NetSport: "40000",
+			},
+			absent: []string{params.FileFlags},
+		},
+		{
+			name: "duplicate of a listening socket",
+			rec: newRecord(Dup, unix.SYS_DUP, 4, "socket:[42]", int32(3), uint32(0), uint16(unix.AF_INET6),
+				v6(0), uint16(0), v6(1), uint16(22)),
+			want:   map[string]string{params.NetSIP: "::1", params.NetSport: "22", params.NewFD: "4"},
+			absent: []string{params.NetDIP, params.NetDport},
+		},
+		{
+			name:   "duplicate of a file",
+			rec:    newRecord(Dup, unix.SYS_DUP3, 9, "/etc/passwd", int32(3), uint32(unix.O_CLOEXEC), uint16(0)),
+			want:   map[string]string{params.FilePath: "/etc/passwd", params.FileFlags: "O_CLOEXEC", params.NewFD: "9"},
+			absent: []string{params.SockFamily, params.NetDIP, params.NetDport, params.NetSIP, params.NetSport},
+		},
+		{
+			name:   "duplicate of a closed descriptor",
+			rec:    newRecord(Dup, unix.SYS_DUP, -9, "", int32(99), uint32(0), uint16(0)),
+			want:   map[string]string{params.FD: "99", params.Retval: "-9"},
+			absent: []string{params.FilePath, params.NewFD},
 		},
 		{
 			name: "renameat2",
@@ -227,8 +297,28 @@ func TestParseParams(t *testing.T) {
 		},
 		{
 			name: "process_vm_readv",
-			rec:  newRecord(ProcessVMRead, unix.SYS_PROCESS_VM_READV, 8, int32(99), uint64(0xdead), uint64(8), uint64(0)),
+			rec:  newRecord(ProcessVMRead, unix.SYS_PROCESS_VM_READV, 8, int32(99), uint64(0xdead), uint64(8)),
 			want: map[string]string{params.TargetProcessID: "99", params.MemBaseAddress: "dead", params.MemRegionSize: "8"},
+		},
+		{
+			name: "memfd_create",
+			rec:  newRecord(MemfdCreate, unix.SYS_MEMFD_CREATE, 5, "payload", uint32(unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)),
+			want: map[string]string{params.MemfdName: "payload", params.MemfdFlags: "MFD_CLOEXEC|MFD_ALLOW_SEALING", params.FD: "5"},
+		},
+		{
+			name: "finit_module",
+			rec: newRecord(InitModule, unix.SYS_FINIT_MODULE, 0, "dummy", "numdummies=0", "/lib/modules/dummy.ko",
+				uint32(unix.MODULE_INIT_IGNORE_VERMAGIC)),
+			want: map[string]string{
+				params.ModuleName: "dummy", params.ModuleParams: "numdummies=0", params.FilePath: "/lib/modules/dummy.ko",
+				params.ModuleFlags: "MODULE_INIT_IGNORE_VERMAGIC",
+			},
+		},
+		{
+			name:   "module rejected by the kernel",
+			rec:    newRecord(InitModule, unix.SYS_INIT_MODULE, -8, "", "", "", uint32(0)),
+			want:   map[string]string{params.Retval: "-8"},
+			absent: []string{params.ModuleName, params.ModuleParams, params.FilePath, params.ModuleFlags},
 		},
 		{
 			// the sign of the target selects the scope of the signal
@@ -380,6 +470,7 @@ func FuzzParse(f *testing.F) {
 	f.Add(openatRecord().Encode())
 	f.Add(newRecord(Connect, unix.SYS_CONNECT, 0, uint16(unix.AF_UNIX), "/run/x", int32(3)).Encode())
 	f.Add(newRecord(Accept, unix.SYS_ACCEPT, 4, uint16(unix.AF_INET), []byte{1, 2, 3, 4}, uint16(1), []byte{1, 2, 3, 4}, uint16(2), "", int32(3), uint32(0)).Encode())
+	f.Add(newRecord(Symlink, unix.SYS_SYMLINK, 0, "/tmp/sub/link", "../../etc/shadow", int32(4)).Encode())
 	clock := ebpf.NewClock()
 	f.Fuzz(func(_ *testing.T, b []byte) {
 		var rec ebpf.EventRecord

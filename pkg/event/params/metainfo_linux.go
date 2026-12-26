@@ -30,18 +30,19 @@ import (
 type WireFormat uint8
 
 const (
-	WireNone    WireFormat = iota // not in the buffer
-	WireU16                       // unsigned 16-bit integer
-	WireU32                       // unsigned 32-bit integer
-	WireU64                       // unsigned 64-bit integer
-	WireI32                       // signed 32-bit integer
-	WireFD                        // int32 file descriptor, negative if there is none
-	WireString                    // NUL-terminated string, empty if there is none
-	WirePath                      // NUL-terminated path, empty if there is none
-	WireStrings                   // uint16 size prefix + NUL-terminated strings, joined by spaces
-	WireFamily                    // uint16 address family, which determines the format of the IPs and ports
-	WireIP                        // 4 or 16 bytes, absent if the family has no IPs
-	WirePort                      // uint16 in host byte order, absent if the family has no IPs
+	WireNone       WireFormat = iota // not in the buffer
+	WireU16                          // unsigned 16-bit integer
+	WireU32                          // unsigned 32-bit integer
+	WireU64                          // unsigned 64-bit integer
+	WireI32                          // signed 32-bit integer
+	WireOptI32                       // signed 32-bit integer, negative if there is none
+	WireString                       // NUL-terminated string, empty if there is none
+	WirePath                         // NUL-terminated path, empty if there is none
+	WireLinkTarget                   // NUL-terminated path, relative to the directory of the preceding path
+	WireStrings                      // uint16 size prefix + NUL-terminated strings, joined by spaces
+	WireFamily                       // uint16 address family, which determines the format of the IPs and ports
+	WireIP                           // 4 or 16 bytes, absent if the family has no IPs
+	WirePort                         // uint16 in host byte order, absent if the family has no IPs
 )
 
 // ParamInfo describes the event parameter.
@@ -118,7 +119,7 @@ var ExecveDescriptor = slices.Concat(
 var ExitDescriptor = slices.Concat(
 	SyscallCommonDescriptor,
 	[]ParamInfo{
-		{Name: ExitStatus, Type: Int64, FromRecord: func(rec *ebpf.EventRecord) Value { return I64(rec.Header.Ret) }},
+		{Name: ExitStatus, Type: Status, FromRecord: func(rec *ebpf.EventRecord) Value { return I64(rec.Header.Ret) }, Format: formatWaitStatus},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},
@@ -152,7 +153,7 @@ var OpenatDescriptor = slices.Concat(
 		{Name: FilePath, Type: Path, WireFormat: WirePath},
 		{Name: DirFD, Type: Enum, WireFormat: WireI32, Enum: DirFDs},
 		{Name: FileFlags, Type: Flags64, WireFormat: WireU64, Flags: OpenFlags, Format: formatOpenFlags},
-		{Name: FileMode, Type: Uint32, WireFormat: WireU32, Format: formatFileMode},
+		{Name: FileMode, Type: Flags32, WireFormat: WireOptI32, Format: formatFileMode},
 		{Name: FD, Type: Int64, FromRecord: newDescriptor},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
@@ -164,7 +165,66 @@ var UnlinkDescriptor = slices.Concat(
 	[]ParamInfo{
 		{Name: FilePath, Type: Path, WireFormat: WirePath},
 		{Name: DirFD, Type: Enum, WireFormat: WireI32, Enum: DirFDs},
-		{Name: FileFlags, Type: Flags32, WireFormat: WireU32, Flags: UnlinkFlags},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+var RmdirDescriptor = UnlinkDescriptor
+
+var MkdirDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: FilePath, Type: Path, WireFormat: WirePath},
+		{Name: DirFD, Type: Enum, WireFormat: WireI32, Enum: DirFDs},
+		{Name: FileMode, Type: Flags32, WireFormat: WireOptI32, Format: formatFileMode},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+// SymlinkDescriptor represents the parameters schema for the creation of a
+// symbolic link. The path is the one of the link itself.
+var SymlinkDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: FilePath, Type: Path, WireFormat: WirePath},
+		{Name: LinkTarget, Type: Path, WireFormat: WireLinkTarget},
+		{Name: DirFD, Type: Enum, WireFormat: WireI32, Enum: DirFDs},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+// MountDescriptor represents the parameters schema for mounts. The source and
+// the type are absent if an existing mount is altered.
+var MountDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: MountSource, Type: String, WireFormat: WireString},
+		{Name: MountTarget, Type: Path, WireFormat: WirePath},
+		{Name: MountType, Type: String, WireFormat: WireString},
+		{Name: MountFlags, Type: Flags64, WireFormat: WireU64, Flags: MountBits},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+// DupDescriptor represents the parameters schema for the duplication of a
+// descriptor. The path tells what it refers to. If that is a connected socket,
+// the source is the local endpoint.
+var DupDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: FilePath, Type: Path, WireFormat: WirePath},
+		{Name: FD, Type: Int64, WireFormat: WireOptI32},
+		{Name: FileFlags, Type: Flags32, WireFormat: WireU32, Flags: OpenFlags, Optional: true},
+		{Name: SockFamily, Type: Enum, WireFormat: WireFamily, Enum: SocketFamilies, Optional: true},
+		{Name: NetDIP, Type: IP, WireFormat: WireIP, Optional: true},
+		{Name: NetDport, Type: Port, WireFormat: WirePort, Optional: true},
+		{Name: NetSIP, Type: IP, WireFormat: WireIP, Optional: true},
+		{Name: NetSport, Type: Port, WireFormat: WirePort, Optional: true},
+		{Name: NewFD, Type: Int64, FromRecord: newDescriptor},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},
@@ -195,7 +255,7 @@ var ConnectDescriptor = slices.Concat(
 		{Name: NetSIP, Type: IP, WireFormat: WireIP, Optional: true},
 		{Name: NetSport, Type: Port, WireFormat: WirePort, Optional: true},
 		{Name: SockPath, Type: Path, WireFormat: WireString},
-		{Name: FD, Type: Int64, WireFormat: WireFD},
+		{Name: FD, Type: Int64, WireFormat: WireOptI32},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},
@@ -213,7 +273,7 @@ var AcceptDescriptor = slices.Concat(
 		{Name: NetSIP, Type: IP, WireFormat: WireIP, Optional: true},
 		{Name: NetSport, Type: Port, WireFormat: WirePort, Optional: true},
 		{Name: SockPath, Type: Path, WireFormat: WireString},
-		{Name: FD, Type: Int64, WireFormat: WireFD},
+		{Name: FD, Type: Int64, WireFormat: WireOptI32},
 		{Name: SockFlags, Type: Flags32, WireFormat: WireU32, Flags: SocketFlags, Optional: true},
 		{Name: NewFD, Type: Int64, FromRecord: newDescriptor},
 		{Name: Exe, Type: Path},
@@ -231,7 +291,7 @@ var MmapDescriptor = slices.Concat(
 		{Name: MemRegionSize, Type: Uint64, WireFormat: WireU64},
 		{Name: MemProtect, Type: Flags32, WireFormat: WireU32, Flags: ProtectFlags},
 		{Name: MmapFlags, Type: Flags32, WireFormat: WireU32, Flags: MapFlags},
-		{Name: FD, Type: Int64, WireFormat: WireFD},
+		{Name: FD, Type: Int64, WireFormat: WireOptI32},
 		{Name: MmapOffset, Type: Uint64, WireFormat: WireU64},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
@@ -247,7 +307,34 @@ var ProcessVMDescriptor = slices.Concat(
 		{Name: TargetProcessID, Type: Int64, WireFormat: WireI32},
 		{Name: MemBaseAddress, Type: Address, WireFormat: WireU64},
 		{Name: MemRegionSize, Type: Uint64, WireFormat: WireU64},
-		{Name: MmapFlags, Type: Uint64, WireFormat: WireU64},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+// MemfdCreateDescriptor represents the parameters schema for the creation of an
+// anonymous file that lives in memory.
+var MemfdCreateDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: MemfdName, Type: String, WireFormat: WireString},
+		{Name: MemfdFlags, Type: Flags32, WireFormat: WireU32, Flags: MemfdBits},
+		{Name: FD, Type: Int64, FromRecord: newDescriptor},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+// InitModuleDescriptor represents the parameters schema for the loading of a
+// kernel module. The path is absent if the module comes from the memory of the
+// process, and the name if the kernel has rejected the module.
+var InitModuleDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: ModuleName, Type: String, WireFormat: WireString},
+		{Name: ModuleParams, Type: String, WireFormat: WireString},
+		{Name: FilePath, Type: Path, WireFormat: WirePath},
+		{Name: ModuleFlags, Type: Flags32, WireFormat: WireU32, Flags: ModuleInitFlags, Optional: true},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},

@@ -76,7 +76,7 @@ ebpf: check-clang $(PROBE_OBJECT)
 
 $(BPF_BUILD_DIR)/%.o: $(BPF_SOURCE_DIR)/%.bpf.c $(BPF_HEADERS) $(LIBBPF_STAMP) Makefile
 	@mkdir -p $(@D)
-	$(CLANG) -target bpf $(BPF_CFLAGS) -DBPF_UNIT=$(basename $(notdir $*)) -c $< -o $@
+	$(CLANG) -target bpf $(BPF_CFLAGS) -DBPF_UNIT=$(subst /,_,$(notdir $(*D))/$(*F)) -c $< -o $@
 
 # The maps and the shared variables are declared weak, because every source
 # includes them. The Go loader doesn't understand weak bindings, so they are made

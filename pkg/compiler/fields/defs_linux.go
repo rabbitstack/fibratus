@@ -37,34 +37,41 @@ func init() {
 	fields[PsParentCwd] = FieldInfo{PsParentCwd, "parent process current working directory", params.String, []string{"ps.parent.cwd = '/home/user'"}, nil, nil}
 	fields[PsParentUsername] = FieldInfo{PsParentUsername, "parent process username", params.String, []string{"ps.parent.username = 'root'"}, nil, nil}
 	fields[PsParentEnvs] = FieldInfo{PsParentEnvs, "parent process environment variables", params.Slice, []string{"ps.parent.envs in ('PATH:/usr/bin')"}, nil, nil}
-	fields[PsSignal] = FieldInfo{PsSignal, "POSIX signal number", params.Int64, []string{"ps.signal = 9"}, nil, nil}
+	fields[PsSignal] = FieldInfo{PsSignal, "POSIX signal that is sent to the target", params.String, []string{"ps.signal = 'SIGKILL'"}, nil, nil}
 	fields[PsTargetPID] = FieldInfo{PsTargetPID, "target process identifier of kill, ptrace, or process_vm operations. Signal targets keep the pid_t sign, where zero is the caller process group, -1 is every permitted process, and any other negative value is the process group of its absolute value", params.Int64, []string{"ps.target.pid = 4242", "ps.target.pid < 0"}, nil, nil}
-	fields[PsPtraceRequest] = FieldInfo{PsPtraceRequest, "ptrace request code", params.Int64, []string{"ps.ptrace.request = 16"}, nil, nil}
-	fields[PsPrctlOption] = FieldInfo{PsPrctlOption, "prctl option code", params.Int64, []string{"ps.prctl.option = 15"}, nil, nil}
-	fields[PsCloneFlags] = FieldInfo{PsCloneFlags, "clone flags bitmask", params.Uint64, []string{"ps.clone_flags = 0"}, nil, nil}
+	fields[PsPtraceRequest] = FieldInfo{PsPtraceRequest, "ptrace request", params.String, []string{"ps.ptrace.request in ('PTRACE_ATTACH', 'PTRACE_SEIZE')"}, nil, nil}
+	fields[PsPrctlOption] = FieldInfo{PsPrctlOption, "prctl option", params.String, []string{"ps.prctl.option = 'PR_SET_NAME'"}, nil, nil}
+	fields[PsCloneFlags] = FieldInfo{PsCloneFlags, "clone flags", params.Slice, []string{"ps.clone_flags in ('CLONE_NEWUSER', 'CLONE_NEWNS')"}, nil, nil}
 	fields[FilePath] = FieldInfo{FilePath, "full file path", params.String, []string{"file.path = '/etc/passwd'"}, nil, nil}
 	fields[FilePathStem] = FieldInfo{FilePathStem, "full file path without extension", params.String, []string{"file.path.stem = '/tmp/secret'"}, nil, nil}
 	fields[FileName] = FieldInfo{FileName, "file base name", params.String, []string{"file.name = 'passwd'"}, nil, nil}
 	fields[FileExtension] = FieldInfo{FileExtension, "file extension", params.String, []string{"file.extension = '.so'"}, nil, nil}
-	fields[FilePathTarget] = FieldInfo{FilePathTarget, "destination path of a rename or similar source/target file operation", params.String, []string{"file.path.target = '/tmp/renamed'"}, nil, nil}
+	fields[FilePathTarget] = FieldInfo{FilePathTarget, "destination path of a rename, or the path a symbolic link points to", params.String, []string{"file.path.target = '/etc/shadow'"}, nil, nil}
 	fields[FileDirFD] = FieldInfo{FileDirFD, "directory file descriptor, including AT_FDCWD", params.Int64, []string{"file.dirfd < 0"}, nil, nil}
-	fields[FileFD] = FieldInfo{FileFD, "file descriptor returned by openat", params.Int64, []string{"file.fd = 3"}, nil, nil}
-	fields[FileFlags] = FieldInfo{FileFlags, "raw openat, unlinkat, or renameat flags bitmask", params.Uint64, []string{"file.flags = 0"}, nil, nil}
-	fields[FileMode] = FieldInfo{FileMode, "file creation mode supplied to openat", params.Uint64, []string{"file.mode = 420"}, nil, nil}
+	fields[FileFD] = FieldInfo{FileFD, "file descriptor returned by openat or duplicated by dup", params.Int64, []string{"file.fd = 3"}, nil, nil}
+	fields[FileFDTarget] = FieldInfo{FileFDTarget, "file descriptor that a duplicate ends up with", params.Int64, []string{"file.fd.target in (0, 1, 2)"}, nil, nil}
+	fields[FileFlags] = FieldInfo{FileFlags, "flags of the openat, renameat2 or dup3 operation", params.Slice, []string{"file.flags in ('O_CREAT', 'O_TRUNC')"}, nil, nil}
+	fields[FileMode] = FieldInfo{FileMode, "permissions of the file or directory to create in octal notation", params.String, []string{"file.mode = '0777'"}, nil, nil}
 	fields[NetDIP] = FieldInfo{NetDIP, "destination IP address", params.IP, []string{"net.dip = 172.17.0.3"}, nil, nil}
 	fields[NetSIP] = FieldInfo{NetSIP, "source IP address", params.IP, []string{"net.sip = 127.0.0.1"}, nil, nil}
 	fields[NetDport] = FieldInfo{NetDport, "destination port", params.Uint16, []string{"net.dport in (80, 443, 8080)"}, nil, nil}
 	fields[NetSport] = FieldInfo{NetSport, "source port", params.Uint16, []string{"net.sport != 3306"}, nil, nil}
-	fields[NetFamily] = FieldInfo{NetFamily, "socket address family", params.Uint16, []string{"net.family = 2"}, nil, nil}
+	fields[NetFamily] = FieldInfo{NetFamily, "socket address family", params.String, []string{"net.family in ('AF_INET', 'AF_INET6')"}, nil, nil}
 	fields[NetUnixPath] = FieldInfo{NetUnixPath, "filesystem path of an AF_UNIX socket", params.String, []string{"net.unix_path = '/tmp/app.sock'"}, nil, nil}
 	fields[NetFD] = FieldInfo{NetFD, "socket file descriptor", params.Int64, []string{"net.fd = 5"}, nil, nil}
 	fields[MemBaseAddress] = FieldInfo{MemBaseAddress, "region base address", params.Uint64, []string{"mem.address = 8192"}, nil, nil}
 	fields[MemRegionSize] = FieldInfo{MemRegionSize, "region size", params.Uint64, []string{"mem.size > 4096"}, nil, nil}
-	fields[MemProtection] = FieldInfo{MemProtection, "mapping protection bitmask", params.Uint32, []string{"mem.protection = 3"}, nil, nil}
-	fields[MemMmapFlags] = FieldInfo{MemMmapFlags, "mmap flags bitmask", params.Uint64, []string{"mem.mmap.flags = 1"}, nil, nil}
+	fields[MemProtection] = FieldInfo{MemProtection, "mapping protection", params.Slice, []string{"mem.protection intersects ('PROT_WRITE', 'PROT_EXEC')"}, nil, nil}
+	fields[MemMmapFlags] = FieldInfo{MemMmapFlags, "mmap flags", params.Slice, []string{"mem.mmap.flags in ('MAP_ANONYMOUS')"}, nil, nil}
 	fields[MemMmapFD] = FieldInfo{MemMmapFD, "file descriptor backing a mapping", params.Int64, []string{"mem.mmap.fd = 3"}, nil, nil}
 	fields[MemMmapOffset] = FieldInfo{MemMmapOffset, "file offset of a memory mapping", params.Uint64, []string{"mem.mmap.offset = 0"}, nil, nil}
 	fields[MemTargetPID] = FieldInfo{MemTargetPID, "target process identifier of a process_vm operation", params.Int64, []string{"mem.target.pid = 4242"}, nil, nil}
+	fields[MemfdName] = FieldInfo{MemfdName, "name of an anonymous file that lives in memory", params.String, []string{"memfd.name = ''"}, nil, nil}
+	fields[MountSource] = FieldInfo{MountSource, "device, directory or whatever else is mounted", params.String, []string{"mount.source = '/dev/sda1'"}, nil, nil}
+	fields[MountTarget] = FieldInfo{MountTarget, "directory the source is mounted on", params.String, []string{"mount.target startswith '/proc/'"}, nil, nil}
+	fields[MountType] = FieldInfo{MountType, "type of the mounted file system", params.String, []string{"mount.type = 'overlay'"}, nil, nil}
+	fields[MountFlags] = FieldInfo{MountFlags, "mount flags", params.Slice, []string{"mount.flags in ('MS_BIND')"}, nil, nil}
+	fields[ModuleParams] = FieldInfo{ModuleParams, "parameters a kernel module is loaded with", params.String, []string{"module.params contains 'hide='"}, nil, nil}
 	fields[ThreadTID] = FieldInfo{ThreadTID, "thread identifier", params.Uint64, []string{"thread.tid = 1024"}, nil, nil}
 	fields[ThreadPID] = FieldInfo{ThreadPID, "thread group identifier of the thread", params.Uint64, []string{"thread.pid = 1024"}, nil, nil}
 }

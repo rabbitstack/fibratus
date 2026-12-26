@@ -211,6 +211,13 @@ func (e *Event) IsViewOfSection() bool {
 	return e.Type == MapViewOfSection || e.Type == UnmapViewOfSection || e.Type == MapViewSectionRundown
 }
 
+// HasFile reports whether the event refers to a file, which may be mapped into
+// memory.
+func (e *Event) HasFile() bool { return e.Category() == File || e.IsViewOfSection() }
+
+// HasSocket reports whether the event refers to a socket.
+func (e *Event) HasSocket() bool { return e.Category() == Network }
+
 // InvalidPid indicates if the process generating the event is invalid.
 func (e *Event) InvalidPid() bool { return e.PID == sys.InvalidProcessID }
 

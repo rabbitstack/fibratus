@@ -59,19 +59,26 @@ const (
 	Mmap           Type = unix.SYS_MMAP
 	Connect        Type = unix.SYS_CONNECT
 	Accept         Type = unix.SYS_ACCEPT
+	Dup            Type = unix.SYS_DUP
 	Clone          Type = unix.SYS_CLONE
 	Execve         Type = unix.SYS_EXECVE
 	ExitThread     Type = unix.SYS_EXIT
 	Kill           Type = unix.SYS_KILL
 	Chdir          Type = unix.SYS_CHDIR
 	Rename         Type = unix.SYS_RENAME
+	Mkdir          Type = unix.SYS_MKDIR
+	Rmdir          Type = unix.SYS_RMDIR
 	Unlink         Type = unix.SYS_UNLINK
+	Symlink        Type = unix.SYS_SYMLINK
 	Ptrace         Type = unix.SYS_PTRACE
 	Prctl          Type = unix.SYS_PRCTL
+	Mount          Type = unix.SYS_MOUNT
+	InitModule     Type = unix.SYS_INIT_MODULE
 	Exit           Type = unix.SYS_EXIT_GROUP
 	Openat         Type = unix.SYS_OPENAT
 	ProcessVMRead  Type = unix.SYS_PROCESS_VM_READV
 	ProcessVMWrite Type = unix.SYS_PROCESS_VM_WRITEV
+	MemfdCreate    Type = unix.SYS_MEMFD_CREATE
 
 	// MaxEvent exceeds the numbers of all syscalls.
 	MaxEvent Type = 512

@@ -98,10 +98,11 @@ func haveCopyFromUserTask() error {
 	return prog.Close()
 }
 
-// MissingFunctions returns the kernel functions that programs can't attach to,
-// because the type information of the kernel doesn't describe them. That is the
-// case if they were renamed, inlined or left out of the configuration.
-func MissingFunctions(names ...string) ([]string, error) {
+// MissingHooks returns the kernel functions and tracepoints that programs can't
+// attach to, because the type information of the kernel doesn't describe them.
+// That is the case if they were renamed, inlined or left out of the
+// configuration.
+func MissingHooks(names ...string) ([]string, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}
@@ -111,8 +112,11 @@ func MissingFunctions(names ...string) ([]string, error) {
 	}
 	var missing []string
 	for _, name := range names {
-		var fn *btf.Func
-		if err := spec.TypeByName(name, &fn); err != nil {
+		var (
+			fn         *btf.Func
+			tracepoint *btf.Typedef
+		)
+		if spec.TypeByName(name, &fn) != nil && spec.TypeByName("btf_trace_"+name, &tracepoint) != nil {
 			missing = append(missing, name)
 		}
 	}

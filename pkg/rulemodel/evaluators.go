@@ -315,6 +315,10 @@ func init() {
 					return evt.Params.GetUint32(idx)
 				case params.Uint64:
 					return evt.Params.GetUint64(idx)
+				case params.Int32:
+					return evt.Params.GetInt32(idx)
+				case params.Int64:
+					return evt.Params.GetInt64(idx)
 				case params.Time:
 					return evt.Params.GetTime(idx)
 				default:

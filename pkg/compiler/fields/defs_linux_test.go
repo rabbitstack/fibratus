@@ -47,12 +47,14 @@ func TestFields(t *testing.T) {
 	require.False(t, IsField("file.truncated"))
 	require.Equal(t, params.String, EvtName.Type())
 	require.Equal(t, params.String, PsName.Type())
-	require.Equal(t, params.Uint64, EvtPID.Type())
-	require.Equal(t, params.Uint64, EvtTID.Type())
+	require.Equal(t, params.Uint32, EvtPID.Type())
+	require.Equal(t, params.Uint32, EvtTID.Type())
 	require.Equal(t, params.Uint64, PsPid.Type())
 	require.Equal(t, params.Int64, EvtRetval.Type())
 	require.Equal(t, params.IP, NetDIP.Type())
-	require.Equal(t, params.Uint32, MemProtection.Type())
+	require.Equal(t, params.Slice, MemProtection.Type())
+	require.Equal(t, params.String, PsSignal.Type())
+	require.Equal(t, params.String, MountTarget.Type())
 }
 
 func TestExcludesWindowsOnlyFields(t *testing.T) {

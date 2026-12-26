@@ -51,6 +51,24 @@ static __always_inline void sock__remote(struct sock *sk, struct endpoint *ep)
   ep->port = bpf_ntohs(BPF_CORE_READ(sk, __sk_common.skc_dport));
 }
 
+/*
+ * Fills in both endpoints and returns the family of the socket. Families other
+ * than AF_INET and AF_INET6 have no endpoints.
+ */
+static __always_inline u16 sock__endpoints(struct sock *sk,
+                                           struct endpoint *local,
+                                           struct endpoint *remote)
+{
+  u16 family = sock__family(sk);
+
+  if (family == AF_INET || family == AF_INET6)
+  {
+    sock__local(sk, local);
+    sock__remote(sk, remote);
+  }
+  return family;
+}
+
 /* == parameters ========================================================= */
 
 /*

@@ -65,9 +65,9 @@ func (c *EventSourceConfig) IsFieldEnabled(f fields.Field) bool {
 	switch {
 	case f.IsNetworkField():
 		return c.EnableNetEvents
-	case f.IsFileField():
+	case f.IsFileField(), f.IsMountField():
 		return c.EnableFileIOEvents
-	case f.IsMemField():
+	case f.IsMemField(), f.IsMemfdField():
 		return c.EnableMemEvents
 	}
 	return true

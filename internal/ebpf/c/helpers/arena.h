@@ -181,6 +181,23 @@ static __always_inline void arena__store_user_str_param(struct arena *arena,
                     PATH_BUF_LEN);
 }
 
+/*
+ * Appends the NUL-terminated string found at the kernel address. The kernel
+ * never deals with longer ones than PATH_BUF_LEN, so they are not truncated.
+ */
+static __always_inline void arena__store_kernel_str_param(struct arena *arena,
+                                                          const void *str)
+{
+  u32 pos = arena__pos(arena);
+
+  arena__commit_str(arena,
+                    pos,
+                    bpf_probe_read_kernel_str(&arena->data[pos],
+                                              PATH_BUF_LEN,
+                                              str),
+                    PATH_BUF_LEN + 1);
+}
+
 /* == blobs ============================================================== */
 
 /* Reserves room for the length and returns the position of the content. */

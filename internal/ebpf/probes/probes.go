@@ -25,8 +25,8 @@ package probes
 
 import (
 	"fmt"
+	"maps"
 	"slices"
-	"strings"
 
 	cebpf "github.com/cilium/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf"
@@ -59,16 +59,23 @@ func All() []*ebpf.Probe {
 		chdirProbes(),
 		cloneProbes(),
 		connectProbes(),
+		dupProbes(),
 		execProbes(),
 		exitProbes(),
+		initModuleProbes(),
 		killProbes(),
+		memfdCreateProbes(),
+		mkdirProbes(),
 		mmapProbes(),
+		mountProbes(),
 		openProbes(),
 		prctlProbes(),
 		processVMProbes(),
 		ptraceProbes(),
 		renameProbes(),
+		symlinkProbes(),
 		unlinkProbes(),
+		rmdirProbes(), // its hook also serves the unlinkat probe
 	)
 }
 
@@ -79,17 +86,24 @@ var selectors = map[uint16]func() []ebpf.ProbesSelector{
 	unix.SYS_CHDIR:             chdirSelectors,
 	unix.SYS_CLONE:             cloneSelectors,
 	unix.SYS_CONNECT:           connectSelectors,
+	unix.SYS_DUP:               dupSelectors,
 	unix.SYS_EXECVE:            execSelectors,
 	unix.SYS_EXIT:              exitSelectors,
 	unix.SYS_EXIT_GROUP:        exitSelectors,
+	unix.SYS_INIT_MODULE:       initModuleSelectors,
 	unix.SYS_KILL:              killSelectors,
+	unix.SYS_MEMFD_CREATE:      memfdCreateSelectors,
+	unix.SYS_MKDIR:             mkdirSelectors,
 	unix.SYS_MMAP:              mmapSelectors,
+	unix.SYS_MOUNT:             mountSelectors,
 	unix.SYS_OPENAT:            openSelectors,
 	unix.SYS_PRCTL:             prctlSelectors,
 	unix.SYS_PROCESS_VM_READV:  processVMReadSelectors,
 	unix.SYS_PROCESS_VM_WRITEV: processVMWriteSelectors,
 	unix.SYS_PTRACE:            ptraceSelectors,
 	unix.SYS_RENAME:            renameSelectors,
+	unix.SYS_RMDIR:             rmdirSelectors,
+	unix.SYS_SYMLINK:           symlinkSelectors,
 	unix.SYS_UNLINK:            unlinkSelectors,
 }
 
@@ -125,17 +139,23 @@ func MapSpecEditors() (map[string]ebpf.MapSpecEditor, error) {
 	}, nil
 }
 
-// ExcludedFunctions returns the eBPF functions that hook a function the kernel
-// was built without. Attempting to load them would fail.
+// ExcludedFunctions returns the eBPF functions whose hook the kernel was built
+// without. Attempting to load them would fail. Only the functions that the
+// selectors can do without are considered.
 func ExcludedFunctions() ([]string, error) {
-	var hooks []string
-	for _, p := range All() {
-		// the hooks go by the name of the kernel function
-		if strings.HasPrefix(p.EBPFFuncName, "security_") {
-			hooks = append(hooks, p.EBPFFuncName)
+	optional := make(map[string]struct{})
+	for _, fn := range selectors {
+		for _, s := range fn() {
+			if _, ok := s.(*ebpf.BestEffort); !ok {
+				continue
+			}
+			for _, id := range s.Pairs() {
+				optional[id.EBPFFuncName] = struct{}{}
+			}
 		}
 	}
-	return kernel.MissingFunctions(hooks...)
+	// the functions go by the name of the hook
+	return kernel.MissingHooks(slices.Sorted(maps.Keys(optional))...)
 }
 
 // pair returns the identification pair of a function that has a single probe.
