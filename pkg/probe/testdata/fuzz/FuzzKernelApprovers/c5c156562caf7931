@@ -1,0 +1,7 @@
+go test fuzz v1
+byte('>')
+byte('C')
+byte('\x06')
+string("P")
+string("0")
+int64(12)

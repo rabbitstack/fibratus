@@ -2,6 +2,7 @@
  * accept.bpf.c -- accept and accept4 syscalls
  */
 
+#include <helpers/approver.h>
 #include <helpers/arena.h>
 #include <helpers/common.h>
 #include <helpers/sock.h>
@@ -11,12 +12,13 @@ static __always_inline int submit_accept(const struct syscall *sc, u32 flags)
 {
   s32 fd                = sock__arg(sc, 0);
   struct endpoint local = {}, remote = {};
+  struct approval approval;
   struct arena *arena;
   struct sock *sk;
   u16 family = 0;
+  u32 pos;
 
-  arena = arena__get(EVT_ACCEPT);
-  if (!arena)
+  if (!approval__begin(&approval, EVT_ACCEPT, sc->ret))
     return 0;
 
   /*
@@ -26,6 +28,13 @@ static __always_inline int submit_accept(const struct syscall *sc, u32 flags)
   sk = extract__sock(extract__file(sc->task, sc->ret >= 0 ? sc->ret : fd));
   if (sk)
     family = sock__endpoints(sk, &local, &remote);
+  if (!approval__check_number(&approval, ATTR_NET_FAMILY, family)
+      || !approval__check_number(&approval, ATTR_NET_DPORT, local.port)
+      || !approval__check_number(&approval, ATTR_NET_SPORT, remote.port))
+    return 0;
+  arena = arena__get(EVT_ACCEPT);
+  if (!arena)
+    return 0;
 
   /* === Parameter 1: sock_family ========================================== */
   arena__store_u16_param(arena, family);
@@ -37,7 +46,10 @@ static __always_inline int submit_accept(const struct syscall *sc, u32 flags)
   arena__store_endpoint_params(arena, family, &remote);
 
   /* === Parameter 6: sock_path ============================================ */
+  pos = arena__pos(arena);
   arena__store_unix_path_param(arena, family == AF_UNIX ? sk : NULL, NULL, 0);
+  if (!approval__check_str(&approval, ATTR_NET_UNIX_PATH, arena, pos))
+    return 0;
 
   /* === Parameter 7: fd =================================================== */
   arena__store_s32_param(arena, fd);

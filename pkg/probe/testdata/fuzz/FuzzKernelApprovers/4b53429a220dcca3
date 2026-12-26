@@ -1,0 +1,7 @@
+go test fuzz v1
+byte('\x03')
+byte('\x04')
+byte('\a')
+string("")
+string("0")
+int64(94)

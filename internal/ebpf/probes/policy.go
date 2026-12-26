@@ -22,14 +22,22 @@ package probes
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
+	cebpf "github.com/cilium/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf"
+	"github.com/rabbitstack/fibratus/internal/ebpf/approver"
 	"golang.org/x/sys/unix"
 )
 
-// policiesMap holds the policy of every event type.
-const policiesMap = "policies"
+const (
+	// policiesMap holds the policy of every event type.
+	policiesMap = "policies"
+	// approversMap holds the map with the table the programs evaluate the approvers
+	// with.
+	approversMap = "approvers"
+)
 
 // policy tells the programs what to do with the events of a type. It mirrors enum
 // event_policy in the C source.
@@ -43,33 +51,52 @@ const (
 	policyState
 	// policyPass reports the events.
 	policyPass
+	// policyFilter reports the events that an approver is in favor of.
+	policyFilter
 )
 
 // stateTypes are the types of the events the process state depends on. They mirror
 // is_state_event in the C source.
 var stateTypes = []uint16{unix.SYS_CLONE, unix.SYS_EXECVE, unix.SYS_EXIT, unix.SYS_EXIT_GROUP, unix.SYS_CHDIR}
 
-// Enable makes the programs report the events of the given types. All other events
-// are dropped in the kernel, except for the ones the process state depends on. The
-// manager has to be initialized. If it is already running, the programs that aren't
-// needed anymore are detached.
-func Enable(m *ebpf.Manager, eventTypes ...uint16) error {
+// Enable makes the programs report the events of the given types that any of their
+// approvers is in favor of, or all events of a type without approvers. All other
+// events are dropped in the kernel, except for the ones the process state depends on.
+// The manager has to be initialized. If it is already running, the programs that
+// aren't needed anymore are detached.
+func Enable(m *ebpf.Manager, events map[uint16][]approver.Approver) error {
 	policies, err := m.GetMap(policiesMap)
 	if err != nil {
 		return err
 	}
+	table, err := approver.Compile(events)
+	if err != nil {
+		return err
+	}
+	// The table goes first, because the new policies rely on it. The types it has no
+	// approvers for pass the filter, so the old policies do no harm until then.
+	err = m.ReplaceInnerMap(approversMap, 0, func(inner *cebpf.Map) error {
+		return inner.Put(uint32(0), table)
+	})
+	if err != nil {
+		return fmt.Errorf("setting approvers: %w", err)
+	}
 	for typ := range selectors {
-		if err := policies.Put(uint32(typ), policyOf(typ, eventTypes)); err != nil {
+		_, enabled := events[typ]
+		filtered := table.Filters[typ].Approvers != 0
+		if err := policies.Put(uint32(typ), policyOf(typ, enabled, filtered)); err != nil {
 			return fmt.Errorf("setting policy of event type %d: %w", typ, err)
 		}
 	}
-	return m.UpdateActivatedProbes(selectorsOf(eventTypes...))
+	return m.UpdateActivatedProbes(selectorsOf(slices.Collect(maps.Keys(events))...))
 }
 
-// policyOf returns the policy of the type if the given ones are enabled.
-func policyOf(typ uint16, enabled []uint16) policy {
+// policyOf returns the policy of the type.
+func policyOf(typ uint16, enabled, filtered bool) policy {
 	switch {
-	case slices.Contains(enabled, typ):
+	case enabled && filtered:
+		return policyFilter
+	case enabled:
 		return policyPass
 	case slices.Contains(stateTypes, typ):
 		return policyState

@@ -1,0 +1,7 @@
+go test fuzz v1
+byte('9')
+byte('p')
+byte('\\')
+string("\xc30")
+string("\xb50")
+int64(-74)

@@ -21,7 +21,10 @@
 package ebpf
 
 import (
+	"errors"
+	"os"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/cilium/ebpf"
@@ -94,6 +97,81 @@ func TestManagerStartFailure(t *testing.T) {
 	assert.True(t, m.IsRunning(pair("", "good")))
 	assert.False(t, m.IsRunning(pair("", "bad")))
 	require.NoError(t, m.Start(), "starting twice has no effect")
+}
+
+func TestManagerMaps(t *testing.T) {
+	m := &Manager{}
+	editors := map[string]MapSpecEditor{"table": func(spec *ebpf.MapSpec) { spec.MaxEntries = 42 }}
+	startManager(t, m, testSpec(), Options{MapSpecEditors: editors})
+
+	table, err := m.GetMap("table")
+	require.NoError(t, err)
+	assert.Equal(t, uint32(42), table.MaxEntries())
+	_, err = m.GetMap("missing")
+	require.ErrorContains(t, err, "unknown eBPF map")
+}
+
+func TestReplaceInnerMap(t *testing.T) {
+	spec := testSpec()
+	spec.Maps["outer"] = &ebpf.MapSpec{
+		Type: ebpf.ArrayOfMaps, KeySize: 4, ValueSize: 4, MaxEntries: 2, InnerMap: spec.Maps["table"].Copy(),
+	}
+	m := &Manager{}
+	startManager(t, m, spec, Options{})
+	outer, err := m.GetMap("outer")
+	require.NoError(t, err)
+
+	fill := func(value uint64) func(*ebpf.Map) error {
+		return func(inner *ebpf.Map) error { return inner.Put(uint32(0), value) }
+	}
+	content := func(key uint32) (value uint64) {
+		var inner *ebpf.Map
+		require.NoError(t, outer.Lookup(key, &inner))
+		defer inner.Close()
+		require.NoError(t, inner.Lookup(uint32(0), &value))
+		return value
+	}
+	installed := func(key uint32) ebpf.MapID {
+		var id ebpf.MapID
+		require.NoError(t, outer.Lookup(key, &id))
+		return id
+	}
+	exists := func(id ebpf.MapID) bool {
+		inner, err := ebpf.NewMapFromID(id)
+		if err != nil {
+			require.ErrorIs(t, err, os.ErrNotExist)
+			return false
+		}
+		return assert.NoError(t, inner.Close())
+	}
+
+	require.NoError(t, m.ReplaceInnerMap("outer", 0, fill(1)))
+	require.NoError(t, m.ReplaceInnerMap("outer", 1, fill(2)))
+	assert.Equal(t, []uint64{1, 2}, []uint64{content(0), content(1)})
+
+	first := installed(0)
+	errFill := errors.New("no content")
+	require.ErrorIs(t, m.ReplaceInnerMap("outer", 0, func(*ebpf.Map) error { return errFill }), errFill)
+	require.Error(t, m.ReplaceInnerMap("outer", 2, fill(3)), "there is no such slot")
+	assert.Equal(t, first, installed(0))
+
+	require.NoError(t, m.ReplaceInnerMap("outer", 0, fill(4)))
+	assert.Equal(t, []uint64{4, 2}, []uint64{content(0), content(1)})
+	assert.False(t, exists(first), "the old map is released")
+
+	// Programs may still use a map that has just left its slot, and old kernels don't
+	// wait for them.
+	second := installed(0)
+	require.NoError(t, outer.Delete(uint32(0)))
+	assert.True(t, exists(second), "the manager keeps the map until it is replaced")
+	require.NoError(t, m.ReplaceInnerMap("outer", 0, fill(5)))
+	assert.False(t, exists(second))
+
+	last := installed(0)
+	require.ErrorContains(t, m.ReplaceInnerMap("missing", 0, fill(6)), "unknown eBPF map")
+	require.ErrorContains(t, m.ReplaceInnerMap("table", 0, fill(6)), "doesn't hold other maps")
+	require.NoError(t, m.Close())
+	assert.Eventually(t, func() bool { return !exists(last) }, 5*time.Second, 10*time.Millisecond)
 }
 
 func TestRunProgram(t *testing.T) {

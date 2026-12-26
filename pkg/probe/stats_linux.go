@@ -46,6 +46,10 @@ type Stats struct {
 	ProcessResyncs  atomic.Uint64 // scans merged into the state to make up for lost records
 
 	Stream StreamStats
+
+	// Approvers is what the programs did to the events of each type that rules may
+	// narrow down. It has no entries without a rule set.
+	Approvers atomic.Pointer[map[string]ApproverStats]
 }
 
 // StreamStats represents the statistics of the ring buffer and of the programs that
@@ -91,8 +95,20 @@ func (s *StreamStats) snapshot() StreamStatsJSON {
 	}
 }
 
+// ApproverStats tells what became of the events of a type.
+type ApproverStats struct {
+	Approvals  uint64 `json:"approvals"`
+	Rejections uint64 `json:"rejections"`
+	// AcceptAllRule is the rule that keeps the events from being narrowed down.
+	AcceptAllRule string `json:"accept.all.rule,omitempty"`
+}
+
 // MarshalJSON encodes a snapshot of the counters.
 func (s *Stats) MarshalJSON() ([]byte, error) {
+	var approvers map[string]ApproverStats
+	if a := s.Approvers.Load(); a != nil {
+		approvers = *a
+	}
 	return json.Marshal(struct {
 		EventsProcessed uint64 `json:"events.processed"`
 		EventsExcluded  uint64 `json:"events.excluded"`
@@ -103,6 +119,8 @@ func (s *Stats) MarshalJSON() ([]byte, error) {
 		ProcessResyncs  uint64 `json:"process.resyncs"`
 
 		Stream StreamStatsJSON `json:"stream"`
+
+		Approver map[string]ApproverStats `json:"approver,omitempty"`
 	}{
 		EventsProcessed: s.EventsProcessed.Load(),
 		EventsExcluded:  s.EventsExcluded.Load(),
@@ -111,6 +129,7 @@ func (s *Stats) MarshalJSON() ([]byte, error) {
 		ProcessesMissed: s.ProcessesMissed.Load(),
 		ProcessResyncs:  s.ProcessResyncs.Load(),
 		Stream:          s.Stream.snapshot(),
+		Approver:        approvers,
 	})
 }
 

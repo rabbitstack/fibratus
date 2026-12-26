@@ -184,11 +184,20 @@ func excludedFunctions() ([]string, error) {
 }
 
 // excludedKfuncs returns the functions that control preemption if the kernel lacks
-// any of them, because they only work together.
+// any of them, because they only work together. The verifier of Linux 6.14 also
+// rejects calls of global functions as long as preemption is disabled. The later ones
+// keep track of the functions that may sleep instead.
 func excludedKfuncs() ([]string, error) {
 	missing, err := kernel.MissingSymbols(preemptKfuncs...)
-	if err != nil || len(missing) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	allowsCalls, err := kernel.HasStructMember("bpf_subprog_info", "might_sleep")
+	if err != nil {
+		return nil, err
+	}
+	if len(missing) == 0 && allowsCalls {
+		return nil, nil
 	}
 	return preemptKfuncs, nil
 }

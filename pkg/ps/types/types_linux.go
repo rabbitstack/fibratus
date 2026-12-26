@@ -102,8 +102,9 @@ type PS struct {
 	// the only part of the state that changes. The clones share it.
 	Threads *Threads `json:"-"`
 
-	// Mmaps contains the files mapped into the memory of the process, including
-	// shared objects.
+	// Mmaps contains files the process mapped into its memory, such as shared
+	// objects. Only the mmap events that a rule asks for reach the sensor, so the
+	// list may be incomplete or empty.
 	Mmaps []Mmap `json:"mmaps"`
 
 	// ExecID counts the programs executed by the process and its ancestors. It

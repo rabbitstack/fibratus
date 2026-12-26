@@ -5,6 +5,7 @@
  * verbatim, as interpreting them belongs in userspace.
  */
 
+#include <helpers/approver.h>
 #include <helpers/common.h>
 #include <helpers/ring.h>
 #include <helpers/syscall.h>
@@ -15,8 +16,13 @@
  */
 SYSCALL_EXIT(prctl, NR_PRCTL)
 {
+  const s32 option = syscall__arg(sc, 0);
+  struct approval approval;
   struct ring ring;
 
+  if (!approval__begin(&approval, EVT_PRCTL, sc->ret)
+      || !approval__check_number(&approval, ATTR_PRCTL_OPTION, option))
+    return 0;
   if (!ring__reserve_event(&ring,
                            sc->task,
                            EVT_PRCTL,
@@ -26,7 +32,7 @@ SYSCALL_EXIT(prctl, NR_PRCTL)
     return 0;
 
   /* === Parameter 1: prctl_option ========================================= */
-  ring__store_s32_param(&ring, syscall__arg(sc, 0));
+  ring__store_s32_param(&ring, option);
 
   /* === Parameter 2: prctl_arg2 =========================================== */
   ring__store_u64_param(&ring, syscall__arg(sc, 1));

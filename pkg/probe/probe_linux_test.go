@@ -236,13 +236,7 @@ func TestCloseRightAfterStartingPipeline(t *testing.T) {
 }
 
 func TestEnabledTypes(t *testing.T) {
-	enabled := func(p *Probe) []event.Type {
-		var types []event.Type
-		for _, typ := range p.enabledTypes() {
-			types = append(types, event.Type(typ))
-		}
-		return types
-	}
+	enabled := func(p *Probe) []event.Type { return p.enabledTypes(p.GetRuleSet()) }
 
 	t.Run("everything", func(t *testing.T) {
 		p, _ := newTestProbe(t, testConfig())

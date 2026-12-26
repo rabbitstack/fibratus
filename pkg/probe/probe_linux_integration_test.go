@@ -131,15 +131,21 @@ func testConfig() *config.Config {
 	return cfg
 }
 
-// applyRules applies the rule set built from the rule conditions to the probe.
-func applyRules(t *testing.T, p *Probe, conditions ...string) {
+// newRuleSet builds the rule set from the rule conditions.
+func newRuleSet(t *testing.T, conditions ...string) *rules.RuleSet {
 	t.Helper()
 	rs := rules.NewRuleSet(nil)
 	for i, cond := range conditions {
 		id := fmt.Sprintf("r%d", i)
 		require.NoError(t, rs.AddRule(&policy.RuleDef{ID: policy.RuleID(id), Name: id, Condition: cond}, nil))
 	}
-	require.NoError(t, p.ApplyRuleSet(rs))
+	return rs
+}
+
+// applyRules applies the rule set built from the rule conditions to the probe.
+func applyRules(t *testing.T, p *Probe, conditions ...string) {
+	t.Helper()
+	require.NoError(t, p.ApplyRuleSet(newRuleSet(t, conditions...)))
 }
 
 // startProbe loads the programs into the kernel and starts the probe, which delivers
@@ -1374,7 +1380,19 @@ os.rmdir(sys.argv[1] + "/dir")
 
 	assert.Equal(t, []event.Type{event.Mkdir, event.Exit}, observed())
 	applyRules(t, p, "evt.name in ('execve', 'rmdir')")
-	assert.Equal(t, []event.Type{event.Execve, event.Rmdir, event.Exit}, observed())
+	want := []event.Type{event.Execve, event.Rmdir, event.Exit}
+	assert.Equal(t, want, observed())
+
+	// there are no descriptors left for the approvers, so the rules stay as they are
+	current := p.GetRuleSet()
+	var limit unix.Rlimit
+	require.NoError(t, unix.Getrlimit(unix.RLIMIT_NOFILE, &limit))
+	require.NoError(t, unix.Setrlimit(unix.RLIMIT_NOFILE, &unix.Rlimit{Cur: 1, Max: limit.Max}))
+	err := p.ApplyRuleSet(newRuleSet(t, "evt.name = 'mkdir'"))
+	require.NoError(t, unix.Setrlimit(unix.RLIMIT_NOFILE, &limit))
+	require.ErrorIs(t, err, unix.EMFILE)
+	assert.Same(t, current, p.GetRuleSet())
+	assert.Equal(t, want, observed())
 }
 
 // A restart must not leak state across instances of the same probe.

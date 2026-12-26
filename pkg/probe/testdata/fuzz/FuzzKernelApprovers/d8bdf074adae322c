@@ -1,0 +1,7 @@
+go test fuzz v1
+byte('K')
+byte('0')
+byte('R')
+string("0.")
+string("0")
+int64(16)

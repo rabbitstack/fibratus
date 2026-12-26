@@ -112,6 +112,16 @@ type Manager struct {
 	state state
 	opts  Options
 	coll  *ebpf.Collection
+	// specs holds the definitions of the maps in coll.
+	specs map[string]*ebpf.MapSpec
+	// inner holds the maps ReplaceInnerMap has put into the maps in coll.
+	inner map[innerSlot]*ebpf.Map
+}
+
+// innerSlot is the place of a map within a map of maps.
+type innerSlot struct {
+	outer string
+	key   uint32
 }
 
 // Init parses the object file, verifies the programs and loads them into the
@@ -158,6 +168,8 @@ func (m *Manager) init(spec *ebpf.CollectionSpec, opts Options) error {
 	}
 	m.opts = opts
 	m.coll = coll
+	m.specs = spec.Maps
+	m.inner = make(map[innerSlot]*ebpf.Map)
 	m.state = initialized
 
 	return nil
@@ -335,7 +347,12 @@ func (m *Manager) close() error {
 		errs = append(errs, rb.close())
 	}
 	m.coll.Close()
+	for _, inner := range m.inner {
+		errs = append(errs, inner.Close())
+	}
 	m.coll = nil
+	m.specs = nil
+	m.inner = nil
 	m.state = reset
 
 	return errors.Join(errs...)
@@ -424,4 +441,41 @@ func (m *Manager) getMap(name string) (*ebpf.Map, error) {
 		return mp, nil
 	}
 	return nil, fmt.Errorf("unknown eBPF map %s", name)
+}
+
+// ReplaceInnerMap puts a new map into the slot of a map of maps after the function has
+// filled it. The programs see either the old or the new content, never a mix of both.
+// When it returns, they are done with the old map, unless they can sleep.
+func (m *Manager) ReplaceInnerMap(name string, key uint32, fill func(inner *ebpf.Map) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	outer, err := m.getMap(name)
+	if err != nil {
+		return err
+	}
+	// The kernel only accepts a map that is defined like the one in the object. Before
+	// 6.2, this includes the presence of type information.
+	spec := m.specs[name].InnerMap
+	if spec == nil {
+		return fmt.Errorf("eBPF map %s doesn't hold other maps", name)
+	}
+	inner, err := ebpf.NewMap(spec)
+	if err != nil {
+		return err
+	}
+	if err := fill(inner); err != nil {
+		return errors.Join(err, inner.Close())
+	}
+	if err := outer.Put(key, inner); err != nil {
+		return errors.Join(err, inner.Close())
+	}
+
+	// Kernels before 6.8 free a map as soon as nothing refers to it anymore, even if
+	// programs still read it. They are only done once the update has returned, so the
+	// map in the slot has to be kept open until then.
+	slot := innerSlot{outer: name, key: key}
+	old := m.inner[slot]
+	m.inner[slot] = inner
+
+	return old.Close()
 }

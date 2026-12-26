@@ -2,6 +2,7 @@
  * ptrace.bpf.c -- ptrace syscall
  */
 
+#include <helpers/approver.h>
 #include <helpers/common.h>
 #include <helpers/ring.h>
 #include <helpers/syscall.h>
@@ -9,8 +10,13 @@
 /* long ptrace(long request, pid_t pid, void *addr, void *data) */
 SYSCALL_EXIT(ptrace, NR_PTRACE)
 {
+  const s32 request = syscall__arg(sc, 0);
+  struct approval approval;
   struct ring ring;
 
+  if (!approval__begin(&approval, EVT_PTRACE, sc->ret)
+      || !approval__check_number(&approval, ATTR_PTRACE_REQUEST, request))
+    return 0;
   if (!ring__reserve_event(&ring,
                            sc->task,
                            EVT_PTRACE,
@@ -20,7 +26,7 @@ SYSCALL_EXIT(ptrace, NR_PTRACE)
     return 0;
 
   /* === Parameter 1: ptrace_request ======================================= */
-  ring__store_s32_param(&ring, syscall__arg(sc, 0));
+  ring__store_s32_param(&ring, request);
 
   /* === Parameter 2: target_pid =========================================== */
   ring__store_s32_param(&ring, syscall__arg(sc, 1));

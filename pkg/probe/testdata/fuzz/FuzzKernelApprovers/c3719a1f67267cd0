@@ -1,0 +1,7 @@
+go test fuzz v1
+byte('\x1c')
+byte('!')
+byte('\x00')
+string("443")
+string("0")
+int64(443)

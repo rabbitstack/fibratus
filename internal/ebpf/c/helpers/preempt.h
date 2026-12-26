@@ -13,7 +13,7 @@
  * priority.
  *
  * Tracepoints disabled preemption around the programs until 7.0. The hooks on
- * functions never did. Kernels since 6.14 let the programs do it on their own.
+ * functions never did. Kernels since 6.15 let the programs do it on their own.
  * Userspace removes the calls on older ones, see ExcludedKfuncs in manager.go.
  */
 

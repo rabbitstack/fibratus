@@ -125,29 +125,6 @@ func TestSelectors(t *testing.T) {
 	assert.Equal(t, declared, selected)
 }
 
-func TestPolicies(t *testing.T) {
-	enabled := []uint16{unix.SYS_EXECVE, unix.SYS_OPENAT}
-	for typ, want := range map[uint16]policy{
-		unix.SYS_OPENAT:     policyPass,
-		unix.SYS_EXECVE:     policyPass,
-		unix.SYS_CLONE:      policyState,
-		unix.SYS_CHDIR:      policyState,
-		unix.SYS_EXIT_GROUP: policyState,
-		unix.SYS_CONNECT:    policyDrop,
-	} {
-		assert.Equal(t, want, policyOf(typ, enabled), typ)
-	}
-
-	policies := loadObject(t).Maps[policiesMap]
-	require.NotNil(t, policies)
-	for typ := range selectors {
-		assert.Less(t, uint32(typ), policies.MaxEntries)
-	}
-	for _, typ := range stateTypes {
-		assert.Contains(t, selectors, typ)
-	}
-}
-
 func TestMapSpecEditors(t *testing.T) {
 	spec := loadObject(t)
 	editors, err := mapSpecEditors()

@@ -51,11 +51,17 @@ static __always_inline struct arena *arena__acquire(void)
  */
 static __always_inline struct arena *arena__get(enum event_type type)
 {
-  const enum event_policy policy = maps__admit(type);
+  const enum event_policy policy = maps__get_policy(type);
   struct arena *arena;
 
   if (policy == POLICY_DROP)
     return NULL;
+  /* an event that can still be rejected isn't lost yet */
+  if (policy != POLICY_FILTER && !maps__has_room(type))
+  {
+    stats__ringbuf_full(type);
+    return NULL;
+  }
   arena = arena__acquire();
   if (!arena)
     stats__arena_busy(type);
@@ -94,7 +100,7 @@ static __always_inline void arena__output(struct arena *arena,
                                           enum event_type type, u32 len)
 {
   barrier_var(len);
-  if (len > ARENA_SIZE
+  if (len > ARENA_SIZE || !maps__has_room(type)
       || bpf_ringbuf_output(&events,
                             arena->data,
                             len,

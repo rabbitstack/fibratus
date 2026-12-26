@@ -22,6 +22,7 @@ package probes
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
@@ -33,6 +34,7 @@ import (
 	"unsafe"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
+	"github.com/rabbitstack/fibratus/internal/ebpf/approver"
 	"github.com/rabbitstack/fibratus/internal/ebpf/bytecode"
 	"github.com/rabbitstack/fibratus/internal/ebpf/ebpftest"
 	"github.com/rabbitstack/fibratus/internal/ebpf/kernel"
@@ -44,8 +46,9 @@ import (
 // record is what the tests need to know about a raw record.
 type record struct {
 	ebpf.Header
-	task  ebpf.Task
-	image ebpftest.Image
+	task   ebpf.Task
+	params []byte
+	image  ebpftest.Image
 }
 
 // capture runs the programs and delivers what they report on a channel.
@@ -68,9 +71,19 @@ func startManager(tb testing.TB, ring ebpf.RingBufferOptions, reportSensor bool,
 	require.NoError(tb, m.Init(bytes.NewReader(bytecode.Probe), opts))
 	tb.Cleanup(func() { assert.NoError(tb, m.Close()) })
 	require.NoError(tb, m.RunProgram(IdentifySensor))
-	require.NoError(tb, Enable(m, types...))
+	require.NoError(tb, Enable(m, withoutApprovers(types...)))
 	require.NoError(tb, m.Start())
 	return m
+}
+
+// withoutApprovers returns the argument of Enable that lets all events of the given
+// types pass.
+func withoutApprovers(types ...uint16) map[uint16][]approver.Approver {
+	events := make(map[uint16][]approver.Approver, len(types))
+	for _, typ := range types {
+		events[typ] = nil
+	}
+	return events
 }
 
 func startCapture(t *testing.T, reportSensor bool, types ...uint16) *capture {
@@ -78,7 +91,8 @@ func startCapture(t *testing.T, reportSensor bool, types ...uint16) *capture {
 	c := &capture{records: make(chan record, 1<<16), errs: make(chan error, 64)}
 	c.manager = startManager(t, ebpf.RingBufferOptions{
 		RecordHandler: func(rec *ebpf.EventRecord) error {
-			r := record{Header: rec.Header, task: rec.Task}
+			params := rec.ReadBytes(ebpf.ParamsOffset, rec.Header.Len-ebpf.ParamsOffset)
+			r := record{Header: rec.Header, task: rec.Task, params: bytes.Clone(params)}
 			if rec.Header.Image != 0 {
 				r.image = ebpftest.DecodeImage(rec)
 			}
@@ -128,12 +142,17 @@ func calls(t *testing.T, types ...uint16) func(record) bool {
 	}
 }
 
-// createMemfd makes a syscall that the Go runtime never makes on its own.
-func createMemfd(t *testing.T) {
+// createMemfd makes a syscall that the Go runtime never makes on its own. It returns the
+// predicate of the record, which nobody else on the machine can satisfy.
+func createMemfd(t *testing.T) func(record) bool {
 	t.Helper()
-	fd, err := unix.MemfdCreate("", 0)
+	name := newMarker()
+	fd, err := unix.MemfdCreate(name, 0)
 	require.NoError(t, err)
 	require.NoError(t, unix.Close(fd))
+	return func(rec record) bool {
+		return rec.Type == unix.SYS_MEMFD_CREATE && bytes.HasPrefix(rec.params, []byte(name+"\x00"))
+	}
 }
 
 func TestTaskIterator(t *testing.T) {
@@ -231,7 +250,7 @@ func TestOnlySelectedSyscallsAreObserved(t *testing.T) {
 	createMemfd(t)
 	assert.Equal(t, uint16(unix.SYS_MEMFD_CREATE), c.await(t, "syscall", both).Type)
 
-	require.NoError(t, Enable(c.manager, unix.SYS_OPENAT))
+	require.NoError(t, Enable(c.manager, withoutApprovers(unix.SYS_OPENAT)))
 	createMemfd(t)
 	open()
 	assert.Equal(t, uint16(unix.SYS_OPENAT), c.await(t, "syscall", both).Type)
@@ -247,7 +266,7 @@ func TestStateEvents(t *testing.T) {
 	c := startCapture(t, false)
 
 	for _, enabled := range [][]uint16{nil, {unix.SYS_EXECVE}, {unix.SYS_EXIT_GROUP, unix.SYS_CLONE}} {
-		require.NoError(t, Enable(c.manager, enabled...))
+		require.NoError(t, Enable(c.manager, withoutApprovers(enabled...)))
 		marker := newMarker()
 		require.NoError(t, exec.Command("true", marker).Run())
 
@@ -279,10 +298,9 @@ func TestStateEvents(t *testing.T) {
 func TestSyscallsOfSensorAreNotObserved(t *testing.T) {
 	c := startCapture(t, false, unix.SYS_MEMFD_CREATE)
 
-	createMemfd(t)
+	own := createMemfd(t)
 	marker := newMarker()
 	require.NoError(t, exec.Command("true", marker).Run())
-	own := calls(t, unix.SYS_MEMFD_CREATE)
 	c.await(t, "exec", func(rec record) bool {
 		assert.False(t, own(rec))
 		return executes(marker)(rec)
@@ -313,13 +331,13 @@ func TestCloseDrainsRingBuffer(t *testing.T) {
 // BenchmarkSyscallOverhead measures how much the programs slow down the syscalls
 // of a workload, depending on whether somebody is interested in them.
 func BenchmarkSyscallOverhead(b *testing.B) {
-	path, err := unix.BytePtrFromString("/usr/lib/os-release")
+	file, err := unix.BytePtrFromString("/usr/lib/os-release")
 	require.NoError(b, err)
 	calls := map[string]func(){
 		"getppid": func() { _, _, _ = syscall.RawSyscall(unix.SYS_GETPPID, 0, 0, 0) },
 		"open+close": func() {
 			cwd := unix.AT_FDCWD
-			fd, _, _ := syscall.RawSyscall6(unix.SYS_OPENAT, uintptr(cwd), uintptr(unsafe.Pointer(path)), unix.O_RDONLY, 0, 0, 0)
+			fd, _, _ := syscall.RawSyscall6(unix.SYS_OPENAT, uintptr(cwd), uintptr(unsafe.Pointer(file)), unix.O_RDONLY, 0, 0, 0)
 			_, _, _ = syscall.RawSyscall(unix.SYS_CLOSE, fd, 0, 0)
 		},
 	}
@@ -333,11 +351,37 @@ func BenchmarkSyscallOverhead(b *testing.B) {
 		}
 	}
 
+	// the approvers of 100 rules, one of which may be interested in the file
+	approvers := func(last approver.Condition) map[uint16][]approver.Approver {
+		var approvers []approver.Approver
+		for i := range 99 {
+			pattern := fmt.Sprintf("/home/*/.config/app%d/*", i)
+			approvers = append(approvers, approver.Approver{{Attribute: approver.FilePath, Values: approver.Strings{{Text: pattern}}}})
+		}
+		return map[uint16][]approver.Approver{unix.SYS_OPENAT: append(approvers, approver.Approver{last})}
+	}
+	path := func(p string) approver.Condition {
+		return approver.Condition{Attribute: approver.FilePath, Values: approver.Strings{{Text: p}}}
+	}
+	var truncates approver.Flags
+	truncates.Accept(1, unix.O_TRUNC>>8)
+	flags := approver.Condition{Attribute: approver.FileFlags, Values: truncates}
+
 	b.Run("detached", run)
-	for name, typ := range map[string]uint16{"attached": unix.SYS_KILL, "reported": unix.SYS_OPENAT} {
-		b.Run(name, func(b *testing.B) {
+	for _, bb := range []struct {
+		name   string
+		events map[uint16][]approver.Approver
+	}{
+		{"attached", withoutApprovers(unix.SYS_KILL)},
+		{"reported", withoutApprovers(unix.SYS_OPENAT)},
+		{"approved", approvers(path("*/os-release"))},
+		{"rejected-by-path", approvers(path("*/passwd"))},
+		{"rejected-by-flags", map[uint16][]approver.Approver{unix.SYS_OPENAT: {{flags}}}},
+	} {
+		b.Run(bb.name, func(b *testing.B) {
 			handler := ebpf.RingBufferOptions{RecordHandler: func(*ebpf.EventRecord) error { return nil }}
-			m := startManager(b, handler, true, typ)
+			m := startManager(b, handler, true)
+			require.NoError(b, Enable(m, bb.events))
 			run(b)
 			stats, err := m.Stats()
 			require.NoError(b, err)

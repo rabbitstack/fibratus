@@ -2,6 +2,7 @@
  * rename.bpf.c -- rename, renameat and renameat2 syscalls
  */
 
+#include <helpers/approver.h>
 #include <helpers/arena.h>
 #include <helpers/common.h>
 #include <helpers/path.h>
@@ -13,18 +14,31 @@ static __always_inline int submit_rename(const struct syscall *sc,
                                          s32 new_dirfd, u64 new_path,
                                          u32 flags)
 {
-  struct arena *arena = arena__get(EVT_RENAME);
+  struct approval approval;
+  struct arena *arena;
+  u32 pos;
 
+  if (!approval__begin(&approval, EVT_RENAME, sc->ret))
+    goto out;
+  arena = arena__get(EVT_RENAME);
   if (!arena)
     goto out;
 
   /* === Parameter 1: file_path ============================================ */
   if (!arena__store_pending_param(arena, PENDING_PATH))
     arena__store_path_at_param(arena, sc->task, old_dirfd, old_path, 0);
+  if (!approval__check_str(&approval,
+                           ATTR_FILE_PATH,
+                           arena,
+                           RECORD_PREFIX_LEN))
+    goto out;
 
   /* === Parameter 2: file_new_path ======================================== */
+  pos = arena__pos(arena);
   if (!arena__store_pending_param(arena, PENDING_NEW_PATH))
     arena__store_path_at_param(arena, sc->task, new_dirfd, new_path, 0);
+  if (!approval__check_str(&approval, ATTR_FILE_PATH_TARGET, arena, pos))
+    goto out;
 
   /* === Parameter 3: dirfd ================================================ */
   arena__store_s32_param(arena, old_dirfd);

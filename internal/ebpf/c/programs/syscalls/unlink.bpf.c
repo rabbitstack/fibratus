@@ -2,6 +2,7 @@
  * unlink.bpf.c -- unlink, unlinkat and rmdir syscalls
  */
 
+#include <helpers/approver.h>
 #include <helpers/arena.h>
 #include <helpers/common.h>
 #include <helpers/path.h>
@@ -12,14 +13,23 @@ static __always_inline int submit_unlink(const struct syscall *sc,
                                          enum event_type type, s32 dirfd,
                                          u64 path)
 {
-  struct arena *arena = arena__get(type);
+  struct approval approval;
+  struct arena *arena;
 
+  if (!approval__begin(&approval, type, sc->ret))
+    goto out;
+  arena = arena__get(type);
   if (!arena)
     goto out;
 
   /* === Parameter 1: file_path ============================================ */
   if (!arena__store_pending_param(arena, PENDING_PATH))
     arena__store_path_at_param(arena, sc->task, dirfd, path, 0);
+  if (!approval__check_str(&approval,
+                           ATTR_FILE_PATH,
+                           arena,
+                           RECORD_PREFIX_LEN))
+    goto out;
 
   /* === Parameter 2: dirfd ================================================ */
   arena__store_s32_param(arena, dirfd);

@@ -1,0 +1,7 @@
+go test fuzz v1
+byte('´')
+byte('©')
+byte('#')
+string("0")
+string(" ")
+int64(-10)

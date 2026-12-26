@@ -1,0 +1,7 @@
+go test fuzz v1
+byte('C')
+byte('\x01')
+byte('1')
+string("I")
+string("\xcb")
+int64(-8)

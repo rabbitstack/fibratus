@@ -134,6 +134,7 @@ func TestManagerBeforeInit(t *testing.T) {
 	require.ErrorIs(t, m.UpdateActivatedProbes(nil), ErrNotInitialized)
 	_, err := m.GetMap("table")
 	require.ErrorIs(t, err, ErrNotInitialized)
+	require.ErrorIs(t, m.ReplaceInnerMap("table", 0, nil), ErrNotInitialized)
 	_, err = m.Stats()
 	require.ErrorIs(t, err, ErrNotInitialized)
 	require.ErrorIs(t, m.RunProgram(pair("", "iter")), ErrNotInitialized)

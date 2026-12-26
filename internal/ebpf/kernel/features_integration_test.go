@@ -35,6 +35,21 @@ func TestRequirementsAreMet(t *testing.T) {
 	require.NoError(t, CheckRequirements())
 }
 
+func TestHasStructMember(t *testing.T) {
+	for _, tt := range []struct {
+		name, member string
+		want         bool
+	}{
+		{"task_struct", "group_leader", true},
+		{"task_struct", "no_such_member", false},
+		{"no_such_struct", "group_leader", false},
+	} {
+		ok, err := HasStructMember(tt.name, tt.member)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, ok, "%s.%s", tt.name, tt.member)
+	}
+}
+
 func TestMissingSymbols(t *testing.T) {
 	missing, err := MissingSymbols("no_such_function", "kern_path", "module_load")
 	require.NoError(t, err)

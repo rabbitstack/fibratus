@@ -1,0 +1,7 @@
+go test fuzz v1
+byte('W')
+byte('\x02')
+byte('\x02')
+string("0")
+string("/")
+int64(0)

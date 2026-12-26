@@ -1,0 +1,7 @@
+go test fuzz v1
+byte('\x00')
+byte('\x01')
+byte('2')
+string("P")
+string("0")
+int64(-39)

@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
@@ -96,6 +97,23 @@ func haveCopyFromUserTask() error {
 		return err
 	}
 	return prog.Close()
+}
+
+// HasStructMember reports whether a structure of the kernel has the given member. It
+// serves the changes in behaviour that no function or tracepoint gives away.
+func HasStructMember(name, member string) (bool, error) {
+	spec, err := btf.LoadKernelSpec()
+	if err != nil {
+		return false, fmt.Errorf("loading kernel type information: %w", err)
+	}
+	var s *btf.Struct
+	if err := spec.TypeByName(name, &s); err != nil {
+		if errors.Is(err, btf.ErrNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("looking up struct %s: %w", name, err)
+	}
+	return slices.ContainsFunc(s.Members, func(m btf.Member) bool { return m.Name == member }), nil
 }
 
 // MissingSymbols returns the kernel functions and tracepoints that programs can

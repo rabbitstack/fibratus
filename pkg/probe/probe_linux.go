@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
+	"github.com/rabbitstack/fibratus/internal/ebpf/approver"
 	"github.com/rabbitstack/fibratus/internal/ebpf/bytecode"
 	"github.com/rabbitstack/fibratus/internal/ebpf/kernel"
 	"github.com/rabbitstack/fibratus/internal/ebpf/probes"
@@ -97,6 +98,8 @@ type Probe struct {
 
 	// enableMu makes sure that the last rule set wins if several are applied
 	enableMu sync.Mutex
+	// approvers are the ones in effect. There are none without a rule set.
+	approvers atomic.Pointer[rules.Approvers]
 
 	wg         sync.WaitGroup
 	ctx        context.Context
@@ -146,16 +149,17 @@ func (p *Probe) Init() error {
 	return nil
 }
 
-// ApplyRuleSet narrows the events down to the ones the rules refer to. If the probe
+// ApplyRuleSet narrows the events down to the ones the rules can match. If the probe
 // is running, the programs that the rules start or stop to need are attached and
-// detached. Otherwise, the rule set takes effect when the probe starts.
+// detached. Otherwise, the rule set takes effect when the probe starts. If it can't be
+// applied, the previous one stays in place.
 func (p *Probe) ApplyRuleSet(rs *rules.RuleSet) error {
-	p.rs.Store(rs)
-	err := p.enableEvents()
-	if errors.Is(err, ebpf.ErrNotInitialized) {
-		return nil
+	prev := p.rs.Swap(rs)
+	if err := p.enableEvents(); err != nil && !errors.Is(err, ebpf.ErrNotInitialized) {
+		p.rs.Store(prev)
+		return errors.Join(err, p.enableEvents())
 	}
-	return err
+	return nil
 }
 
 // enableEvents tells the kernel which events are wanted. It drops the other ones, so
@@ -163,15 +167,28 @@ func (p *Probe) ApplyRuleSet(rs *rules.RuleSet) error {
 func (p *Probe) enableEvents() error {
 	p.enableMu.Lock()
 	defer p.enableMu.Unlock()
-	return probes.Enable(p.manager, p.enabledTypes()...)
+	rs := p.rs.Load()
+	approvers := rs.GetApprovers()
+	events := make(map[uint16][]approver.Approver)
+	for _, t := range p.enabledTypes(rs) {
+		events[uint16(t)] = kernelApprovers(approvers, t)
+	}
+	if err := probes.Enable(p.manager, events); err != nil {
+		return err
+	}
+	p.approvers.Store(&approvers)
+	if rs != nil {
+		log.Infof("rule set applied. approvers: %s", approvers)
+	}
+	return nil
 }
 
 // enabledTypes returns the types of the events that are delivered to the handlers
 // and consumers. With a rule set, these are the ones the rules refer to. Otherwise,
 // the sensor forwards the events, and the configuration tells which to leave out.
-func (p *Probe) enabledTypes() []uint16 {
-	rs, cfg := p.rs.Load(), &p.config.EventSource
-	var types []uint16
+func (p *Probe) enabledTypes(rs *rules.RuleSet) []event.Type {
+	cfg := &p.config.EventSource
+	var types []event.Type
 	for _, t := range event.AllTypes() {
 		var disabled bool
 		switch t {
@@ -190,7 +207,7 @@ func (p *Probe) enabledTypes() []uint16 {
 			disabled = disabled || cfg.HasDropType(t)
 		}
 		if !disabled && !t.OnlyState() {
-			types = append(types, uint16(t))
+			types = append(types, t)
 		}
 	}
 	return types
@@ -304,7 +321,7 @@ func (p *Probe) monitor() {
 			return
 		case now := <-t.C:
 			p.clock.Sync()
-			stats, err := p.manager.Stats()
+			stats, err := p.sampleStats()
 			if errors.Is(err, ebpf.ErrNotInitialized) {
 				return // the probe is closing
 			}
@@ -312,7 +329,6 @@ func (p *Probe) monitor() {
 				p.report(err)
 				continue
 			}
-			p.stats.Stream.store(stats)
 
 			// a skipped run may have been about the process state too
 			lost := stats.StateLost + stats.Skipped
@@ -330,6 +346,21 @@ func (p *Probe) monitor() {
 			repaired = lost
 		}
 	}
+}
+
+// sampleStats reads the counters of the programs and mirrors them.
+func (p *Probe) sampleStats() (ebpf.Stats, error) {
+	stats, err := p.manager.Stats()
+	if err != nil {
+		return stats, err
+	}
+	approvers, err := p.approverStats()
+	if err != nil {
+		return stats, err
+	}
+	p.stats.Stream.store(stats)
+	p.stats.Approvers.Store(&approvers)
+	return stats, nil
 }
 
 // scan captures the state of the running processes. It is safe to call while

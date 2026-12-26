@@ -2,6 +2,7 @@
  * mmap.bpf.c -- mmap syscall
  */
 
+#include <helpers/approver.h>
 #include <helpers/arena.h>
 #include <helpers/common.h>
 #include <helpers/path.h>
@@ -56,10 +57,19 @@ static __always_inline void mmap__read_args(const struct syscall *sc,
 SYSCALL_EXIT(mmap, NR_MMAP)
 {
   struct file *file = NULL;
+  struct approval approval;
   struct mmap_args args;
   struct arena *arena;
 
   mmap__read_args(sc, &args);
+  if (!approval__begin(&approval, EVT_MMAP, sc->ret)
+      || !approval__check_flags(&approval, ATTR_MEM_PROTECTION, args.prot)
+      || !approval__check_flags(&approval, ATTR_MMAP_FLAGS, args.flags))
+    return 0;
+  arena = arena__get(EVT_MMAP);
+  if (!arena)
+    return 0;
+
   if (args.flags & MAP_ANONYMOUS)
     args.fd = -1; /* ignored by the kernel */
   else
@@ -71,12 +81,13 @@ SYSCALL_EXIT(mmap, NR_MMAP)
   if ((u64)sc->ret < (u64)-4095)
     args.addr = sc->ret;
 
-  arena = arena__get(EVT_MMAP);
-  if (!arena)
-    return 0;
-
   /* === Parameter 1: file_path ============================================ */
   arena__store_file_param(arena, file);
+  if (!approval__check_str(&approval,
+                           ATTR_FILE_PATH,
+                           arena,
+                           RECORD_PREFIX_LEN))
+    return 0;
 
   /* === Parameter 2: base_address ========================================= */
   arena__store_u64_param(arena, args.addr);

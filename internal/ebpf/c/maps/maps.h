@@ -5,6 +5,7 @@
 #include <definitions/vmlinux.h>
 // clang-format on
 #include <bpf/bpf_helpers.h>
+#include <definitions/approvers.h>
 #include <definitions/events.h>
 #include <helpers/common.h>
 
@@ -77,6 +78,7 @@ enum event_policy
   POLICY_DROP = 0, /* discard them before anything is collected */
   POLICY_STATE,    /* report them, but with EVT_FLAG_STATE */
   POLICY_PASS,     /* report them */
+  POLICY_FILTER,   /* report the ones that are approved */
 };
 
 struct
@@ -93,6 +95,60 @@ static __always_inline enum event_policy maps__get_policy(enum event_type type)
   const u8 *policy = bpf_map_lookup_elem(&policies, &key);
 
   return policy ? *policy : POLICY_DROP;
+}
+
+/* == approvers ========================================================== */
+
+/*
+ * The only slot holds the map with the current table. Userspace puts another
+ * map into it when the rules change, so the programs never see a mix of both.
+ * It is empty until userspace enables the first event types.
+ */
+struct approver_table_map
+{
+  __uint(type, BPF_MAP_TYPE_ARRAY);
+  __uint(max_entries, 1);
+  __type(key, u32);
+  __type(value, struct approver_table);
+};
+
+struct
+{
+  __uint(type, BPF_MAP_TYPE_ARRAY_OF_MAPS);
+  __uint(max_entries, 1);
+  __type(key, u32);
+  __array(values, struct approver_table_map);
+} approvers __weak SEC(".maps");
+
+static __always_inline const struct approver_table *maps__get_approvers(void)
+{
+  u32 key     = 0;
+  void *table = bpf_map_lookup_elem(&approvers, &key);
+
+  return table ? bpf_map_lookup_elem(table, &key) : NULL;
+}
+
+/* Counters by event type. Mirror every change in internal/ebpf/stats.go. */
+struct approver_stats
+{
+  u64 checked;
+  u64 rejected; /* how many of the checked events were dropped */
+};
+
+struct
+{
+  __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+  __uint(max_entries, MAX_EVENT_TYPE);
+  __type(key, u32);
+  __type(value, struct approver_stats);
+} approver_stats __weak SEC(".maps");
+
+static __always_inline struct approver_stats *
+maps__get_approver_stats(enum event_type type)
+{
+  u32 key = type;
+
+  return bpf_map_lookup_elem(&approver_stats, &key);
 }
 
 /* == arenas ============================================================= */
@@ -198,22 +254,6 @@ static __always_inline void stats__arena_busy(enum event_type type)
     s->state_lost++;
 }
 
-/* == admission ========================================================== */
-
-/*
- * Decides about an event before anything is collected. If there is no room for
- * it in the ring buffer, it is accounted for as lost and dropped as well.
- */
-static __always_inline enum event_policy maps__admit(enum event_type type)
-{
-  const enum event_policy policy = maps__get_policy(type);
-
-  if (policy == POLICY_DROP || maps__has_room(type))
-    return policy;
-  stats__ringbuf_full(type);
-  return POLICY_DROP;
-}
-
 /* == syscall table ====================================================== */
 
 /*
@@ -283,6 +323,15 @@ struct
   __type(key, u32);
   __type(value, struct pending_mount);
 } pending_mounts __weak SEC(".maps");
+
+/* == verifier =========================================================== */
+
+/*
+ * Always zero, but the verifier doesn't know that. A value it is added to is
+ * unknown to the verifier as well, which keeps it from following paths that
+ * differ in nothing but the value.
+ */
+u32 zero __weak;
 
 /* == sensor ============================================================= */
 

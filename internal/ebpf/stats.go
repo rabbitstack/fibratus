@@ -22,8 +22,13 @@ package ebpf
 
 import "fmt"
 
-// statsMap is the name of the map that holds the counters of the programs.
-const statsMap = "stats"
+const (
+	// statsMap is the name of the map that holds the counters of the programs.
+	statsMap = "stats"
+	// approverStatsMap is the name of the map that holds the counters of the
+	// approvers by event type.
+	approverStatsMap = "approver_stats"
+)
 
 // Stats tells what userspace didn't get to see. The counters only ever grow.
 type Stats struct {
@@ -49,6 +54,13 @@ type counters struct {
 	RingbufFull uint64
 	ArenaBusy   uint64
 	StateLost   uint64
+}
+
+// ApproverStats tells what became of the events of a type that has approvers. The
+// counters only ever grow. It mirrors struct approver_stats in c/maps/maps.h.
+type ApproverStats struct {
+	Checked  uint64 // events that were checked
+	Rejected uint64 // events that no approver was in favor of, so they were dropped
 }
 
 // Lost returns the number of lost records.
@@ -78,6 +90,26 @@ func (m *Manager) Stats() (Stats, error) {
 			return Stats{}, fmt.Errorf("reading statistics of eBPF function %s: %w", name, err)
 		}
 		stats.Skipped += s.RecursionMisses
+	}
+	return stats, nil
+}
+
+// ApproverStats reads the counters of the approvers of the event type.
+func (m *Manager) ApproverStats(eventType uint16) (ApproverStats, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	table, err := m.getMap(approverStatsMap)
+	if err != nil {
+		return ApproverStats{}, err
+	}
+	var perCPU []ApproverStats
+	if err := table.Lookup(uint32(eventType), &perCPU); err != nil {
+		return ApproverStats{}, fmt.Errorf("reading approver counters: %w", err)
+	}
+	var stats ApproverStats
+	for _, c := range perCPU {
+		stats.Checked += c.Checked
+		stats.Rejected += c.Rejected
 	}
 	return stats, nil
 }

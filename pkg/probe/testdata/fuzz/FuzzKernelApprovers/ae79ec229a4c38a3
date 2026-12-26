@@ -1,0 +1,7 @@
+go test fuzz v1
+byte('û')
+byte('\u008a')
+byte('<')
+string("0")
+string("7")
+int64(3)

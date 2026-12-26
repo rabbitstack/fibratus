@@ -2,6 +2,7 @@
  * dup.bpf.c -- dup, dup2 and dup3 syscalls, and what fcntl has in common
  */
 
+#include <helpers/approver.h>
 #include <helpers/arena.h>
 #include <helpers/common.h>
 #include <helpers/path.h>
@@ -11,14 +12,16 @@
 static __always_inline int submit_dup(const struct syscall *sc, u32 flags)
 {
   s32 fd                = syscall__arg(sc, 0);
+  s32 new_fd            = sc->ret >= 0 ? sc->ret : 0;
   struct endpoint local = {}, remote = {};
+  struct approval approval;
   struct arena *arena;
   struct file *file;
   struct sock *sk;
   u16 family = 0;
 
-  arena = arena__get(EVT_DUP);
-  if (!arena)
+  if (!approval__begin(&approval, EVT_DUP, sc->ret)
+      || !approval__check_number(&approval, ATTR_FD_TARGET, new_fd))
     return 0;
 
   /* another thread may have closed the original descriptor */
@@ -26,9 +29,19 @@ static __always_inline int submit_dup(const struct syscall *sc, u32 flags)
   sk   = extract__sock(file);
   if (sk)
     family = sock__endpoints(sk, &local, &remote);
+  if (!approval__check_number(&approval, ATTR_NET_FAMILY, family))
+    return 0;
+  arena = arena__get(EVT_DUP);
+  if (!arena)
+    return 0;
 
   /* === Parameter 1: file_path ============================================ */
   arena__store_file_param(arena, file);
+  if (!approval__check_str(&approval,
+                           ATTR_FILE_PATH,
+                           arena,
+                           RECORD_PREFIX_LEN))
+    return 0;
 
   /* === Parameter 2: fd =================================================== */
   arena__store_s32_param(arena, fd);

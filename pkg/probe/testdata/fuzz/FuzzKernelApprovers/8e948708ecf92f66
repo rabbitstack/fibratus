@@ -1,0 +1,7 @@
+go test fuzz v1
+byte('F')
+byte('.')
+byte('\x1e')
+string("K0")
+string("k0")
+int64(3)

@@ -1,0 +1,7 @@
+go test fuzz v1
+byte('9')
+byte('\n')
+byte('\v')
+string("*")
+string("0")
+int64(0)

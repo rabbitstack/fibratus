@@ -31,7 +31,7 @@ static __always_inline bool ring__reserve_event(struct ring *ring,
                                                 enum event_type type, u16 nr,
                                                 s64 ret, const u32 size)
 {
-  const enum event_policy policy = maps__admit(type);
+  const enum event_policy policy = maps__get_policy(type);
   const u32 len                  = RECORD_PREFIX_LEN + size;
   struct event_hdr *hdr;
 
@@ -39,7 +39,9 @@ static __always_inline bool ring__reserve_event(struct ring *ring,
     return false;
 
   ring->pos  = RECORD_PREFIX_LEN;
-  ring->data = bpf_ringbuf_reserve(&events, len, 0);
+  ring->data = NULL;
+  if (maps__has_room(type))
+    ring->data = bpf_ringbuf_reserve(&events, len, 0);
   if (!ring->data)
   {
     stats__ringbuf_full(type);
