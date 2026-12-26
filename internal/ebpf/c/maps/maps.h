@@ -45,6 +45,35 @@ static __always_inline u64 maps__wakeup_flags(u64 ts)
   return BPF_RB_FORCE_WAKEUP;
 }
 
+/* == event policies ===================================================== */
+
+/*
+ * What to do with the events of a type. Userspace sets the policies according
+ * to the rules and the configuration. The types it doesn't know are dropped.
+ */
+enum event_policy
+{
+  POLICY_DROP = 0, /* discard them before anything is collected */
+  POLICY_STATE,    /* report them, but with EVT_FLAG_STATE */
+  POLICY_PASS,     /* report them */
+};
+
+struct
+{
+  __uint(type, BPF_MAP_TYPE_ARRAY);
+  __uint(max_entries, MAX_EVENT_TYPE);
+  __type(key, u32);
+  __type(value, u8);
+} policies __weak SEC(".maps");
+
+static __always_inline enum event_policy maps__get_policy(enum event_type type)
+{
+  u32 key          = type;
+  const u8 *policy = bpf_map_lookup_elem(&policies, &key);
+
+  return policy ? *policy : POLICY_DROP;
+}
+
 /* == arenas ============================================================= */
 
 /*

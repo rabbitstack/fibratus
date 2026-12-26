@@ -103,12 +103,22 @@ func newTestProbe(t *testing.T, cfg *config.Config) (*Probe, *feed) {
 const second = uint64(time.Second)
 
 func newRecord(typ event.Type, pid, ppid uint32, start uint64, comm string, pars ...any) ebpftest.Record {
-	return ebpftest.Record{
+	r := ebpftest.Record{
 		Header: ebpf.Header{Type: uint16(typ), PID: pid, TID: pid, PPID: ppid},
 		Task:   ebpf.Task{StartBootTime: start},
 		Comm:   comm,
 		Params: pars,
 	}
+	if typ.OnlyState() {
+		return forState(r)
+	}
+	return r
+}
+
+// forState marks the record of an event that nobody but the process state needs.
+func forState(r ebpftest.Record) ebpftest.Record {
+	r.Header.Flags |= ebpf.FlagState
+	return r
 }
 
 func procRecord(pid, ppid uint32, start uint64, comm, exe, cwd string, args ...string) ebpftest.Record {
@@ -260,7 +270,9 @@ func TestEnabledTypes(t *testing.T) {
 	t.Run("narrowed by rules", func(t *testing.T) {
 		p, _ := newTestProbe(t, testConfig())
 		applyRules(t, p, "evt.name = 'connect'")
-		assert.ElementsMatch(t, []event.Type{event.Execve, event.Exit, event.Clone, event.Connect}, enabled(p))
+		assert.ElementsMatch(t, []event.Type{event.Exit, event.Connect}, enabled(p))
+		applyRules(t, p, "evt.name = 'execve'")
+		assert.ElementsMatch(t, []event.Type{event.Exit, event.Execve}, enabled(p))
 	})
 }
 
@@ -833,7 +845,6 @@ func TestCloseDeliversQueuedEvents(t *testing.T) {
 
 func TestEventExclusion(t *testing.T) {
 	cfg := testConfig()
-	cfg.EventSource.ExcludedEvents = []string{"clone", "prctl"}
 	cfg.EventSource.ExcludedProcesses = []string{"noisy"}
 	cfg.EventSource.Init()
 	p, f := newTestProbe(t, cfg)
@@ -842,8 +853,7 @@ func TestEventExclusion(t *testing.T) {
 
 	self := uint32(os.Getpid())
 	run(t, p, f,
-		forkRecord(testPID, 1, second, "quiet"),
-		newRecord(event.Prctl, testPID, 1, second, "quiet"),
+		forState(forkRecord(testPID, 1, second, "quiet")),
 		killRecord(testPID+1, second, "noisy"),
 		forkRecord(self, 1, second, "fibratus"),
 		killRecord(self, second, "fibratus"),
@@ -855,7 +865,7 @@ func TestEventExclusion(t *testing.T) {
 	require.Len(t, events, 1)
 	assert.Equal(t, event.Kill, events[0].Type)
 	assert.Equal(t, testPID, events[0].PID)
-	// excluded events still feed the state
+	// they still keep the state current
 	find(t, p, testPID)
 	find(t, p, self)
 }

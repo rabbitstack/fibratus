@@ -63,6 +63,9 @@ enum event_type
 
 _Static_assert(sizeof(enum event_type) == sizeof(u16), "event_type size");
 
+/* Exceeds the numbers of all events, apart from the ones of the iterator. */
+#define MAX_EVENT_TYPE 512
+
 enum event_flags
 {
   /* a parameter hit its size limit */
@@ -71,6 +74,8 @@ enum event_flags
   EVT_FLAG_UNREADABLE = 1 << 1,
   /* the caller spelled a path, so it may contain dots or symbolic links */
   EVT_FLAG_USER_PATH = 1 << 2,
+  /* nobody but the process state is interested in the event */
+  EVT_FLAG_STATE = 1 << 3,
 };
 
 /* First bytes of every record. */

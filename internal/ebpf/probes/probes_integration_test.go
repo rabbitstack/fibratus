@@ -67,13 +67,13 @@ func startManager(tb testing.TB, opts ebpf.RingBufferOptions, reportSensor bool,
 	excluded, err := ExcludedFunctions()
 	require.NoError(tb, err)
 	require.NoError(tb, m.Init(bytes.NewReader(bytecode.Probe), ebpf.Options{
-		ActivatedProbes:   Selectors(types...),
 		ExcludedFunctions: excluded,
 		Constants:         map[string]any{ReportSensor: reportSensor},
 		MapSpecEditors:    editors,
 	}))
 	tb.Cleanup(func() { assert.NoError(tb, m.Close()) })
 	require.NoError(tb, m.RunProgram(IdentifySensor))
+	require.NoError(tb, Enable(m, types...))
 	require.NoError(tb, m.Start())
 	return m
 }
@@ -236,7 +236,7 @@ func TestOnlySelectedSyscallsAreObserved(t *testing.T) {
 	createMemfd(t)
 	assert.Equal(t, uint16(unix.SYS_MEMFD_CREATE), c.await(t, "syscall", both).Type)
 
-	require.NoError(t, c.manager.UpdateActivatedProbes(Selectors(unix.SYS_OPENAT)))
+	require.NoError(t, Enable(c.manager, unix.SYS_OPENAT))
 	createMemfd(t)
 	open()
 	assert.Equal(t, uint16(unix.SYS_OPENAT), c.await(t, "syscall", both).Type)
@@ -244,6 +244,39 @@ func TestOnlySelectedSyscallsAreObserved(t *testing.T) {
 	stats, err := c.manager.Stats()
 	require.NoError(t, err)
 	assert.Zero(t, stats)
+}
+
+// The process state depends on events nobody may have asked for. They are reported
+// nevertheless, but marked.
+func TestStateEvents(t *testing.T) {
+	c := startCapture(t, false)
+
+	for _, enabled := range [][]uint16{nil, {unix.SYS_EXECVE}, {unix.SYS_EXIT_GROUP, unix.SYS_CLONE}} {
+		require.NoError(t, Enable(c.manager, enabled...))
+		marker := newMarker()
+		require.NoError(t, exec.Command("true", marker).Run())
+
+		var execve record
+		var seen []record
+		c.await(t, "exit", func(rec record) bool {
+			seen = append(seen, rec)
+			if executes(marker)(rec) {
+				execve = rec
+			}
+			return rec.Type == unix.SYS_EXIT_GROUP && rec.PID == execve.PID
+		})
+		state := make(map[uint16]bool)
+		for _, rec := range seen {
+			if rec.PID == execve.PID {
+				state[rec.Type] = rec.Flags&ebpf.FlagState != 0
+			}
+		}
+		assert.Equal(t, map[uint16]bool{
+			unix.SYS_CLONE:      !slices.Contains(enabled, unix.SYS_CLONE),
+			unix.SYS_EXECVE:     !slices.Contains(enabled, unix.SYS_EXECVE),
+			unix.SYS_EXIT_GROUP: !slices.Contains(enabled, unix.SYS_EXIT_GROUP),
+		}, state)
+	}
 }
 
 // The sensor makes syscalls to deliver the events. If they were reported, they

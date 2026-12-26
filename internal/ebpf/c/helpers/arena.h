@@ -46,15 +46,21 @@ static __always_inline struct arena *arena__acquire(void)
 
 /*
  * Returns an arena that is ready to accept the parameters of the event. It
- * must be handed to arena__submit_event() or arena__put(). Without an arena,
- * the event is lost and accounted for.
+ * must be handed to arena__submit_event() or arena__put(). There is none if
+ * the event is unwanted, or if it is lost for the lack of a free arena.
  */
 static __always_inline struct arena *arena__get(enum event_type type)
 {
-  struct arena *arena = arena__acquire();
+  const enum event_policy policy = maps__get_policy(type);
+  struct arena *arena;
 
+  if (policy == POLICY_DROP)
+    return NULL;
+  arena = arena__acquire();
   if (!arena)
     stats__arena_busy(type);
+  else if (policy == POLICY_STATE)
+    arena->flags = EVT_FLAG_STATE;
   return arena;
 }
 

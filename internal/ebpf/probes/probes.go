@@ -108,9 +108,9 @@ var selectors = map[uint16]func() []ebpf.ProbesSelector{
 	unix.SYS_UNLINK:            unlinkSelectors,
 }
 
-// Selectors returns the selectors of the probes that report the given event
+// selectorsOf returns the selectors of the probes that report the given event
 // types. The probes that keep the process state current are always part of them.
-func Selectors(eventTypes ...uint16) []ebpf.ProbesSelector {
+func selectorsOf(eventTypes ...uint16) []ebpf.ProbesSelector {
 	s := lifecycleSelectors()
 	for _, typ := range eventTypes {
 		if fn := selectors[typ]; fn != nil {

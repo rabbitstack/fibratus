@@ -45,6 +45,7 @@ func (e *Event) Parse(r *ebpf.EventRecord, clock *ebpf.Clock) error {
 	e.PID = r.Header.PID
 	e.Tid = r.Header.TID
 	e.CPU = r.Header.CPU
+	e.StateOnly = r.Header.Flags&ebpf.FlagState != 0
 	e.Timestamp = clock.Time(r.Header.Timestamp).UnixNano()
 	e.Params = e.Params.Init(typ)
 
@@ -100,5 +101,6 @@ func (e *Event) HasFile() bool {
 // descriptor can be one.
 func (e *Event) HasSocket() bool { return e.Category() == Network || e.Type == Dup }
 
-// IsState reports whether the event is used only for state management.
-func (e *Event) IsState() bool { return e.Type.OnlyState() }
+// IsState reports whether the event is used only for state management. Besides the
+// types that have no other purpose, that applies to the ones nobody asked for.
+func (e *Event) IsState() bool { return e.StateOnly }

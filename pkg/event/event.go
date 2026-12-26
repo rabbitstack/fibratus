@@ -80,6 +80,9 @@ type Event struct {
 
 	// CPU designates the processor logical core where the event was originated.
 	CPU uint16 `json:"cpu"`
+	// StateOnly tells that the event merely keeps the process state current. The
+	// handlers and consumers never get to see it.
+	StateOnly bool `json:"-"`
 
 	// Params stores the collection of event parameters.
 	Params Params `json:"-"`
@@ -123,6 +126,7 @@ func (e *Event) Reset() {
 	e.Num, e.Timestamp, e.Flags = 0, 0, 0
 	e.PID, e.Tid, e.CPU = 0, 0, 0
 	e.Type = 0
+	e.StateOnly = false
 
 	e.Callstack.Release()
 
@@ -149,7 +153,7 @@ func (e *Event) Clone() *Event {
 func (e *Event) CopyTo(c *Event) {
 	c.Num, c.Timestamp, c.Flags = e.Num, e.Timestamp, e.Flags
 	c.PID, c.Tid, c.CPU = e.PID, e.Tid, e.CPU
-	c.Type, c.PS = e.Type, e.PS
+	c.Type, c.StateOnly, c.PS = e.Type, e.StateOnly, e.PS
 
 	c.Params = append(c.Params[:0], e.Params...)
 	for i := range c.Params {

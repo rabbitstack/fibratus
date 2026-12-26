@@ -41,9 +41,11 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
+	"github.com/rabbitstack/fibratus/pkg/rules"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -102,17 +104,36 @@ func testConfig() *config.Config {
 	return cfg
 }
 
+// applyRules applies the rule set built from the rule conditions to the probe.
+func applyRules(t *testing.T, p *Probe, conditions ...string) {
+	t.Helper()
+	rs := rules.NewRuleSet(nil)
+	for i, cond := range conditions {
+		id := fmt.Sprintf("r%d", i)
+		require.NoError(t, rs.AddRule(&policy.RuleDef{ID: policy.RuleID(id), Name: id, Condition: cond}, nil))
+	}
+	require.NoError(t, p.ApplyRuleSet(rs))
+}
+
 // startProbe starts a probe on top of the real eBPF source. The test has to run
 // as root on a kernel offering BTF, ring buffers and task iterators.
 func startProbe(t *testing.T) (*Probe, *recorder) {
 	t.Helper()
+	return startProbeWith(t, testConfig())
+}
+
+func startProbeWith(t *testing.T, cfg *config.Config, rules ...string) (*Probe, *recorder) {
+	t.Helper()
 	if os.Geteuid() != 0 {
 		t.Skip("requires root")
 	}
-	p, err := New(context.Background(), ps.NewSnapshotter(), testConfig(), nil)
+	p, err := New(context.Background(), ps.NewSnapshotter(), cfg, nil)
 	require.NoError(t, err)
 	h := &recorder{}
 	p.AddEventHandler(h)
+	if len(rules) > 0 {
+		applyRules(t, p, rules...)
+	}
 	require.NoError(t, p.Init())
 	require.NoError(t, p.Start())
 	t.Cleanup(func() { assert.NoError(t, p.Close()) })
@@ -401,6 +422,63 @@ print(os.getpid(), flush=True)
 	exit := await(t, h, "exit", of(event.Exit, pid))
 	assert.Equal(t, int64(0), exit.Params.GetInt64ByName(params.ExitStatus))
 	assert.Nil(t, lookup(p, pid))
+}
+
+// The kernel drops the excluded events, apart from the ones the process state depends
+// on. Nobody else gets to see those.
+func TestProbeExcludedEvents(t *testing.T) {
+	cfg := testConfig()
+	excluded := []event.Type{event.Execve, event.Clone, event.Exit, event.Unlink}
+	for _, typ := range excluded {
+		cfg.EventSource.ExcludedEvents = append(cfg.EventSource.ExcludedEvents, typ.String())
+	}
+	cfg.EventSource.Init()
+	p, h := startProbeWith(t, cfg)
+
+	dir := t.TempDir()
+	pid := runPython(t, `
+os.chdir("/usr")
+dir = os.open(sys.argv[1], os.O_RDONLY)
+os.close(os.open("file", os.O_CREAT, dir_fd=dir))
+os.unlink("file", dir_fd=dir)
+os.mkdir("last", dir_fd=dir)
+os.rmdir("last", dir_fd=dir)
+`, dir)
+
+	rmdir := await(t, h, "rmdir", func(e *event.Event) bool {
+		return e.Type == event.Rmdir && e.GetParamAsString(params.FilePath) == filepath.Join(dir, "last")
+	})
+	assert.Contains(t, rmdir.PS.Exe, "python")
+	assert.Equal(t, "/usr", rmdir.PS.Cwd)
+	for _, e := range h.all() {
+		assert.NotContains(t, append(excluded, event.Chdir, event.ExitThread), e.Type)
+	}
+	assert.Eventually(t, func() bool { return lookup(p, pid) == nil }, 5*time.Second, 50*time.Millisecond)
+}
+
+// The kernel only reports what the rules refer to, even if they are replaced while the
+// probe is running. The exit of processes concerns the sequences too.
+func TestProbeApplyRuleSet(t *testing.T) {
+	p, h := startProbeWith(t, testConfig(), "evt.name = 'mkdir'")
+	dir := t.TempDir()
+	observed := func() []event.Type {
+		pid := runPython(t, `
+os.mkdir(sys.argv[1] + "/dir")
+os.rmdir(sys.argv[1] + "/dir")
+`, dir)
+		await(t, h, "exit", of(event.Exit, pid))
+		var types []event.Type
+		for _, e := range h.all() {
+			if pidOf(e) == pid {
+				types = append(types, e.Type)
+			}
+		}
+		return types
+	}
+
+	assert.Equal(t, []event.Type{event.Mkdir, event.Exit}, observed())
+	applyRules(t, p, "evt.name in ('execve', 'rmdir')")
+	assert.Equal(t, []event.Type{event.Execve, event.Rmdir, event.Exit}, observed())
 }
 
 // A restart must not leak state across instances of the same probe.

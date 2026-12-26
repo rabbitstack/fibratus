@@ -36,7 +36,7 @@ const (
 	RecordThread
 )
 
-// Flags that qualify the parameters of the record.
+// Flags that qualify the record.
 const (
 	// FlagTruncated is set when a parameter hit its size limit.
 	FlagTruncated uint16 = 1 << iota
@@ -46,6 +46,9 @@ const (
 	// contrast to the paths resolved by the kernel, it may contain dots, repeated
 	// slashes and symbolic links.
 	FlagUserPath
+	// FlagState is set when the event is only reported to keep the process state
+	// current.
+	FlagState
 )
 
 const (

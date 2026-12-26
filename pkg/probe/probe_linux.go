@@ -96,9 +96,8 @@ type Probe struct {
 	mapper   *ps.Mapper
 	pipeline *pipeline.Pipeline
 
-	// passTypes marks the event types that pass when the rule engine runs.
-	// It is nil in the forward mode.
-	passTypes atomic.Pointer[[event.MaxEvent]bool]
+	// enableMu makes sure that the last rule set wins if several are applied
+	enableMu sync.Mutex
 
 	wg         sync.WaitGroup
 	ctx        context.Context
@@ -115,9 +114,7 @@ type Probe struct {
 	repair atomic.Pointer[ps.Scan]
 }
 
-// Init prepares the probe to start. The events the kernel programs emit are the
-// ones enabled in the configuration, minus the ones no rule consumes if the rule
-// set is applied.
+// Init prepares the probe to start.
 func (p *Probe) Init() error {
 	if p.started.Load() {
 		return errors.New("probe: already started")
@@ -125,43 +122,31 @@ func (p *Probe) Init() error {
 	return nil
 }
 
-// ApplyRuleSet recomputes the enabled event types from the rule set. If the
-// probe is running, it attaches the programs of the event types the rules start
-// using and detaches the ones no rule needs anymore.
+// ApplyRuleSet narrows the events down to the ones the rules refer to. If the probe
+// is running, the programs that the rules start or stop to need are attached and
+// detached. Otherwise, the rule set takes effect when the probe starts.
 func (p *Probe) ApplyRuleSet(rs *rules.RuleSet) error {
-	pass := new([event.MaxEvent]bool)
-	for _, t := range event.AllTypes() {
-		pass[t] = rs.ContainsEventType(t) || isLifecycleType(t)
-	}
-	p.passTypes.Store(pass)
 	p.rs.Store(rs)
-
-	if !p.started.Load() {
+	err := p.enableEvents()
+	if errors.Is(err, ebpf.ErrNotInitialized) {
 		return nil
 	}
-	return p.manager.UpdateActivatedProbes(probes.Selectors(p.enabledTypes()...))
+	return err
 }
 
-// isDropped determines if the events of the type are dropped. When the rule
-// engine runs, only the enabled types pass. Otherwise, the sensor forwards the
-// events and the configuration tells which types are dropped.
-func (p *Probe) isDropped(t event.Type) bool {
-	pass := p.passTypes.Load()
-	if pass == nil {
-		return p.config.EventSource.HasDropType(t)
-	}
-	return !pass[t]
+// enableEvents tells the kernel which events are wanted. It drops the other ones, so
+// they don't have to be filtered in here.
+func (p *Probe) enableEvents() error {
+	p.enableMu.Lock()
+	defer p.enableMu.Unlock()
+	return probes.Enable(p.manager, p.enabledTypes()...)
 }
 
-// isLifecycleType reports whether the process state depends on the type.
-func isLifecycleType(t event.Type) bool {
-	return t == event.Execve || t == event.Clone || t == event.Exit
-}
-
-// enabledTypes returns the event types the kernel programs have to emit, apart
-// from what the process state needs.
+// enabledTypes returns the types of the events that are delivered to the handlers
+// and consumers. With a rule set, these are the ones the rules refer to. Otherwise,
+// the sensor forwards the events, and the configuration tells which to leave out.
 func (p *Probe) enabledTypes() []uint16 {
-	cfg := &p.config.EventSource
+	rs, cfg := p.rs.Load(), &p.config.EventSource
 	var types []uint16
 	for _, t := range event.AllTypes() {
 		var disabled bool
@@ -174,7 +159,13 @@ func (p *Probe) enabledTypes() []uint16 {
 		case event.Mmap, event.MemfdCreate, event.ProcessVMRead, event.ProcessVMWrite:
 			disabled = !cfg.EnableMemEvents
 		}
-		if !disabled && !t.OnlyState() && !p.isDropped(t) {
+		if rs != nil {
+			// the exit of a process ends the sequences it takes part in
+			disabled = disabled || !rs.ContainsEventType(t) && t != event.Exit
+		} else {
+			disabled = disabled || cfg.HasDropType(t)
+		}
+		if !disabled && !t.OnlyState() {
 			types = append(types, uint16(t))
 		}
 	}
@@ -209,7 +200,6 @@ func (p *Probe) start() error {
 		log.Warnf("kernel %s lacks the hooks of the eBPF functions %v", kernel.Host(), excluded)
 	}
 	err = p.manager.Init(bytes.NewReader(bytecode.Probe), ebpf.Options{
-		ActivatedProbes:   probes.Selectors(p.enabledTypes()...),
 		ExcludedFunctions: excluded,
 		Constants:         map[string]any{probes.ReportSensor: !event.DropCurrentProc},
 		MapSpecEditors:    editors,
@@ -219,6 +209,9 @@ func (p *Probe) start() error {
 	}
 	log.Infof("loaded eBPF programs on kernel %s", kernel.Host())
 	if err := p.manager.RunProgram(probes.IdentifySensor); err != nil {
+		return err
+	}
+	if err := p.enableEvents(); err != nil {
 		return err
 	}
 
@@ -353,16 +346,11 @@ func (p *Probe) resync() {
 }
 
 // ProcessEvent is the entry point for every record delivered by the eBPF
-// source. The record is either decoded and committed to the pipeline or
-// discarded. It is not retained. It must not be called concurrently.
+// source. The record is decoded and committed to the pipeline, but not retained.
+// The method must not be called concurrently.
 func (p *Probe) ProcessEvent(rec *ebpf.EventRecord) error {
-	t := event.Type(rec.Header.Type)
-	if !t.IsKnown() {
+	if !event.Type(rec.Header.Type).IsKnown() {
 		eventsUnknown.Add(1)
-		return nil
-	}
-	if !t.OnlyState() && !isLifecycleType(t) && p.isDropped(t) {
-		eventsExcluded.Add(1)
 		return nil
 	}
 
@@ -403,23 +391,16 @@ func (p *Probe) Handle(evt *event.Event) {
 		log.Infof("process state resynchronized: added=%d updated=%d removed=%d", added, updated, removed)
 	}
 
-	if evt.IsState() {
-		p.updateState(evt)
-		return
-	}
-
-	if !p.handleEvent(evt) {
+	if !p.updateState(evt) || evt.IsState() {
 		return
 	}
 	eventsProcessed.Add(1)
 
-	// Events the state depends on make it this far even if unwanted
-	if p.isDropped(evt.Type) ||
-		p.config.EventSource.HasDropProcess(evt.PS) ||
-		evt.IsDropped(p.config.IsCaptureSet()) {
+	if p.config.EventSource.HasDropProcess(evt.PS) || evt.IsDropped(p.config.IsCaptureSet()) {
 		eventsExcluded.Add(1)
 		return
 	}
+	setExecveParams(evt)
 
 	if err := p.sendEventToHandlers(evt); err != nil {
 		p.report(err)
@@ -437,44 +418,36 @@ func (p *Probe) report(err error) {
 	}
 }
 
-// updateState applies the changes carried by an event that is not surfaced.
-func (p *Probe) updateState(evt *event.Event) {
-	proc := p.findProcess(evt)
-	switch evt.Type {
-	case event.ExitThread:
-		p.psnap.RemoveThread(proc, evt.Tid)
-	case event.Chdir:
-		p.psnap.SetCwd(proc, evt.GetParamAsString(params.FilePath), p.clock.BootTime(evt.Time()))
-	}
-}
-
-// handleEvent applies the event to the process state and attaches the state to
-// the event. It reports false if the event must be discarded.
-func (p *Probe) handleEvent(evt *event.Event) bool {
+// updateState applies the event to the process state and attaches the state to the
+// event. It reports false if the event is a duplicate.
+func (p *Probe) updateState(evt *event.Event) bool {
 	switch {
 	case evt.Type == event.Execve && evt.PS != nil:
 		p.psnap.Exec(evt.PS)
+		return true
 	case evt.Type == event.Clone && evt.PS != nil:
 		p.psnap.Fork(evt.PS)
+		return true
 	case evt.Type == event.Exit:
 		proc, ok := p.psnap.Exit(evt.PID, evt.Params.GetUint64ByName(params.StartBootTime))
-		if !ok {
-			return false
-		}
 		if proc == nil {
 			proc = p.mapper.PartialProc(evt)
 		}
 		evt.PS = proc
-	default:
-		evt.PS = p.findProcess(evt)
-		switch {
-		case evt.IsCreateThread():
-			p.psnap.AddThread(evt.PS, evt.Tid)
-		case evt.IsMapFile():
-			evt.PS = p.psnap.AddMmap(evt.PS, p.mapper.Mmap(evt))
-		}
+		return ok
 	}
-	setExecveParams(evt)
+
+	evt.PS = p.findProcess(evt)
+	switch {
+	case evt.IsCreateThread():
+		p.psnap.AddThread(evt.PS, evt.Tid)
+	case evt.Type == event.ExitThread:
+		p.psnap.RemoveThread(evt.PS, evt.Tid)
+	case evt.Type == event.Chdir:
+		evt.PS = p.psnap.SetCwd(evt.PS, evt.GetParamAsString(params.FilePath), p.clock.BootTime(evt.Time()))
+	case evt.IsMapFile():
+		evt.PS = p.psnap.AddMmap(evt.PS, p.mapper.Mmap(evt))
+	}
 	return true
 }
 

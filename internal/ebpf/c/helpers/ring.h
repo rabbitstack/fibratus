@@ -22,15 +22,21 @@ struct ring
 
 /*
  * Reserves room for a record with the given size of the parameters and fills
- * in everything that precedes them. Returns false if the ring buffer is full.
- * The memory is not initialized, so all parameters have to be stored.
+ * in everything that precedes them. Returns false if the event is unwanted, or
+ * if it is lost because the ring buffer is full. The memory is not
+ * initialized, so all parameters have to be stored.
  */
 static __always_inline bool ring__reserve_event(struct ring *ring,
                                                 struct task_struct *task,
                                                 enum event_type type, u16 nr,
                                                 s64 ret, const u32 size)
 {
-  const u32 len = RECORD_PREFIX_LEN + size;
+  const enum event_policy policy = maps__get_policy(type);
+  const u32 len                  = RECORD_PREFIX_LEN + size;
+  struct event_hdr *hdr;
+
+  if (policy == POLICY_DROP)
+    return false;
 
   ring->pos  = RECORD_PREFIX_LEN;
   ring->data = bpf_ringbuf_reserve(&events, len, 0);
@@ -40,8 +46,11 @@ static __always_inline bool ring__reserve_event(struct ring *ring,
     return false;
   }
 
-  record__init_header(ring->data, task, type, nr, ret, len);
-  record__init_task(ring->data + sizeof(struct event_hdr), task);
+  hdr = ring->data;
+  record__init_header(hdr, task, type, nr, ret, len);
+  if (policy == POLICY_STATE)
+    hdr->flags = EVT_FLAG_STATE;
+  record__init_task(ring->data + sizeof(*hdr), task);
   return true;
 }
 
