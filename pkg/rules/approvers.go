@@ -189,12 +189,6 @@ type EventCaps struct {
 	Exempt func(leaves []*ast.BinaryExpr) bool
 }
 
-// inGroup places the type in the group named by the event type.
-func (c EventCaps) inGroup(t event.Type) EventCaps {
-	c.Group = t
-	return c
-}
-
 // scopeType returns the type that names the scopes of the event type.
 func (c EventCaps) scopeType(t event.Type) event.Type {
 	if c.Group == event.Unknown {

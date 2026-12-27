@@ -33,6 +33,12 @@ var (
 	procCaps = unscoped(field(fields.EvtArg, params.Exe))
 )
 
+// inGroup places the type in the group named by the event type.
+func (c EventCaps) inGroup(t event.Type) EventCaps {
+	c.Group = t
+	return c
+}
+
 // remoteExempt exempts the rules that only consume the remote thread opens. The event
 // source approves them without consulting the approvers, since the thread belongs
 // to another process (evt.pid != evt.arg[pid]).
