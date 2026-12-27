@@ -13,6 +13,7 @@
 #include <helpers/image.h>
 #include <helpers/preempt.h>
 #include <helpers/syscall.h>
+#include <helpers/task.h>
 
 SEC("tp_btf/sched_process_fork")
 int BPF_PROG(sched_process_fork, struct task_struct *parent,
@@ -52,7 +53,12 @@ int BPF_PROG(sched_process_fork, struct task_struct *parent,
   if (!is_thread)
     arena__store_image(arena, child, task, task, false, false);
 
-  len = arena__finalize(arena, child, EVT_CLONE, nr, child->tgid);
+  /* the syscall returns the pid that the caller knows the child by */
+  len = arena__finalize(arena,
+                        child,
+                        EVT_CLONE,
+                        nr,
+                        extract__local_pid(child));
   /*
    * With CLONE_PARENT, the kernel makes the child a sibling of the process
    * that forked. The process must not get to hide that it created the child.

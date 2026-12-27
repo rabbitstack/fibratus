@@ -46,12 +46,6 @@ type PS struct {
 	// PID is the thread group identifier. It is also the thread identifier of the main thread.
 	PID uint32 `json:"pid"`
 
-	// SensorPID is the identifier of the process in the PID namespace of the
-	// sensor. It is the one to use in syscalls, and it only differs from PID if
-	// the sensor doesn't run in the initial namespace. It is zero if the process
-	// is not visible to the sensor.
-	SensorPID uint32 `json:"-"`
-
 	// Ppid is the thread group identifier of the process that created this one. It
 	// stays the same if the parent exits and the kernel hands the orphan over to
 	// another process.

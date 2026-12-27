@@ -179,6 +179,7 @@ func TestProbeApprovers(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	pid := scanFor(t, p, cmd.Process.Pid).PID
 	done := bufio.NewReader(out)
 	execute := func(t *testing.T, statements string) {
 		t.Helper()
@@ -210,7 +211,7 @@ func TestProbeApprovers(t *testing.T) {
 				start := p.clock.Now()
 				execute(t, inDir(s.unwanted+"\n"+s.wanted))
 				reported := func(evt *event.Event) bool {
-					return evt.Type == typ && pidOf(evt) == cmd.Process.Pid && p.clock.BootTime(evt.Timestamp) > start
+					return evt.Type == typ && evt.PID == pid && p.clock.BootTime(evt.Timestamp) > start
 				}
 				await(t, c, "wanted event", func(evt *event.Event) bool { return reported(evt) && rule.Eval(evt) })
 				for _, evt := range c.all() {

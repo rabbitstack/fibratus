@@ -13,7 +13,7 @@ static __always_inline int submit_kill(const struct syscall *sc, s32 pid,
   struct approval approval;
   struct ring ring;
 
-  if (!approval__begin(&approval, EVT_KILL, sc->ret)
+  if (!approval__begin(&approval, EVT_KILL, sc)
       || !approval__check_number(&approval, ATTR_SIGNAL, sig))
     return 0;
   if (!ring__reserve_event(&ring,

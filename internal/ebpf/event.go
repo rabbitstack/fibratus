@@ -67,7 +67,8 @@ var ErrShortRecord = errors.New("short eBPF record")
 type Header struct {
 	// Timestamp is the CLOCK_BOOTTIME time of the event in nanoseconds.
 	Timestamp uint64
-	// Ret is the return value of the syscall, or the wait status for exits.
+	// Ret is the return value of the syscall, or the wait status for exits. The task
+	// iterator puts the PID in here by which the calling process knows the visited one.
 	Ret int64
 	// PID is the thread group identifier.
 	PID uint32

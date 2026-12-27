@@ -18,7 +18,7 @@ static __always_inline int submit_open(const struct syscall *sc, s32 dirfd,
   struct approval approval;
   struct arena *arena;
 
-  if (!approval__begin(&approval, EVT_OPENAT, sc->ret)
+  if (!approval__begin(&approval, EVT_OPENAT, sc)
       || !approval__check_flags(&approval, ATTR_FILE_FLAGS, flags))
     return 0;
   arena = arena__get(EVT_OPENAT);

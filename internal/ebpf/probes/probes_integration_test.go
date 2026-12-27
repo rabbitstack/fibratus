@@ -33,6 +33,7 @@ import (
 	"time"
 	"unsafe"
 
+	cebpf "github.com/cilium/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf/approver"
 	"github.com/rabbitstack/fibratus/internal/ebpf/bytecode"
@@ -59,8 +60,9 @@ type capture struct {
 }
 
 // startManager attaches the probes of the given event types.
-func startManager(tb testing.TB, ring ebpf.RingBufferOptions, reportSensor bool, types ...uint16) *ebpf.Manager {
+func startManager(tb testing.TB, ring ebpf.RingBufferOptions, types ...uint16) *ebpf.Manager {
 	tb.Helper()
+	require.NoError(tb, kernel.IdentifySensor())
 	m := &ebpf.Manager{
 		Probes:      All(),
 		RingBuffers: []*ebpf.RingBuffer{{Name: EventsRingBuffer, RingBufferOptions: ring}},
@@ -69,10 +71,8 @@ func startManager(tb testing.TB, ring ebpf.RingBufferOptions, reportSensor bool,
 	require.NoError(tb, err)
 	opts, err := Options(cgroup.Path)
 	require.NoError(tb, err)
-	opts.Constants = map[string]any{ReportSensor: reportSensor}
 	require.NoError(tb, m.Init(bytes.NewReader(bytecode.Probe), opts))
 	tb.Cleanup(func() { assert.NoError(tb, m.Close()) })
-	require.NoError(tb, m.RunProgram(IdentifySensor))
 	require.NoError(tb, Enable(m, withoutApprovers(types...)))
 	require.NoError(tb, m.Start())
 	return m
@@ -88,7 +88,7 @@ func withoutApprovers(types ...uint16) map[uint16][]approver.Approver {
 	return events
 }
 
-func startCapture(t *testing.T, reportSensor bool, types ...uint16) *capture {
+func startCapture(t *testing.T, types ...uint16) *capture {
 	t.Helper()
 	c := &capture{records: make(chan record, 1<<16), errs: make(chan error, 64)}
 	c.manager = startManager(t, ebpf.RingBufferOptions{
@@ -102,7 +102,7 @@ func startCapture(t *testing.T, reportSensor bool, types ...uint16) *capture {
 			return nil
 		},
 		ErrChan: c.errs,
-	}, reportSensor, types...)
+	}, types...)
 	return c
 }
 
@@ -158,7 +158,7 @@ func createMemfd(t *testing.T) func(record) bool {
 }
 
 func TestTaskIterator(t *testing.T) {
-	c := startCapture(t, false)
+	c := startCapture(t)
 
 	wd, err := os.Getwd()
 	require.NoError(t, err)
@@ -168,26 +168,27 @@ func TestTaskIterator(t *testing.T) {
 	// every run has to start over
 	for range 3 {
 		var self *ebpftest.Image
-		var header ebpf.Header
 		var task ebpf.Task
 		threads := 0
 		require.NoError(t, c.manager.RunIterator(TaskIterator, func(rec *ebpf.EventRecord) error {
+			own := rec.Header.PID == kernel.SensorPID()
+			assert.Equal(t, own, rec.Header.Ret == int64(os.Getpid()))
 			switch rec.Header.Type {
 			case ebpf.RecordProcess:
-				img := ebpftest.DecodeImage(rec)
-				if img.SensorPID == uint32(os.Getpid()) {
-					self, header, task = &img, rec.Header, rec.Task
+				if own {
+					img := ebpftest.DecodeImage(rec)
+					self, task = &img, rec.Task
+					assert.Equal(t, rec.Header.PID, rec.Header.TID)
 				}
 			case ebpf.RecordThread:
 				assert.Zero(t, rec.Header.Image)
-				if self != nil && rec.Header.PID == header.PID {
+				if own {
 					threads++
 				}
 			}
 			return nil
 		}))
 		require.NotNil(t, self, "the test process is missing")
-		assert.Equal(t, header.PID, header.TID)
 		assert.Positive(t, threads)
 		assert.Equal(t, exe, self.Exe)
 		assert.Equal(t, os.Args, self.Args)
@@ -201,7 +202,7 @@ func TestTaskIterator(t *testing.T) {
 }
 
 func TestProcessLifecycle(t *testing.T) {
-	c := startCapture(t, false)
+	c := startCapture(t)
 
 	marker := newMarker()
 	cmd := exec.Command("true", marker)
@@ -223,15 +224,14 @@ func TestProcessLifecycle(t *testing.T) {
 		}
 	}
 
-	pid := uint32(cmd.Process.Pid)
-	assert.Equal(t, pid, fork.image.SensorPID)
-	assert.Equal(t, pid, execve.image.SensorPID)
+	assert.Equal(t, int64(cmd.Process.Pid), fork.Ret)
+	assert.Equal(t, kernel.InInitialPIDNamespace(), fork.Ret == int64(fork.PID))
+	assert.Equal(t, kernel.SensorPID(), fork.PPID)
 	assert.Equal(t, fork.task.ExecID+1, execve.task.ExecID)
 	assert.Equal(t, execve.task.ExecID, exit.task.ExecID)
 	assert.NotZero(t, fork.image.ParentStartBootTime)
 	assert.Equal(t, fork.image.ParentStartBootTime, execve.image.ParentStartBootTime)
 	assert.Less(t, fork.image.ParentStartBootTime, fork.task.StartBootTime)
-	assert.Equal(t, kernel.InInitialPIDNamespace(), fork.PID == fork.image.SensorPID)
 	assert.Empty(t, fork.image.Envs, "the environment is inherited")
 	assert.Equal(t, cmd.Environ(), execve.image.Envs)
 	assert.Equal(t, uint16(unix.SYS_EXECVE), execve.Syscall)
@@ -246,7 +246,7 @@ func TestProcessLifecycle(t *testing.T) {
 }
 
 func TestOnlySelectedSyscallsAreObserved(t *testing.T) {
-	c := startCapture(t, true, unix.SYS_MEMFD_CREATE)
+	c := startCapture(t, unix.SYS_MEMFD_CREATE)
 
 	open := func() {
 		f, err := os.Open(os.DevNull)
@@ -272,7 +272,7 @@ func TestOnlySelectedSyscallsAreObserved(t *testing.T) {
 // The process state depends on events nobody may have asked for. They are reported
 // nevertheless, but the attempts that failed are not.
 func TestStateEvents(t *testing.T) {
-	c := startCapture(t, false)
+	c := startCapture(t)
 
 	for _, enabled := range [][]uint16{nil, {unix.SYS_EXECVE}, {unix.SYS_EXIT_GROUP, unix.SYS_CLONE}} {
 		require.NoError(t, Enable(c.manager, withoutApprovers(enabled...)))
@@ -305,7 +305,8 @@ func TestStateEvents(t *testing.T) {
 // The sensor makes syscalls to deliver the events. If they were reported, they
 // would keep it busy forever.
 func TestSyscallsOfSensorAreNotObserved(t *testing.T) {
-	c := startCapture(t, false, unix.SYS_MEMFD_CREATE)
+	c := startCapture(t, unix.SYS_MEMFD_CREATE)
+	require.NoError(t, FilterPID(c.manager, kernel.SensorPID()))
 
 	own := createMemfd(t)
 	marker := newMarker()
@@ -316,9 +317,39 @@ func TestSyscallsOfSensorAreNotObserved(t *testing.T) {
 	})
 }
 
+// Nobody gets to hide behind the identifier of a filtered process.
+func TestFilterEndsWithProcess(t *testing.T) {
+	c := startCapture(t)
+	marker := newMarker()
+	cmd := exec.Command("sh", "-c", "read -r _; exec sleep 60", marker)
+	in, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	sh := c.await(t, "exec of sh", func(rec record) bool { return slices.Contains(rec.image.Args, marker) && rec.task.Comm() == "sh" })
+
+	filtered, err := c.manager.GetMap(pidFilterMap)
+	require.NoError(t, err)
+	filter := func() {
+		require.NoError(t, FilterPID(c.manager, sh.PID))
+		require.NoError(t, filtered.Lookup(sh.PID, new(uint8)))
+	}
+	awaitNext := func(what string, typ uint16) {
+		c.await(t, what, func(rec record) bool { return rec.PID == sh.PID && rec.Type == typ })
+		require.ErrorIs(t, filtered.Lookup(sh.PID, new(uint8)), cebpf.ErrKeyNotExist)
+	}
+
+	filter()
+	require.NoError(t, in.Close())
+	awaitNext("exec of sleep", unix.SYS_EXECVE)
+	filter()
+	require.NoError(t, cmd.Process.Kill())
+	awaitNext("exit", unix.SYS_EXIT_GROUP)
+}
+
 // Close has to hand over the records that are still in the ring buffer.
 func TestCloseDrainsRingBuffer(t *testing.T) {
-	c := startCapture(t, false)
+	c := startCapture(t)
 
 	marker := newMarker()
 	require.NoError(t, exec.Command("true", marker).Run())
@@ -389,7 +420,7 @@ func BenchmarkSyscallOverhead(b *testing.B) {
 	} {
 		b.Run(bb.name, func(b *testing.B) {
 			handler := ebpf.RingBufferOptions{RecordHandler: func(*ebpf.EventRecord) error { return nil }}
-			m := startManager(b, handler, true)
+			m := startManager(b, handler)
 			require.NoError(b, Enable(m, bb.events))
 			run(b)
 			stats, err := m.Stats()

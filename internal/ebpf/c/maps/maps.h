@@ -97,10 +97,46 @@ static __always_inline enum event_policy maps__get_policy(enum event_type type)
   return policy ? *policy : POLICY_DROP;
 }
 
-/* Tells whether anything but the process state is interested in the events. */
-static __always_inline bool maps__is_wanted(enum event_type type)
+/* == pid filter ========================================================= */
+
+/*
+ * The processes whose activity is not reported, by the pid they have in the
+ * initial pid namespace. The sensor is always one of them. Shipping an event
+ * to an output involves syscalls, which would cause further events.
+ *
+ * The events that the process state depends on are reported nevertheless.
+ */
+#define MAX_FILTERED_PIDS 1024
+
+struct
 {
-  return maps__get_policy(type) >= POLICY_PASS;
+  __uint(type, BPF_MAP_TYPE_HASH);
+  __uint(max_entries, MAX_FILTERED_PIDS);
+  __type(key, u32);
+  __type(value, u8);
+} pid_filter __weak SEC(".maps");
+
+static __always_inline bool maps__is_filtered(u32 pid)
+{
+  return bpf_map_lookup_elem(&pid_filter, &pid);
+}
+
+/*
+ * Has to be called when the process exits or executes another program, so that
+ * nobody can hide behind the pid afterwards.
+ */
+static __always_inline void maps__unfilter(u32 pid)
+{
+  bpf_map_delete_elem(&pid_filter, &pid);
+}
+
+/*
+ * Tells whether anything but the process state is interested in the events of
+ * the process.
+ */
+static __always_inline bool maps__is_wanted(enum event_type type, u32 pid)
+{
+  return maps__get_policy(type) >= POLICY_PASS && !maps__is_filtered(pid);
 }
 
 /* == approvers ========================================================== */
@@ -397,32 +433,5 @@ struct
  * once, and remove the code that these values never reach.
  */
 u32 zero __weak;
-
-/* == sensor ============================================================= */
-
-/*
- * The process that loaded the programs. Its pid doesn't match the one it knows
- * itself by if it runs in a pid namespace. The identify_sensor program fills
- * this in before any other program is attached.
- */
-struct sensor
-{
-  u64 pid_ns;       /* address of its pid namespace */
-  u32 pid_ns_level; /* nesting level of the pid namespace */
-  u32 tgid;
-};
-
-struct sensor sensor __weak;
-
-/*
- * Whether to report the syscalls of the sensor. Shipping an event to an output
- * involves syscalls, which would cause further events.
- */
-const volatile bool report_sensor __weak = false;
-
-static __always_inline bool is_sensor(struct task_struct *task)
-{
-  return !report_sensor && (u32)task->tgid == sensor.tgid;
-}
 
 #endif /* MAPS_H */

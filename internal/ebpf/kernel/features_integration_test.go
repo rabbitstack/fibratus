@@ -21,7 +21,13 @@
 package kernel
 
 import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -35,6 +41,28 @@ import (
 func TestRequirementsAreMet(t *testing.T) {
 	t.Logf("kernel %s", Host())
 	require.NoError(t, CheckRequirements())
+}
+
+// The test runs itself in a PID namespace of its own, where it is the first process. The
+// caller knows the process by the identifier that the kernel reports, unless it runs in
+// such a namespace too.
+func TestIdentifySensor(t *testing.T) {
+	require.NoError(t, IdentifySensor())
+	const child = "FIBRATUS_TEST_NAMESPACE"
+	if os.Getenv(child) != "" {
+		fmt.Printf("identified as %d\n", SensorPID())
+		return
+	}
+	assert.Equal(t, InInitialPIDNamespace(), SensorPID() == uint32(os.Getpid()))
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestIdentifySensor$")
+	cmd.Env = append(os.Environ(), child+"=1")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID}
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	_, pid, _ := bytes.Cut(bytes.SplitN(out, []byte("\n"), 2)[0], []byte("identified as "))
+	assert.NotEmpty(t, pid)
+	assert.Equal(t, InInitialPIDNamespace(), string(pid) == strconv.Itoa(cmd.Process.Pid), string(out))
 }
 
 func TestCgroupIsAccessible(t *testing.T) {

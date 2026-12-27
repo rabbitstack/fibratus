@@ -48,7 +48,7 @@ SYSCALL_EXIT(connect, NR_CONNECT)
   u32 pos;
 
   connect__addr(&addr, sock__arg(sc, 1), addrlen);
-  if (!approval__begin(&approval, EVT_CONNECT, sc->ret))
+  if (!approval__begin(&approval, EVT_CONNECT, sc))
     return 0;
 
   family = sk ? sock__endpoints(sk, &local, &remote) : addr.family;

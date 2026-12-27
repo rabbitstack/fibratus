@@ -43,34 +43,23 @@ static __always_inline u32 extract__ppid(struct task_struct *task)
 }
 
 /*
- * What the process is called at the given nesting level of the pid namespaces.
- * Level zero is the initial namespace. The result is empty if the process
- * isn't visible at that level.
+ * The pid by which the current task knows the other one. A task in a nested
+ * pid namespace has one for every level. The other task has to be visible in
+ * the namespace of the current one.
  */
-static __always_inline struct upid extract__upid(struct task_struct *task,
-                                                 u32 level)
+static __always_inline u32 extract__local_pid(struct task_struct *task)
 {
-  struct pid *pid  = BPF_CORE_READ(task, group_leader, thread_pid);
-  struct upid upid = {};
+  struct task_struct *current = bpf_get_current_task_btf();
+  const u32 level             = BPF_CORE_READ(current, thread_pid, level);
+  const void *pid             = BPF_CORE_READ(task, thread_pid);
+  const u64 offset            = bpf_core_field_offset(struct pid, numbers)
+                                + (u64)level * bpf_core_type_size(struct upid)
+                                + bpf_core_field_offset(struct upid, nr);
+  u32 nr                      = 0;
 
-  if (pid && level <= BPF_CORE_READ(pid, level))
-    bpf_probe_read_kernel(&upid,
-                          sizeof(upid),
-                          (void *)pid
-                              + bpf_core_field_offset(struct pid, numbers)
-                              + (u64)level * bpf_core_type_size(struct upid));
-  return upid;
-}
-
-/*
- * The pid of the process as the sensor sees it, or zero if it is out of sight.
- * That is the one the sensor has to use in its own syscalls.
- */
-static __always_inline u32 extract__sensor_pid(struct task_struct *task)
-{
-  struct upid upid = extract__upid(task, sensor.pid_ns_level);
-
-  return upid.ns && (u64)upid.ns == sensor.pid_ns ? upid.nr : 0;
+  /* the verifier would refuse to add the offset to task->thread_pid */
+  bpf_probe_read_kernel(&nr, sizeof(nr), pid + offset);
+  return nr;
 }
 
 static __always_inline u64 extract__cap_effective(struct task_struct *task)

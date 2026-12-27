@@ -170,7 +170,7 @@ func (s *snapshotter) creatorOf(child *pstypes.PS) *pstypes.PS {
 		known = &pstypes.PS{}
 	}
 	creator := child.Clone()
-	creator.PID, creator.SensorPID, creator.StartBootTime = id.PID, known.SensorPID, id.StartBootTime
+	creator.PID, creator.StartBootTime = id.PID, id.StartBootTime
 	creator.StartTime = child.StartTime.Add(-time.Duration(child.StartBootTime - id.StartBootTime))
 	creator.Username = s.users.GetUser(creator.UID)
 	creator.Threads = known.Threads
@@ -306,14 +306,14 @@ func reconcile(known, found *pstypes.PS) *pstypes.PS {
 }
 
 // removeMissing removes the processes that were running before the scan and that it
-// didn't find. The ones the sensor can't see are never part of a scan.
+// didn't find, provided that it would have.
 func (s *snapshotter) removeMissing(scan *Scan) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	size := len(s.procs)
 	maps.DeleteFunc(s.procs, func(pid uint32, proc *pstypes.PS) bool {
 		_, found := scan.procs[pid]
-		return !found && proc.SensorPID != 0 && proc.CaptureBootTime < scan.Start
+		return !found && proc.CaptureBootTime < scan.Start && scan.covers(proc)
 	})
 	return size - len(s.procs)
 }

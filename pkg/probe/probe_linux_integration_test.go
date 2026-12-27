@@ -68,6 +68,9 @@ func (c *eventCollector) HandleEvent(evt *event.Event) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = append(c.events, evt.Clone())
+	if evt.IsCreateProcess() {
+		localPIDs.Store(evt.PID, int(evt.Params.GetInt64ByName(params.Retval)))
+	}
 	if c.next != nil {
 		c.next()
 		c.next = nil
@@ -170,13 +173,16 @@ func startProbe(t *testing.T, cfg *config.Config, rules ...string) (*Probe, *eve
 	return p, collector
 }
 
-// pidOf returns the identifier by which the test knows the process of the event. The
-// events carry the one of the initial PID namespace, but the tests may run in another.
+// localPIDs holds the identifiers by which the tests know the processes. The events carry
+// the ones of the initial PID namespace, but the tests may run in another one.
+var localPIDs sync.Map
+
+// pidOf returns the identifier by which the test knows the process of the event. It is
+// zero unless the creation of the process was observed.
 func pidOf(evt *event.Event) int {
-	if evt.PS == nil {
-		return 0
-	}
-	return int(evt.PS.SensorPID)
+	pid, _ := localPIDs.Load(evt.PID)
+	local, _ := pid.(int)
+	return local
 }
 
 // scan returns the running processes the way the kernel sees them.
@@ -197,15 +203,16 @@ func scan(t *testing.T, p *Probe) map[uint32]*pstypes.PS {
 }
 
 // scanFor returns the running process the test knows by the given identifier.
-func scanFor(t *testing.T, p *Probe, pid int) *pstypes.PS {
+func scanFor(t *testing.T, p *Probe, pid int) (proc *pstypes.PS) {
 	t.Helper()
-	for _, proc := range scan(t, p) {
-		if int(proc.SensorPID) == pid {
-			return proc
+	require.NoError(t, p.manager.RunIterator(probes.TaskIterator, func(rec *ebpf.EventRecord) (err error) {
+		if rec.Header.Type == ebpf.RecordProcess && rec.Header.Ret == int64(pid) {
+			proc, err = p.mapper.Proc(rec)
 		}
-	}
-	t.Fatalf("process %d isn't running", pid)
-	return nil
+		return err
+	}))
+	require.NotNilf(t, proc, "process %d isn't running", pid)
+	return proc
 }
 
 // find returns the state of the running process.
@@ -307,9 +314,9 @@ func python(t *testing.T, script string, args ...string) *exec.Cmd {
 
 // startPython runs the script until the returned function is called. The script waits for
 // that with a read from the standard input.
-func startPython(t *testing.T, script string) (cmd *exec.Cmd, resume func()) {
+func startPython(t *testing.T, script string, args ...string) (cmd *exec.Cmd, resume func()) {
 	t.Helper()
-	cmd = python(t, script)
+	cmd = python(t, script, args...)
 	in, err := cmd.StdinPipe()
 	require.NoError(t, err)
 	require.NoError(t, cmd.Start())
@@ -372,6 +379,7 @@ func TestProbeAllEvents(t *testing.T) {
 		{"32-bit program", test32BitProgram},
 		{"32-bit syscalls of a 64-bit program", test32BitSyscallsOf64BitProgram},
 		{"own events", testDropsOwnEvents},
+		{"filtered process", testFilteredProcess},
 	})
 }
 
@@ -390,7 +398,7 @@ func testRunningProcess(t *testing.T, p *Probe, pid int) {
 	assert.Equal(t, "root", proc.Username)
 	assert.WithinDuration(t, time.Now(), proc.StartTime, time.Hour)
 	require.NotNil(t, proc.Parent, "parent is not linked")
-	assert.Equal(t, uint32(os.Getpid()), proc.Parent.SensorPID)
+	assert.Equal(t, kernel.SensorPID(), proc.Parent.PID)
 	assert.Equal(t, proc.Ppid, proc.Parent.PID)
 	assert.NotZero(t, find(t, p, 1).StartBootTime)
 }
@@ -412,7 +420,7 @@ func testProcessLifecycle(t *testing.T, _ *Probe, c *eventCollector) {
 	require.NotNil(t, execve.PS)
 	assert.Equal(t, []string{"sh", "-c", "exit 3"}, execve.PS.Args)
 	require.NotNil(t, execve.PS.Parent)
-	assert.Equal(t, uint32(os.Getpid()), execve.PS.Parent.SensorPID)
+	assert.Equal(t, kernel.SensorPID(), execve.PS.Parent.PID)
 
 	// the raw wait status of exit(3)
 	assert.Equal(t, int64(3<<8), exit.Params.GetInt64ByName(params.ExitStatus))
@@ -527,18 +535,87 @@ func testDropsOwnEvents(t *testing.T, _ *Probe, c *eventCollector) {
 	time.Sleep(500 * time.Millisecond)
 
 	for _, evt := range c.all() {
-		assert.NotEqual(t, os.Getpid(), pidOf(evt), "%s", evt.Type)
+		assert.NotEqual(t, kernel.SensorPID(), evt.PID, "%s", evt.Type)
+	}
+}
+
+// The kernel ignores what a filtered process does, apart from what its state depends on.
+// The filter ends when the process executes another program.
+func testFilteredProcess(t *testing.T, p *Probe, c *eventCollector) {
+	for _, filtered := range []bool{false, true} {
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		cmd, resume := startPython(t, `
+os.close(os.open("/etc/hostname", os.O_RDONLY))
+os.read(0, 1)
+os.chdir(sys.argv[1])
+os.close(os.open("a", os.O_CREAT))
+os.rename("a", "b")
+os.symlink("b", "c")
+os.unlink("b")
+os.mkdir("d")
+os.rmdir("d")
+libc.dup(0)
+libc.fcntl(0, 0, 50)                                 # F_DUPFD
+mmap.mmap(-1, 4096)
+libc.memfd_create(b"x", 0)
+libc.process_vm_readv(os.getpid(), None, 0, None, 0, 0)
+libc.process_vm_writev(os.getpid(), None, 0, None, 0, 0)
+libc.ptrace(16, 1 << 22, 0, 0)
+libc.prctl(3)
+os.kill(os.getpid(), 0)
+l = socket.socket(); l.bind(("127.0.0.1", 0)); l.listen()
+s = socket.create_connection(l.getsockname()); l.accept()
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+for _ in range(2): query(s, "example.org", "127.0.53.82")
+assert libc.mount(b"x", b"missing", b"x", 0, None) < 0
+assert libc.syscall(175, b"x", 1, b"") < 0           # init_module
+assert libc.syscall(56, 0x10000, 0, 0, 0, 0) < 0     # clone with nothing but CLONE_THREAD
+fails(os.execv, "missing", ["missing"])
+os.execvp("sh", ["sh", "-c", "exec 3<."])
+`, dir)
+		ready := await(t, c, "openat", func(e *event.Event) bool {
+			return pidOf(e) == cmd.Process.Pid && e.Type == event.Openat && e.GetParamAsString(params.FilePath) == "/etc/hostname"
+		})
+		if filtered {
+			require.NoError(t, probes.FilterPID(p.manager, ready.PID))
+		}
+		resume()
+		require.NoError(t, cmd.Wait())
+
+		var before, after []event.Type
+		for _, e := range eventsOf(t, c, cmd.Process.Pid) {
+			switch {
+			case e.Num <= ready.Num:
+			case strings.Contains(e.PS.Exe, "python"):
+				before = append(before, e.Type)
+			default:
+				after = append(after, e.Type)
+				assert.Equal(t, dir, e.PS.Cwd)
+			}
+		}
+		if filtered {
+			assert.Empty(t, before)
+		} else {
+			for _, typ := range event.AllTypes() {
+				assert.True(t, typ.OnlyState() || typ == event.Exit || slices.Contains(before, typ), typ)
+			}
+		}
+		assert.Subset(t, after, []event.Type{event.Execve, event.Openat, event.Exit})
 	}
 }
 
 // Threads are tracked in the state of their process and don't replace it.
 func testThreads(t *testing.T, _ *Probe, c *eventCollector) {
+	out := filepath.Join(t.TempDir(), "threads")
 	cmd, resume := startPython(t, `
 done = threading.Event()
-for _ in range(3): threading.Thread(target=done.wait).start()
+threads = [threading.Thread(target=done.wait) for _ in range(3)]
+for t in threads: t.start()
+print(*(t.native_id for t in threads), file=open(sys.argv[1], "w"))
 sys.stdin.read()
 done.set()
-`)
+`, out)
 	execve := await(t, c, "execve", of(event.Execve, cmd.Process.Pid))
 	threads := execve.PS.Threads
 	require.Eventually(t, func() bool { return threads.Len() == 3 }, eventTimeout, 20*time.Millisecond)
@@ -549,6 +626,16 @@ done.set()
 	assert.Equal(t, int64(0), exit.Params.GetInt64ByName(params.ExitStatus))
 	assert.Equal(t, execve.PS.Args, exit.PS.Args)
 	assert.Zero(t, threads.Len())
+
+	var created []string
+	for _, e := range eventsOf(t, c, cmd.Process.Pid, event.Clone) {
+		if e.IsCreateThread() {
+			created = append(created, e.GetParamAsString(params.Retval))
+		}
+	}
+	tids, err := os.ReadFile(out)
+	require.NoError(t, err)
+	assert.Equal(t, strings.Fields(string(tids)), created)
 }
 
 // Paths are reported in absolute form, whatever they are relative to. The links
@@ -867,7 +954,7 @@ os.execlp("true", "true", "after the lookup")
 		assert.Equal(t, cmd.Process.Pid, pidOf(evt))
 		assert.Contains(t, evt.PS.Exe, "python")
 		assert.Contains(t, evt.PS.Cmdline, name)
-		assert.Equal(t, uint32(os.Getpid()), evt.PS.Parent.SensorPID)
+		assert.Equal(t, kernel.SensorPID(), evt.PS.Parent.PID)
 		assert.False(t, evt.Params.Contains(params.Retval))
 		assert.False(t, evt.Params.Contains(params.SyscallID))
 	}
@@ -979,7 +1066,7 @@ subprocess.run(["true", "vforked"])
 	clone := await(t, c, "clone", of(event.Clone, pidOf(execve)))
 	assert.Less(t, clone.Num, execve.Num)
 	require.NotNil(t, execve.PS.Parent)
-	assert.Equal(t, uint32(parent), execve.PS.Parent.SensorPID)
+	assert.Equal(t, await(t, c, "exit of the parent", of(event.Exit, parent)).PID, execve.PS.Parent.PID)
 	assert.Contains(t, clone.PS.Exe, "python")
 	assert.NotEmpty(t, clone.GetParamAsString(params.CloneFlags))
 }
@@ -1064,7 +1151,7 @@ func testCloneParent(t *testing.T, _ *Probe, c *eventCollector) {
 	clone := await(t, c, "clone", of(event.Clone, pidOf(execve)))
 	assert.Contains(t, clone.GetParamAsString(params.CloneFlags), "CLONE_PARENT")
 	require.NotNil(t, execve.PS.Parent)
-	assert.Equal(t, uint32(os.Getpid()), execve.PS.Parent.SensorPID)
+	assert.Equal(t, kernel.SensorPID(), execve.PS.Parent.PID)
 	assert.Equal(t, execve.PS.Parent.PID, execve.PS.Ppid)
 	assert.NotEqual(t, execve.PS.Ppid, execve.Params.GetPpid(), "the kernel is of another opinion")
 }
@@ -1425,7 +1512,7 @@ os.rmdir("last", dir_fd=dir)
 // The kernel only reports what the rules refer to, even if they are replaced while the
 // probe is running. The exit of processes concerns the sequences too.
 func TestProbeApplyRuleSet(t *testing.T) {
-	p, c := startProbe(t, testConfig(), "evt.name = 'mkdir'")
+	p, c := startProbe(t, testConfig(), "evt.name in ('clone', 'mkdir')")
 	dir := t.TempDir()
 	observed := func() []event.Type {
 		// a lookup is reported at once if the query is sent again
@@ -1442,9 +1529,9 @@ os.rmdir(sys.argv[1] + "/dir")
 		return types
 	}
 
-	assert.Equal(t, []event.Type{event.Mkdir, event.Exit}, observed())
-	applyRules(t, p, "evt.name in ('execve', 'rmdir')", "evt.name = 'dns' and dns.name iendswith '.ORG'")
-	want := []event.Type{event.Execve, event.DNSLookup, event.Rmdir, event.Exit}
+	assert.Equal(t, []event.Type{event.Clone, event.Mkdir, event.Exit}, observed())
+	applyRules(t, p, "evt.name in ('clone', 'execve', 'rmdir')", "evt.name = 'dns' and dns.name iendswith '.ORG'")
+	want := []event.Type{event.Clone, event.Execve, event.DNSLookup, event.Rmdir, event.Exit}
 	assert.Equal(t, want, observed())
 
 	// there are no descriptors left for the approvers, so the rules stay as they are
@@ -1514,10 +1601,18 @@ func assertStateMatchesKernel(t *testing.T, p *Probe) {
 		assert.Equal(t, proc.Exe, state[pid].Exe)
 		assert.Equal(t, proc.ExecID, state[pid].ExecID)
 	}
+	// If the tests run in a PID namespace, the scan is limited to the processes in there.
+	inReach := func(proc *pstypes.PS) bool {
+		for p := proc.Parent; p != nil; p = p.Parent {
+			if last[p.PID] != nil {
+				return true
+			}
+		}
+		return kernel.InInitialPIDNamespace()
+	}
 	gone := func() (procs []string) {
 		for pid, proc := range known(p) {
-			// the scan doesn't reach the processes outside of the container
-			if proc.SensorPID != 0 && proc.CaptureBootTime < start && last[pid] == nil {
+			if inReach(proc) && proc.CaptureBootTime < start && last[pid] == nil {
 				procs = append(procs, fmt.Sprintf("%d (%s)", pid, proc.Exe))
 			}
 		}

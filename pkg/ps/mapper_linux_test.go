@@ -45,7 +45,6 @@ func imageRecord(typ uint16, pars ...any) ebpftest.Record {
 			Cwd:                 "/root",
 			CapEffective:        1 << 21,
 			ParentStartBootTime: 3,
-			SensorPID:           7,
 			Envs:                []string{"HOME=/root", "EMPTY=", "bogus", "HOME=/evil", "A=b=c"},
 		},
 	}
@@ -73,7 +72,6 @@ func TestMapperProc(t *testing.T) {
 				CapEffective:        1 << 21,
 				ExecID:              5,
 				ParentStartBootTime: 3,
-				SensorPID:           7,
 				StartBootTime:       uint64(time.Second),
 				StartTime:           clock.Time(uint64(time.Second)),
 				CaptureBootTime:     99,
@@ -118,16 +116,12 @@ func TestMapperPartialProc(t *testing.T) {
 	}, clock)
 
 	want := &pstypes.PS{
-		PID: 10, Ppid: 1, SensorPID: 10, Name: "sshd", UID: 1000, GID: 1001,
+		PID: 10, Ppid: 1, Name: "sshd", UID: 1000, GID: 1001,
 		StartBootTime:   uint64(time.Second),
 		StartTime:       clock.Time(uint64(time.Second)),
 		CaptureBootTime: 99,
 	}
-	assert.Equal(t, want, (&Mapper{clock: clock}).PartialProc(evt))
-
-	// it takes a scan to find out by which identifier the sensor knows the process
-	want.SensorPID = 0
-	assert.Equal(t, want, (&Mapper{clock: clock, nested: true}).PartialProc(evt))
+	assert.Equal(t, want, NewMapper(clock).PartialProc(evt))
 }
 
 func TestIdentityOf(t *testing.T) {

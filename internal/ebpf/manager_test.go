@@ -119,7 +119,6 @@ func TestManagerEdit(t *testing.T) {
 		"unknown function": {probes(pair("", "missing")), Options{}, "unknown eBPF function"},
 		"duplicate probe":  {probes(pair("a", "used"), pair("a", "used")), Options{}, "declared twice"},
 		"unknown map":      {probes(), Options{MapSpecEditors: map[string]MapSpecEditor{"nope": nil}}, "unknown eBPF map"},
-		"unknown constant": {probes(), Options{Constants: map[string]any{"nope": 1}}, "unknown eBPF constant"},
 	}
 	for name, tt := range failures {
 		t.Run(name, func(t *testing.T) {

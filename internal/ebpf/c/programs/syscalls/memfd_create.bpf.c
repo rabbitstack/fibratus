@@ -6,6 +6,7 @@
 #include <helpers/common.h>
 #include <helpers/syscall.h>
 #include <helpers/task.h>
+#include <maps/maps.h>
 
 #define MEMFD_PREFIX "memfd:"
 #define MEMFD_PREFIX_LEN (sizeof(MEMFD_PREFIX) - 1)
@@ -28,12 +29,19 @@ static __always_inline const char *memfd__name(struct file *file)
 /* int memfd_create(const char *name, unsigned int flags) */
 SYSCALL_EXIT(memfd_create, NR_MEMFD_CREATE)
 {
-  struct file *file   = extract__file(sc->task, sc->ret);
-  const char *name    = file ? memfd__name(file) : NULL;
-  struct arena *arena = arena__get(EVT_MEMFD_CREATE);
+  const char *name = NULL;
+  struct arena *arena;
+  struct file *file;
 
+  if (!maps__is_wanted(EVT_MEMFD_CREATE, sc->task->tgid))
+    return 0;
+  arena = arena__get(EVT_MEMFD_CREATE);
   if (!arena)
     return 0;
+
+  file = extract__file(sc->task, sc->ret);
+  if (file)
+    name = memfd__name(file);
 
   /* === Parameter 1: memfd_name =========================================== */
   if (name)

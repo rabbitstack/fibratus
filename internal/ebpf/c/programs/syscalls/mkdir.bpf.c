@@ -15,7 +15,7 @@ static __always_inline int submit_mkdir(const struct syscall *sc, s32 dirfd,
   struct approval approval;
   struct arena *arena;
 
-  if (!approval__begin(&approval, EVT_MKDIR, sc->ret))
+  if (!approval__begin(&approval, EVT_MKDIR, sc))
     goto out;
   arena = arena__get(EVT_MKDIR);
   if (!arena)

@@ -13,6 +13,7 @@
 #include <helpers/image.h>
 #include <helpers/preempt.h>
 #include <helpers/syscall.h>
+#include <maps/maps.h>
 
 SEC("tp_btf/sched_process_exec")
 int BPF_PROG(sched_process_exec, struct task_struct *p, pid_t old_pid,
@@ -26,6 +27,7 @@ int BPF_PROG(sched_process_exec, struct task_struct *p, pid_t old_pid,
 
   if (nr != NR_EXECVEAT)
     nr = NR_EXECVE;
+  maps__unfilter(task->tgid);
 
   arena = arena__get(EVT_EXECVE);
   if (!arena)

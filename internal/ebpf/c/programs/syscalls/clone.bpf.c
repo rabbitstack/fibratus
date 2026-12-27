@@ -15,7 +15,7 @@ static __always_inline int submit_failed_clone(const struct syscall *sc)
 {
   struct ring ring;
 
-  if (sc->ret >= 0 || !maps__is_wanted(EVT_CLONE))
+  if (sc->ret >= 0 || !maps__is_wanted(EVT_CLONE, sc->task->tgid))
     return 0;
   if (!ring__reserve_event(&ring,
                            sc->task,

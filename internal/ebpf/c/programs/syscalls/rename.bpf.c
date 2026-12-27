@@ -18,7 +18,7 @@ static __always_inline int submit_rename(const struct syscall *sc,
   struct arena *arena;
   u32 pos;
 
-  if (!approval__begin(&approval, EVT_RENAME, sc->ret))
+  if (!approval__begin(&approval, EVT_RENAME, sc))
     goto out;
   arena = arena__get(EVT_RENAME);
   if (!arena)

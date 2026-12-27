@@ -62,7 +62,7 @@ SYSCALL_EXIT(mmap, NR_MMAP)
   struct arena *arena;
 
   mmap__read_args(sc, &args);
-  if (!approval__begin(&approval, EVT_MMAP, sc->ret)
+  if (!approval__begin(&approval, EVT_MMAP, sc)
       || !approval__check_flags(&approval, ATTR_MEM_PROTECTION, args.prot)
       || !approval__check_flags(&approval, ATTR_MMAP_FLAGS, args.flags))
     return 0;

@@ -129,7 +129,7 @@ func (g eventGenerator) approvers(attrs []approver.Attribute) []approver.Approve
 // tests rely on.
 func TestApproversInKernel(t *testing.T) {
 	const rounds, eventsPerRound = 100, 500
-	c := startCapture(t, true)
+	c := startCapture(t)
 
 	var g eventGenerator
 	// These make a syscall whose record can be recognised by the number, and return its
@@ -219,7 +219,7 @@ func TestApproversInKernel(t *testing.T) {
 }
 
 func TestApproverStats(t *testing.T) {
-	c := startCapture(t, true)
+	c := startCapture(t)
 	enable := func(options ...int64) {
 		var numbers approver.Numbers
 		for _, o := range options {
@@ -261,7 +261,7 @@ func TestApproverStats(t *testing.T) {
 // The approvers can be replaced at any time. An event that the old and the new ones
 // approve must not fall through the cracks.
 func TestApproversAreReplacedAtomically(t *testing.T) {
-	c := startCapture(t, true)
+	c := startCapture(t)
 	approvers := func(patterns ...string) map[uint16][]approver.Approver {
 		events := withoutApprovers(unix.SYS_MEMFD_CREATE)
 		for _, p := range patterns {

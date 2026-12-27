@@ -20,7 +20,7 @@ SYSCALL_EXIT(prctl, NR_PRCTL)
   struct approval approval;
   struct ring ring;
 
-  if (!approval__begin(&approval, EVT_PRCTL, sc->ret)
+  if (!approval__begin(&approval, EVT_PRCTL, sc)
       || !approval__check_number(&approval, ATTR_PRCTL_OPTION, option))
     return 0;
   if (!ring__reserve_event(&ring,

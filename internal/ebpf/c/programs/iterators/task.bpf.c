@@ -12,6 +12,7 @@
 #include <helpers/arena.h>
 #include <helpers/common.h>
 #include <helpers/image.h>
+#include <helpers/task.h>
 
 SEC("iter.s/task")
 int iter_task(struct bpf_iter__task *ctx)
@@ -50,7 +51,8 @@ int iter_task(struct bpf_iter__task *ctx)
   if (type == EVT_TASK_PROCESS)
     arena__store_image(arena, task, task, task->real_parent, true, true);
 
-  len = arena__finalize(arena, task, type, 0, 0);
+  /* the reader needs to know what to call the process in its own syscalls */
+  len = arena__finalize(arena, task, type, 0, extract__local_pid(leader));
   barrier_var(len);
   if (len <= ARENA_SIZE)
     bpf_seq_write(ctx->meta->seq, arena->data, len);

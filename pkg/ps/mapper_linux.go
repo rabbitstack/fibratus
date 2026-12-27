@@ -25,7 +25,6 @@ import (
 	"strings"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
-	"github.com/rabbitstack/fibratus/internal/ebpf/kernel"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
@@ -37,15 +36,10 @@ import (
 // for concurrent use.
 type Mapper struct {
 	clock *ebpf.Clock
-	// nested tells whether the sensor knows the processes by other identifiers than
-	// the kernel does, because it runs in a PID namespace of its own
-	nested bool
 }
 
 // NewMapper creates a mapper that converts kernel timestamps with the clock.
-func NewMapper(clock *ebpf.Clock) *Mapper {
-	return &Mapper{clock: clock, nested: !kernel.InInitialPIDNamespace()}
-}
+func NewMapper(clock *ebpf.Clock) *Mapper { return &Mapper{clock: clock} }
 
 // Proc builds the process state from a record that carries the image of the
 // process. That is the case when a process is created, executes a program or is
@@ -75,7 +69,6 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 	proc.Cwd = cur.Str()
 	proc.CapEffective = cur.U64()
 	proc.ParentStartBootTime = cur.U64()
-	proc.SensorPID = cur.U32()
 	proc.Envs = envs(cur.Strs())
 	if err := cur.Err(); err != nil {
 		return nil, fmt.Errorf("decoding image of process %d: %w", r.Header.PID, err)
@@ -100,7 +93,7 @@ func IdentityOf(e *event.Event) Identity {
 // about it. The program the process runs is unknown.
 func (m *Mapper) PartialProc(e *event.Event) *pstypes.PS {
 	start := e.Params.GetUint64ByName(params.StartBootTime)
-	proc := &pstypes.PS{
+	return &pstypes.PS{
 		PID:             e.PID,
 		Ppid:            e.Params.GetPpid(),
 		Name:            e.GetParamAsString(params.ProcessName),
@@ -110,10 +103,6 @@ func (m *Mapper) PartialProc(e *event.Event) *pstypes.PS {
 		StartTime:       m.clock.Time(start),
 		CaptureBootTime: m.clock.BootTime(e.Timestamp),
 	}
-	if !m.nested {
-		proc.SensorPID = proc.PID
-	}
-	return proc
 }
 
 // Mmap builds the memory mapping from the mmap event of a file.

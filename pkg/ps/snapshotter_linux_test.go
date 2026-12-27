@@ -35,7 +35,7 @@ import (
 // newProc describes a process the way the mapper does.
 func newProc(pid, ppid uint32, start, execID uint64, exe string) *pstypes.PS {
 	return &pstypes.PS{
-		PID: pid, SensorPID: pid, Ppid: ppid, StartBootTime: start, CaptureBootTime: start, ExecID: execID,
+		PID: pid, Ppid: ppid, StartBootTime: start, CaptureBootTime: start, ExecID: execID,
 		Exe: exe, Name: filepath.Base(exe), Args: []string{exe}, Cmdline: exe, Cwd: "/",
 	}
 }
@@ -126,7 +126,6 @@ func TestForkOfUnknownProgram(t *testing.T) {
 			assert.Equal(t, Identity{PID: 10, StartBootTime: 2, ExecID: 6}, identityOf(parent))
 			assert.Equal(t, "/bin/nc", parent.Exe)
 			assert.Equal(t, "nc", parent.Name)
-			assert.Equal(t, uint32(10), parent.SensorPID)
 			assert.Equal(t, uint32(1), parent.Ppid)
 			assert.Same(t, init, parent.Parent)
 			assert.Same(t, known, find(t, s, 10), "a scan completes the state")
@@ -203,7 +202,6 @@ func TestForkOfUnknownParent(t *testing.T) {
 	assert.Equal(t, Identity{PID: 10, StartBootTime: 2, ExecID: 5}, identityOf(parent))
 	assert.Equal(t, time.Unix(0, 1002), parent.StartTime)
 	assert.Equal(t, "/bin/sh", parent.Exe)
-	assert.Zero(t, parent.SensorPID)
 	assert.Zero(t, parent.Ppid)
 	assert.Nil(t, parent.Parent)
 }
@@ -515,7 +513,7 @@ func TestStateIsBounded(t *testing.T) {
 
 func newScan(start, end uint64, procs ...*pstypes.PS) *Scan {
 	scan := NewScan(nil)
-	scan.Start, scan.End = start, end
+	scan.Start, scan.End, scan.Complete = start, end, true
 	for _, proc := range procs {
 		if proc.Threads == nil {
 			proc.Threads = pstypes.NewThreads()
@@ -596,10 +594,6 @@ func TestMerge(t *testing.T) {
 			known: at(101, newProc(10, 1, 99, 3, "/bin/app")),
 			want:  at(101, newProc(10, 1, 99, 3, "/bin/app")),
 		},
-		"out of sight": {
-			known: func() *pstypes.PS { proc := newProc(10, 1, 5, 3, "/bin/app"); proc.SensorPID = 0; return proc }(),
-			want:  func() *pstypes.PS { proc := newProc(10, 1, 5, 3, "/bin/app"); proc.SensorPID = 0; return proc }(),
-		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -627,6 +621,34 @@ func TestMerge(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// The events come from the whole machine, but a scan doesn't reach beyond the PID namespace
+// the sensor runs in.
+func TestMergeFromPIDNamespace(t *testing.T) {
+	merge := func(complete bool) (left []uint32) {
+		s := NewSnapshotter()
+		runtime := newProc(5, 1, 1, 1, "/bin/runtime")
+		init := childOf(runtime, 10, 2, 1, "/sbin/init")
+		child := childOf(init, 11, 3, 1, "/bin/child")
+		for _, proc := range []*pstypes.PS{
+			runtime, childOf(runtime, 6, 2, 1, "/bin/outside"), init, child, childOf(child, 12, 4, 1, "/bin/grandchild"),
+		} {
+			s.Put(proc)
+		}
+		scan := newScan(100, 200, childOf(runtime, 10, 2, 1, "/sbin/init"))
+		scan.Complete = complete
+		_, _, removed := s.Merge(scan)
+		for pid := range uint32(20) {
+			if _, ok := s.Find(pid); ok {
+				left = append(left, pid)
+			}
+		}
+		assert.Equal(t, 5-len(left), removed)
+		return left
+	}
+	assert.Equal(t, []uint32{5, 6, 10}, merge(false))
+	assert.Equal(t, []uint32{10}, merge(true))
 }
 
 // The process exited after the scan came across it.

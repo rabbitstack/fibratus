@@ -48,7 +48,7 @@ static __always_inline u32 pending__syscall(void)
 {
   struct task_struct *task = bpf_get_current_task_btf();
 
-  if (is_kernel_task(task) || is_sensor(task))
+  if (is_kernel_task(task) || maps__is_filtered(task->tgid))
     return 0;
   return syscall__native_nr(task, (struct pt_regs *)bpf_task_pt_regs(task));
 }

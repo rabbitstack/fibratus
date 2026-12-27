@@ -131,6 +131,9 @@ func (p *Probe) Init() error {
 	if err := kernel.CheckRequirements(); err != nil {
 		return err
 	}
+	if err := kernel.IdentifySensor(); err != nil {
+		return err
+	}
 	if p.config.EventSource.EnableDNSEvents {
 		p.dnsCgroup = findCgroup()
 	}
@@ -138,15 +141,15 @@ func (p *Probe) Init() error {
 	if err != nil {
 		return err
 	}
-	opts.Constants = map[string]any{probes.ReportSensor: !event.DropCurrentProc}
 	if err := p.manager.Init(bytes.NewReader(bytecode.Probe), opts); err != nil {
 		return err
 	}
 	log.Infof("loaded eBPF programs on kernel %s", kernel.Host())
 
-	// the programs must be able to recognise the sensor before the first one is
-	// attached
-	err = p.manager.RunProgram(probes.IdentifySensor)
+	if event.DropCurrentProc {
+		// Shipping an event to an output involves syscalls, which would cause further events.
+		err = probes.FilterPID(p.manager, kernel.SensorPID())
+	}
 	if err == nil {
 		err = p.enableEvents()
 	}
@@ -410,6 +413,7 @@ func (p *Probe) scan() (*ps.Scan, error) {
 		return nil, err
 	}
 	scan.End = p.clock.Now()
+	scan.Complete = kernel.InInitialPIDNamespace()
 	return scan, nil
 }
 

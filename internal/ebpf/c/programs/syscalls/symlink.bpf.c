@@ -16,7 +16,7 @@ static __always_inline int submit_symlink(const struct syscall *sc, u64 target,
   struct arena *arena;
   u32 pos;
 
-  if (!approval__begin(&approval, EVT_SYMLINK, sc->ret))
+  if (!approval__begin(&approval, EVT_SYMLINK, sc))
     goto out;
   arena = arena__get(EVT_SYMLINK);
   if (!arena)

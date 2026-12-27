@@ -237,7 +237,7 @@ __noinline int dns__handle_query(struct __sk_buff *skb, struct packet *packet,
     arena->hdr  = client->hdr;
     arena->task = client->task;
   }
-  if (!report_sensor && arena->hdr.pid == sensor.tgid)
+  if (maps__is_filtered(arena->hdr.pid))
     goto discard;
 
   /* === Parameter 1: name ================================================= */

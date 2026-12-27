@@ -76,7 +76,7 @@ static __always_inline int submit_failed_exec(const struct syscall *sc,
 {
   struct arena *arena;
 
-  if (sc->ret >= 0 || !maps__is_wanted(EVT_EXECVE))
+  if (sc->ret >= 0 || !maps__is_wanted(EVT_EXECVE, sc->task->tgid))
     return 0;
   arena = arena__get(EVT_EXECVE);
   if (!arena)

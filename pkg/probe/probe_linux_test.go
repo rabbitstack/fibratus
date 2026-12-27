@@ -24,7 +24,6 @@ import (
 	"context"
 	"maps"
 	"math/rand/v2"
-	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -34,6 +33,7 @@ import (
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf/ebpftest"
+	"github.com/rabbitstack/fibratus/internal/ebpf/kernel"
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
@@ -117,7 +117,7 @@ func newRecord(typ event.Type, pid, ppid uint32, start uint64, comm string, pars
 func procRecord(pid, ppid uint32, start uint64, comm, exe, cwd string, args ...string) ebpftest.Record {
 	r := newRecord(event.Type(ebpf.RecordProcess), pid, ppid, start, comm)
 	r.Image = &ebpftest.Image{
-		Exe: exe, Args: args, Cwd: cwd, ParentStartBootTime: second, SensorPID: pid, Envs: []string{"USER=" + comm},
+		Exe: exe, Args: args, Cwd: cwd, ParentStartBootTime: second, Envs: []string{"USER=" + comm},
 	}
 	return r
 }
@@ -139,14 +139,14 @@ func after(executions uint64, r ebpftest.Record) ebpftest.Record {
 // after one second.
 func forkRecord(pid, ppid uint32, start uint64, comm string) ebpftest.Record {
 	r := newRecord(event.Clone, pid, ppid, start, comm, uint64(unix.SIGCHLD))
-	r.Image = &ebpftest.Image{Exe: "/bin/" + comm, Args: []string{comm}, Cwd: "/", ParentStartBootTime: second, SensorPID: pid}
+	r.Image = &ebpftest.Image{Exe: "/bin/" + comm, Args: []string{comm}, Cwd: "/", ParentStartBootTime: second}
 	r.Header.Ret = int64(pid)
 	return r
 }
 
 func threadRecord(pid, tid uint32, start uint64) ebpftest.Record {
 	r := newRecord(event.Clone, pid, 1, start, "worker", uint64(unix.CLONE_THREAD))
-	r.Header.TID, r.Header.Ret = tid, int64(pid)
+	r.Header.TID, r.Header.Ret = tid, int64(tid)
 	return r
 }
 
@@ -177,7 +177,7 @@ func chdirRecord(pid uint32, start uint64, cwd string) ebpftest.Record {
 func scanOf(t *testing.T, p *Probe, start, end uint64, records ...ebpftest.Record) *ps.Scan {
 	t.Helper()
 	scan := ps.NewScan(p.mapper)
-	scan.Start, scan.End = start, end
+	scan.Start, scan.End, scan.Complete = start, end, true
 	for _, r := range records {
 		require.NoError(t, scan.Add(r.Decode(t)))
 	}
@@ -611,9 +611,12 @@ func TestRepairIsMergedInOrder(t *testing.T) {
 // kernelModel imitates the processes of a system. Whatever happens is described by
 // the record the programs would report.
 type kernelModel struct {
-	rnd   *rand.Rand
-	now   uint64
-	procs map[uint32]*modelProc
+	rnd *rand.Rand
+	now uint64
+	// nested tells that the sensor runs in a PID namespace. A scan can't tell whether the
+	// processes it misses run outside of it.
+	nested bool
+	procs  map[uint32]*modelProc
 	// exits holds the time at which the last process with the identifier exited
 	exits map[uint32]uint64
 	// lookups wait for a reply
@@ -648,7 +651,7 @@ func (proc *modelProc) merged(scan *ps.Scan) { proc.uidUnsure = proc.uidAt >= sc
 const modelIDs = 48
 
 func newKernelModel(seed uint64) *kernelModel {
-	k := &kernelModel{rnd: rand.New(rand.NewPCG(seed, 0)), now: second, exits: make(map[uint32]uint64)}
+	k := &kernelModel{rnd: rand.New(rand.NewPCG(seed, 0)), now: second, nested: seed%2 != 0, exits: make(map[uint32]uint64)}
 	k.procs = map[uint32]*modelProc{testPID: {pid: testPID, start: 1, execID: 1, exe: "/sbin/init", cwd: "/"}}
 	return k
 }
@@ -671,7 +674,7 @@ func (k *kernelModel) record(proc *modelProc, typ event.Type, pars ...any) ebpft
 
 func (k *kernelModel) recordImage(proc *modelProc, typ event.Type, pars ...any) ebpftest.Record {
 	rec := k.record(proc, typ, pars...)
-	rec.Image = &ebpftest.Image{Exe: proc.exe, Args: []string{proc.exe}, Cwd: proc.cwd, SensorPID: proc.pid}
+	rec.Image = &ebpftest.Image{Exe: proc.exe, Args: []string{proc.exe}, Cwd: proc.cwd}
 	if parent := k.procs[proc.ppid]; parent != nil {
 		rec.Image.ParentStartBootTime = parent.start
 	}
@@ -729,7 +732,7 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 		}
 		proc.threads = append(proc.threads, id)
 		rec := k.record(proc, event.Clone, uint64(unix.CLONE_THREAD))
-		rec.Header.TID, rec.Header.Ret = id, int64(proc.pid)
+		rec.Header.TID, rec.Header.Ret = id, int64(id)
 		return proc, rec
 	case 5:
 		if len(proc.threads) == 0 {
@@ -824,7 +827,7 @@ func (k *kernelModel) capture(t *testing.T, mapper *ps.Mapper, meanwhile func())
 	t.Helper()
 	scan := ps.NewScan(mapper)
 	k.now++
-	scan.Start = k.now
+	scan.Start, scan.Complete = k.now, !k.nested
 	for id := testPID; id < testPID+modelIDs; id++ {
 		k.now++
 		if rec, ok := k.visit(id); ok {
@@ -839,6 +842,17 @@ func (k *kernelModel) capture(t *testing.T, mapper *ps.Mapper, meanwhile func())
 	return scan
 }
 
+// isInNamespace reports whether the state gives away that the process runs in the PID
+// namespace of the sensor.
+func (k *kernelModel) isInNamespace(proc *pstypes.PS) bool {
+	for p := proc.Parent; p != nil; p = p.Parent {
+		if running := k.procs[p.PID]; running != nil && running.start == p.StartBootTime {
+			return true
+		}
+	}
+	return false
+}
+
 // verify compares the state of all processes with the kernel.
 func (k *kernelModel) verify(t *testing.T, p *Probe) {
 	t.Helper()
@@ -847,9 +861,7 @@ func (k *kernelModel) verify(t *testing.T, p *Probe) {
 		want := k.procs[pid]
 		switch {
 		case want == nil:
-			// A sensor in a PID namespace of its own can't rule out that the process runs
-			// outside of it, unless a scan has found it before.
-			require.Falsef(t, ok && got.SensorPID != 0, "process %d is gone at %d", pid, k.now)
+			require.Falsef(t, ok && (!k.nested || k.isInNamespace(got)), "process %d is gone at %d", pid, k.now)
 		case !ok:
 			t.Fatalf("process %d is missing at %d", pid, k.now)
 		default:
@@ -1005,7 +1017,7 @@ func TestEventExclusion(t *testing.T) {
 	h := &recorder{}
 	p.AddEventHandler(h)
 
-	self := uint32(os.Getpid())
+	self := kernel.SensorPID()
 	run(t, p, f,
 		forkRecord(testPID, 1, second, "quiet"),
 		killRecord(testPID+1, second, "noisy"),

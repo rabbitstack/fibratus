@@ -7,14 +7,17 @@
 #include <helpers/path.h>
 #include <helpers/pending.h>
 #include <helpers/syscall.h>
+#include <maps/maps.h>
 
 /* The file is absent if the module was loaded from memory. */
 static __always_inline int submit_init_module(const struct syscall *sc,
                                               struct file *file, u64 params,
                                               u32 flags)
 {
-  struct arena *arena = arena__get(EVT_INIT_MODULE);
+  struct arena *arena = NULL;
 
+  if (maps__is_wanted(EVT_INIT_MODULE, sc->task->tgid))
+    arena = arena__get(EVT_INIT_MODULE);
   if (!arena)
     goto out;
 

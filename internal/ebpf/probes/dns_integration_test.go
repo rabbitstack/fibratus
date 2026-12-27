@@ -236,7 +236,7 @@ func send(t *testing.T, from, to net.Conn, msg []byte) {
 }
 
 func TestLookup(t *testing.T) {
-	c := startCapture(t, true, DNS, unix.SYS_MEMFD_CREATE)
+	c := startCapture(t, DNS, unix.SYS_MEMFD_CREATE)
 	self := c.await(t, "syscall", createMemfd(t))
 
 	overUDP := func(client func(*testing.T, netip.AddrPort) net.Conn) func(*testing.T, netip.AddrPort) (net.Conn, net.Conn) {
@@ -301,7 +301,7 @@ func TestLookup(t *testing.T) {
 }
 
 func TestLookupAnswers(t *testing.T) {
-	c := startCapture(t, true, DNS)
+	c := startCapture(t, DNS)
 	server := listenUDP(t, dnsServer)
 	client := connected(t, dnsServer)
 
@@ -495,7 +495,7 @@ func TestLookupAnswers(t *testing.T) {
 
 // Whatever comes in, the programs have to decode it in the same way as the decoder below.
 func TestLookupRandomAnswers(t *testing.T) {
-	c := startCapture(t, true, DNS)
+	c := startCapture(t, DNS)
 	server := listenUDP(t, dnsServer)
 	client := connected(t, dnsServer)
 
@@ -716,7 +716,7 @@ func decodeAnswers(msg []byte) (answers []found, truncated bool) {
 
 // Only queries are looked at. A malformed one is reported as far as it can be read.
 func TestLookupQueries(t *testing.T) {
-	c := startCapture(t, true, DNS)
+	c := startCapture(t, DNS)
 	server := listenUDP(t, dnsServer)
 	client := connected(t, dnsServer)
 
@@ -780,7 +780,7 @@ func (c *capture) expire(t *testing.T, waited time.Duration) {
 }
 
 func TestLookupWithoutReply(t *testing.T) {
-	c := startCapture(t, true, DNS)
+	c := startCapture(t, DNS)
 	server := listenUDP(t, dnsServer)
 	client := connected(t, dnsServer)
 
@@ -816,7 +816,7 @@ func TestLookupWithoutReply(t *testing.T) {
 
 // A lookup may start while the programs are looking for the ones that waited too long.
 func TestLookupDuringExpiry(t *testing.T) {
-	c := startCapture(t, true, DNS)
+	c := startCapture(t, DNS)
 	server := listenUDP(t, dnsServer)
 	client := connected(t, dnsServer)
 
@@ -843,7 +843,7 @@ func TestLookupDuringExpiry(t *testing.T) {
 
 // Resolvers send a query again if there is no reply. Every one of them is reported.
 func TestRepeatedLookup(t *testing.T) {
-	c := startCapture(t, true, DNS)
+	c := startCapture(t, DNS)
 	server := listenUDP(t, dnsServer)
 	client := connected(t, dnsServer)
 
@@ -861,7 +861,7 @@ func TestRepeatedLookup(t *testing.T) {
 
 // A socket without a peer can ask several servers at once, even with the same message.
 func TestLookupFromSeveralServers(t *testing.T) {
-	c := startCapture(t, true, DNS)
+	c := startCapture(t, DNS)
 	client := unconnected(t, "udp4", dnsServer)
 	other := netip.MustParseAddrPort("127.0.53.54:53")
 	servers := []*peer{listenUDP(t, dnsServer), listenUDP(t, other)}
@@ -894,7 +894,7 @@ func TestLookupFromRedirectedServer(t *testing.T) {
 		"packet filter": redirectPackets,
 	} {
 		t.Run(how, func(t *testing.T) {
-			c := startCapture(t, true, DNS)
+			c := startCapture(t, DNS)
 			redirect(t, advertised, actual)
 			server := listenUDP(t, actual)
 			for what, client := range map[string]net.Conn{
@@ -980,7 +980,7 @@ table ip nat {
 
 // One system call can send several messages.
 func TestLookupsSentAtOnce(t *testing.T) {
-	c := startCapture(t, true, DNS)
+	c := startCapture(t, DNS)
 	// messages of the same size, as the segmentation of UDP packets requires
 	batch := func(n int) (names []string, queries [][]byte) {
 		for i := range n {
@@ -1038,7 +1038,7 @@ func TestLookupsSentAtOnce(t *testing.T) {
 // TCP holds a small message back as long as the last one wasn't acknowledged. Another task
 // may be running when it is finally sent.
 func TestDelayedLookup(t *testing.T) {
-	c := startCapture(t, true, DNS)
+	c := startCapture(t, DNS)
 	client, server := dialTCP(t, dnsServer)
 	require.NoError(t, client.SetNoDelay(false))
 
@@ -1065,7 +1065,7 @@ func TestDelayedLookup(t *testing.T) {
 // reply. Otherwise, it would be easy to hide something.
 func TestLookupsExceedLimit(t *testing.T) {
 	const limit = 2048 // mirrors MAX_DNS_LOOKUPS in the C source
-	c := startCapture(t, true, DNS)
+	c := startCapture(t, DNS)
 	server := listenUDP(t, dnsServer)
 	client := connected(t, dnsServer)
 
@@ -1085,7 +1085,8 @@ func TestLookupsExceedLimit(t *testing.T) {
 }
 
 func TestLookupsOfSensorAreNotObserved(t *testing.T) {
-	c := startCapture(t, false, DNS)
+	c := startCapture(t, DNS)
+	require.NoError(t, FilterPID(c.manager, kernel.SensorPID()))
 	server := listenUDP(t, dnsServer)
 	client := connected(t, dnsServer)
 	name := newName()
@@ -1124,7 +1125,7 @@ func BenchmarkPacketOverhead(b *testing.B) {
 	}
 	b.Run("detached", run)
 	b.Run("attached", func(b *testing.B) {
-		startManager(b, ebpf.RingBufferOptions{RecordHandler: func(*ebpf.EventRecord) error { return nil }}, true, DNS)
+		startManager(b, ebpf.RingBufferOptions{RecordHandler: func(*ebpf.EventRecord) error { return nil }}, DNS)
 		run(b)
 	})
 }

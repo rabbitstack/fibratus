@@ -80,11 +80,6 @@ type Options struct {
 	// one of them is unloaded at the same time.
 	ExcludedKfuncs []string
 
-	// Constants holds the values of the constants the programs declare with
-	// const volatile. The verifier knows them, so it eliminates the branches
-	// they disable.
-	Constants map[string]any
-
 	// MapSpecEditors holds the editors of the map definitions by map name.
 	MapSpecEditors map[string]MapSpecEditor
 
@@ -183,15 +178,6 @@ func (m *Manager) init(spec *ebpf.CollectionSpec, opts Options) error {
 // edit applies the options to the parsed object and matches its programs with
 // the probes.
 func (m *Manager) edit(spec *ebpf.CollectionSpec, opts Options) error {
-	for name, value := range opts.Constants {
-		v := spec.Variables[name]
-		if v == nil {
-			return fmt.Errorf("unknown eBPF constant %s", name)
-		}
-		if err := v.Set(value); err != nil {
-			return fmt.Errorf("setting eBPF constant %s: %w", name, err)
-		}
-	}
 	for name, edit := range opts.MapSpecEditors {
 		ms := spec.Maps[name]
 		if ms == nil {

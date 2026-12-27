@@ -18,7 +18,7 @@ static __always_inline int submit_accept(const struct syscall *sc, u32 flags)
   u16 family = 0;
   u32 pos;
 
-  if (!approval__begin(&approval, EVT_ACCEPT, sc->ret))
+  if (!approval__begin(&approval, EVT_ACCEPT, sc))
     return 0;
 
   /*

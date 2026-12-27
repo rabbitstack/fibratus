@@ -39,9 +39,6 @@ const (
 	// EventsRingBuffer is the ring buffer that carries the records of all
 	// programs.
 	EventsRingBuffer = "events"
-	// ReportSensor is the boolean constant that makes the programs report what
-	// the sensor itself does. Its processes are always reported.
-	ReportSensor = "report_sensor"
 
 	arenasMap = "arenas"
 
@@ -62,7 +59,6 @@ var preemptKfuncs = []string{
 // of their attachment, so every call returns new ones.
 func All() []*ebpf.Probe {
 	return slices.Concat(
-		sensorProbes(),
 		dispatcherProbes(),
 		iteratorProbes(),
 		acceptProbes(),

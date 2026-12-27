@@ -12,6 +12,7 @@
 #include <helpers/preempt.h>
 #include <helpers/ring.h>
 #include <helpers/syscall.h>
+#include <maps/maps.h>
 
 #define SIGNAL_GROUP_EXIT 0x00000004
 
@@ -43,6 +44,7 @@ int BPF_PROG(sched_process_exit, struct task_struct *task)
     type = EVT_EXIT;
     if (signal->flags & SIGNAL_GROUP_EXIT)
       status = signal->group_exit_code;
+    maps__unfilter(task->tgid);
   }
 
   if (ring__reserve_event(&ring, task, type, nr, status, 0))

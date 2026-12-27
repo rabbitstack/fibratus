@@ -65,6 +65,7 @@ func TestProbesMatchObject(t *testing.T) {
 		assert.True(t, functions[name], "no probe runs the function %s", name)
 	}
 	assert.Contains(t, spec.Maps, EventsRingBuffer)
+	assert.Contains(t, spec.Maps, pidFilterMap)
 	assert.True(t, pairs[TaskIterator])
 }
 
@@ -111,8 +112,8 @@ func TestSelectors(t *testing.T) {
 	assert.Equal(t, lifecycle, pairs(unix.SYS_READ), "there is no event for the syscall")
 
 	// The selectors have to refer to the declared probes, and reach all of them except
-	// for the ones that run on demand.
-	selected := map[ebpf.ProbeIdentificationPair]bool{IdentifySensor: true, ExpireLookups: true}
+	// for the one that runs on demand.
+	selected := map[ebpf.ProbeIdentificationPair]bool{ExpireLookups: true}
 	for typ := range selectors {
 		for _, id := range pairs(typ) {
 			selected[id] = true

@@ -34,6 +34,9 @@ type Scan struct {
 	// Start and End delimit the scan in nanoseconds since boot. A process that is
 	// not part of the scan wasn't running anymore when it started, or not yet.
 	Start, End uint64
+	// Complete tells that the scan covers all processes. It doesn't if the sensor runs in
+	// a PID namespace of its own, because it only finds the processes in there.
+	Complete bool
 
 	mapper  *Mapper
 	procs   map[uint32]*pstypes.PS
@@ -71,6 +74,20 @@ func (s *Scan) Add(rec *ebpf.EventRecord) error {
 	proc.Threads = s.threads[id]
 	s.procs[proc.PID] = proc
 	return nil
+}
+
+// covers reports whether the scan would have found the process if it were running. The
+// descendants of a process can't leave its PID namespace, so they are in sight if it is.
+func (s *Scan) covers(proc *pstypes.PS) bool {
+	if s.Complete {
+		return true
+	}
+	for p := proc.Parent; p != nil; p = p.Parent {
+		if found, ok := s.procs[p.PID]; ok && instanceOf(found) == instanceOf(p) {
+			return true
+		}
+	}
+	return false
 }
 
 // sorted returns the processes ordered by age. A parent is always older than its

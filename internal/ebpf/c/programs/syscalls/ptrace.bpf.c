@@ -14,7 +14,7 @@ SYSCALL_EXIT(ptrace, NR_PTRACE)
   struct approval approval;
   struct ring ring;
 
-  if (!approval__begin(&approval, EVT_PTRACE, sc->ret)
+  if (!approval__begin(&approval, EVT_PTRACE, sc)
       || !approval__check_number(&approval, ATTR_PTRACE_REQUEST, request))
     return 0;
   if (!ring__reserve_event(&ring,

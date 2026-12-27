@@ -16,7 +16,7 @@ static __always_inline int submit_unlink(const struct syscall *sc,
   struct approval approval;
   struct arena *arena;
 
-  if (!approval__begin(&approval, type, sc->ret))
+  if (!approval__begin(&approval, type, sc))
     goto out;
   arena = arena__get(type);
   if (!arena)

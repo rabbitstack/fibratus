@@ -4,6 +4,7 @@
 #include <definitions/approvers.h>
 #include <helpers/arena.h>
 #include <helpers/common.h>
+#include <helpers/syscall.h>
 #include <maps/maps.h>
 
 /*
@@ -237,17 +238,21 @@ static __always_inline bool approval__check_str(struct approval *approval,
 
 /*
  * Starts to check an event. Returns false if the event is unwanted, no matter
- * whether that is because of the policy or the return value of the syscall.
- * What the process state depends on must be reported without a check.
+ * whether that is because of the policy, the process or the return value of
+ * the syscall. What the process state depends on must be reported without a
+ * check.
  */
 static __always_inline bool approval__begin(struct approval *approval,
-                                            enum event_type type, s64 ret)
+                                            enum event_type type,
+                                            const struct syscall *sc)
 {
   const enum event_policy policy = maps__get_policy(type);
 
   __builtin_memset(approval, 0, sizeof(*approval));
-  if (policy != POLICY_FILTER)
-    return policy == POLICY_PASS;
+  if (policy < POLICY_PASS || maps__is_filtered(sc->task->tgid))
+    return false;
+  if (policy == POLICY_PASS)
+    return true;
 
   approval->table = maps__get_approvers();
   if (!approval->table)
@@ -262,7 +267,7 @@ static __always_inline bool approval__begin(struct approval *approval,
   approval->stats = maps__get_approver_stats(type);
   if (approval->stats)
     approval->stats->checked++;
-  return approval__check_number(approval, ATTR_RETVAL, ret);
+  return approval__check_number(approval, ATTR_RETVAL, sc->ret);
 }
 
 #endif /* APPROVER_H */

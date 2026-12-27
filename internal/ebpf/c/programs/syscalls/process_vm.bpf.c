@@ -5,6 +5,7 @@
 #include <helpers/common.h>
 #include <helpers/ring.h>
 #include <helpers/syscall.h>
+#include <maps/maps.h>
 
 /*
  * ssize_t process_vm_readv(pid_t pid,
@@ -19,12 +20,13 @@ static __always_inline int submit_process_vm(const struct syscall *sc,
   u64 rvec = syscall__arg(sc, 3);
   struct ring ring;
 
-  if (!ring__reserve_event(&ring,
-                           sc->task,
-                           type,
-                           sc->nr,
-                           sc->ret,
-                           sizeof(s32) + 2 * sizeof(u64)))
+  if (!maps__is_wanted(type, sc->task->tgid)
+      || !ring__reserve_event(&ring,
+                              sc->task,
+                              type,
+                              sc->nr,
+                              sc->ret,
+                              sizeof(s32) + 2 * sizeof(u64)))
     return 0;
 
   /* === Parameter 1: target_pid =========================================== */

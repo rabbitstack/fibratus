@@ -8,6 +8,7 @@
 #include <helpers/path.h>
 #include <helpers/pending.h>
 #include <helpers/syscall.h>
+#include <maps/maps.h>
 
 static __always_inline void mount__clear_pending(void)
 {
@@ -27,8 +28,10 @@ SYSCALL_EXIT(mount, NR_MOUNT)
 {
   u64 flags           = mount__strip_magic(syscall__arg(sc, 3));
   enum mount_op op    = mount__op(flags);
-  struct arena *arena = arena__get(EVT_MOUNT);
+  struct arena *arena = NULL;
 
+  if (maps__is_wanted(EVT_MOUNT, sc->task->tgid))
+    arena = arena__get(EVT_MOUNT);
   if (!arena)
     goto out;
 
@@ -85,7 +88,8 @@ SYSCALL_EXIT(move_mount, NR_MOVE_MOUNT)
   struct pending_mount *m;
 
   /* the exception that doesn't move anything */
-  if (!(flags & MOVE_MOUNT_SET_GROUP))
+  if (!(flags & MOVE_MOUNT_SET_GROUP)
+      && maps__is_wanted(EVT_MOUNT, sc->task->tgid))
     arena = arena__get(EVT_MOUNT);
   if (!arena)
     goto out;

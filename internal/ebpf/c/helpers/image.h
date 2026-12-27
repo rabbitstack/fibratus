@@ -58,10 +58,7 @@ arena__store_image(struct arena *arena, struct task_struct *task,
   /* === Image 5: parent_start_boottime ==================================== */
   arena__store_u64_param(arena, extract__start_boottime(parent));
 
-  /* === Image 6: sensor_pid =============================================== */
-  arena__store_u32_param(arena, extract__sensor_pid(task));
-
-  /* === Image 7: envs ===================================================== */
+  /* === Image 6: envs ===================================================== */
   arena__store_user_range_param(arena,
                                 owner,
                                 envs[0],

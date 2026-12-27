@@ -20,7 +20,7 @@ static __always_inline int submit_dup(const struct syscall *sc, u32 flags)
   struct sock *sk;
   u16 family = 0;
 
-  if (!approval__begin(&approval, EVT_DUP, sc->ret)
+  if (!approval__begin(&approval, EVT_DUP, sc)
       || !approval__check_number(&approval, ATTR_FD_TARGET, new_fd))
     return 0;
 
