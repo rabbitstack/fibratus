@@ -110,11 +110,16 @@ func TestDeliveredEventsAreReused(t *testing.T) {
 	ev := p.Acquire(0)
 	ev.Timestamp = 1
 	p.Publish(0, ev)
+	var acquired []*event.Event
 	waitFor(t, "the event to be reused", func() bool {
-		got := p.Acquire(0)
-		p.Release(0, got)
-		return got == ev
+		// The last event in is the first one out. An event released right away could
+		// end up on top of the delivered one and hide it.
+		acquired = append(acquired, p.Acquire(0))
+		return acquired[len(acquired)-1] == ev
 	})
+	for _, ev := range acquired {
+		p.Release(0, ev)
+	}
 	p.Close()
 }
 
