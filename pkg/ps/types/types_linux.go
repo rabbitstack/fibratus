@@ -92,7 +92,7 @@ type PS struct {
 	// CapEffective is the effective capability set as of the last fork or exec.
 	CapEffective uint64 `json:"cap_effective"`
 
-	// Username is the name associated with UID.
+	// Username is the name associated with UID. The snapshotter looks it up.
 	Username string `json:"username"`
 
 	// Envs contains process environment variables indexed by name.
@@ -129,6 +129,17 @@ type PS struct {
 func (ps *PS) Clone() *PS {
 	clone := *ps
 	return &clone
+}
+
+// SetCwd changes the working directory. The time tells when the kernel captured it, in
+// nanoseconds since boot.
+func (ps *PS) SetCwd(cwd string, bootTime uint64) {
+	ps.Cwd, ps.CaptureBootTime = cwd, bootTime
+}
+
+// SetUser changes the user and the group the process runs as.
+func (ps *PS) SetUser(uid, gid uint32) {
+	ps.UID, ps.GID, ps.Username = uid, gid, ""
 }
 
 // SetParent links the process to its parent. If the chain of the ancestors gets

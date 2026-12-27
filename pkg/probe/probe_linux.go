@@ -532,7 +532,9 @@ func (p *Probe) updateState(evt *event.Event) bool {
 	case evt.Type == event.ExitThread:
 		p.psnap.RemoveThread(evt.PS, evt.Tid, p.clock.BootTime(evt.Timestamp))
 	case evt.Type == event.Chdir:
-		evt.PS = p.psnap.SetCwd(evt.PS, evt.GetParamAsString(params.FilePath), p.clock.BootTime(evt.Timestamp))
+		evt.PS = evt.PS.Clone()
+		evt.PS.SetCwd(evt.GetParamAsString(params.FilePath), p.clock.BootTime(evt.Timestamp))
+		p.psnap.Put(evt.PS)
 	case evt.IsMapFile():
 		evt.PS = p.psnap.AddMmap(evt.PS, p.mapper.Mmap(evt))
 	}
@@ -560,11 +562,14 @@ func (p *Probe) findProcess(evt *event.Event) *pstypes.PS {
 		}
 		return proc
 	}
+	uid, gid := evt.Params.GetUint32ByName(params.UID), evt.Params.GetUint32ByName(params.GID)
 	// the credentials belong to threads, and the main one stands for the process
-	if evt.Tid != evt.PID {
-		return proc
+	if evt.Tid == evt.PID && (proc.UID != uid || proc.GID != gid) {
+		proc = proc.Clone()
+		proc.SetUser(uid, gid)
+		p.psnap.Put(proc)
 	}
-	return p.psnap.SetUser(proc, evt.Params.GetUint32ByName(params.UID), evt.Params.GetUint32ByName(params.GID))
+	return proc
 }
 
 // setExecveParams completes the executable path and command line parameters

@@ -54,6 +54,14 @@ func find(t *testing.T, s Snapshotter, pid uint32) *pstypes.PS {
 	return proc
 }
 
+// setCwd changes the working directory of the process and returns the new state. It tells
+// whether the snapshotter has accepted it.
+func setCwd(s Snapshotter, proc *pstypes.PS, cwd string, bootTime uint64) (*pstypes.PS, bool) {
+	proc = proc.Clone()
+	proc.SetCwd(cwd, bootTime)
+	return proc, s.Put(proc)
+}
+
 func mmapAt(addr uint64, file string) pstypes.Mmap {
 	return pstypes.Mmap{BaseAddress: va.Address(addr), Size: 4096, Type: "file", File: file}
 }
@@ -272,7 +280,9 @@ func TestExit(t *testing.T) {
 	late, ok := s.FindInstance(id)
 	require.True(t, ok)
 	assert.Same(t, proc, late)
-	assert.Same(t, proc, s.SetCwd(late, "/late", 9))
+	_, ok = setCwd(s, late, "/late", 9)
+	assert.False(t, ok)
+	assert.Same(t, proc, s.AddMmap(late, mmapAt(1, "/lib/late.so")))
 	assert.False(t, s.Put(newProc(10, 1, 5, 2, "")))
 	assert.Zero(t, s.Size())
 
@@ -361,9 +371,9 @@ func TestFindReplacedProgram(t *testing.T) {
 	check()
 
 	// it can't change what the process is running now
-	assert.Same(t, malware, s.SetCwd(malware, "/late", 9))
+	assert.Same(t, malware, s.AddMmap(malware, mmapAt(1, "/lib/late.so")))
 	s.AddThread(malware, 11, 9)
-	assert.Equal(t, "/", find(t, s, 10).Cwd)
+	assert.Empty(t, find(t, s, 10).Mmaps)
 	assert.Zero(t, find(t, s, 10).Threads.Len())
 
 	last, ok := s.Exit(Identity{PID: 10, StartBootTime: 5, ExecID: 4})
@@ -407,7 +417,8 @@ func TestThreadsOfProcess(t *testing.T) {
 	s.AddThread(proc, 11, 6)
 
 	// all states of the process share the threads, no matter which one was found
-	latest := s.SetCwd(proc, "/tmp", 2)
+	latest, ok := setCwd(s, proc, "/tmp", 2)
+	require.True(t, ok)
 	s.AddThread(latest, 12, 6)
 	s.RemoveThread(proc, 11, 6)
 	assert.Equal(t, 1, proc.Threads.Len())
@@ -452,15 +463,19 @@ func TestSetUser(t *testing.T) {
 	s.Put(proc)
 	assert.Equal(t, "root", proc.Username)
 
-	alice := s.SetUser(proc, 1000, 100)
+	setUser := func(proc *pstypes.PS, uid, gid uint32) *pstypes.PS {
+		proc = proc.Clone()
+		proc.SetUser(uid, gid)
+		require.True(t, s.Put(proc))
+		return proc
+	}
+	alice := setUser(proc, 1000, 100)
 	assert.Same(t, alice, find(t, s, 10))
 	assert.Equal(t, "alice", alice.Username)
 	assert.Equal(t, uint32(1000), alice.UID)
 	assert.Equal(t, uint32(100), alice.GID)
-	assert.Same(t, alice, s.SetUser(alice, 1000, 100))
-
-	assert.Equal(t, "root", proc.Username)
-	assert.Empty(t, s.SetUser(alice, 1001, 100).Username)
+	assert.Empty(t, setUser(alice, 1001, 100).Username)
+	assert.Equal(t, "root", proc.Username, "a state that was handed out never changes")
 }
 
 func TestFindParent(t *testing.T) {
@@ -490,8 +505,9 @@ func TestStateIsBounded(t *testing.T) {
 	assert.False(t, ok)
 
 	// known processes can still change
-	s.SetCwd(find(t, s, 1), "/tmp", 1)
-	assert.Equal(t, "/tmp", find(t, s, 1).Cwd)
+	proc, ok := setCwd(s, find(t, s, 1), "/tmp", 1)
+	assert.True(t, ok)
+	assert.Same(t, proc, find(t, s, 1))
 
 	require.NoError(t, s.Close())
 	assert.Zero(t, s.Size())
@@ -791,8 +807,10 @@ func TestConcurrentReads(t *testing.T) {
 		s.AddThread(proc, uint32(i), i)
 		proc = s.AddMmap(proc, mmapAt(i, "/lib/a.so"))
 		proc = s.AddMmap(proc, mmapAt(i+1, "/lib/b.so"))
-		proc = s.SetCwd(proc, "/tmp", i+2)
-		proc = s.SetUser(proc, uint32(i), 0)
+		proc = proc.Clone()
+		proc.SetCwd("/tmp", i+2)
+		proc.SetUser(uint32(i), 0)
+		s.Put(proc)
 		s.RemoveThread(proc, uint32(i), i)
 		if i%3 == 0 {
 			s.Exec(newProc(pid, 1, i+2, i+1, "/bin/other"))

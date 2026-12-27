@@ -71,14 +71,9 @@ type Snapshotter interface {
 	RemoveThread(proc *pstypes.PS, tid uint32, bootTime uint64)
 	// AddMmap adds the memory mapping to the process and returns the new state.
 	AddMmap(proc *pstypes.PS, mmap pstypes.Mmap) *pstypes.PS
-	// SetCwd changes the working directory of the process and returns the new state.
-	// The time tells when the directory was captured, in nanoseconds since boot.
-	SetCwd(proc *pstypes.PS, cwd string, bootTime uint64) *pstypes.PS
-	// SetUser changes the user and group of the process and returns the new state.
-	SetUser(proc *pstypes.PS, uid, gid uint32) *pstypes.PS
 
-	// Put adds a process whose creation was not observed. It reports false if the
-	// process has exited since.
+	// Put stores the state of a process, either because its creation was not observed
+	// or because it has changed. It reports false if the process has exited since.
 	Put(proc *pstypes.PS) bool
 	// Merge repairs the state with the processes found by the scan, which must not be
 	// used afterwards. All events that precede the end of the scan must have been
@@ -236,37 +231,18 @@ func (s *snapshotter) AddMmap(proc *pstypes.PS, mmap pstypes.Mmap) *pstypes.PS {
 	if i < 0 && len(proc.Mmaps) >= maxMmaps || i >= 0 && proc.Mmaps[i] == mmap {
 		return proc
 	}
-	return s.change(proc, func(ps *pstypes.PS) {
-		if i >= 0 {
-			ps.Mmaps = slices.Clone(ps.Mmaps)
-			ps.Mmaps[i] = mmap
-			return
-		}
-		// Earlier states share the array, but they don't see what is appended. Only the
-		// most recent one is ever appended to.
-		ps.Mmaps = append(ps.Mmaps, mmap)
-	})
-}
-
-func (s *snapshotter) SetCwd(proc *pstypes.PS, cwd string, bootTime uint64) *pstypes.PS {
-	return s.change(proc, func(ps *pstypes.PS) { ps.Cwd, ps.CaptureBootTime = cwd, bootTime })
-}
-
-func (s *snapshotter) SetUser(proc *pstypes.PS, uid, gid uint32) *pstypes.PS {
-	if proc.UID == uid && proc.GID == gid {
-		return proc
-	}
-	return s.change(proc, func(ps *pstypes.PS) { ps.UID, ps.GID = uid, gid })
-}
-
-// change replaces the state of the process with a changed copy. The state of a
-// process that has exited is final.
-func (s *snapshotter) change(proc *pstypes.PS, apply func(*pstypes.PS)) *pstypes.PS {
+	// Earlier states share the array, but they don't see what is appended. That is why
+	// only the current one may be appended to.
 	if current, _ := s.Find(proc.PID); current != proc {
 		return proc
 	}
 	proc = proc.Clone()
-	apply(proc)
+	if i < 0 {
+		proc.Mmaps = append(proc.Mmaps, mmap)
+	} else {
+		proc.Mmaps = slices.Clone(proc.Mmaps)
+		proc.Mmaps[i] = mmap
+	}
 	s.store(proc)
 	return proc
 }
