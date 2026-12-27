@@ -29,45 +29,26 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// platformFields are the fields that only the events of the eBPF programs have.
-type platformFields struct {
-	// BootTime is the occurrence of the event in nanoseconds since boot. In contrast
-	// to the timestamp, it is comparable to other events even if the wall clock was
-	// set in between.
-	BootTime uint64 `json:"-"`
-	// ExecID tells which of the programs that the process has executed the event
-	// belongs to.
-	ExecID uint64 `json:"-"`
-	// StateOnly tells that the event merely keeps the process state current. The
-	// handlers and consumers never get to see it.
-	StateOnly bool `json:"-"`
-}
-
 // Parse populates the event from the eBPF record. The event must be pristine,
 // either freshly allocated or reset. Nothing in the event aliases the record,
 // so the record can be reused as soon as the method returns.
 //
 // The image of a process that forks or executes a program belongs to the
 // process state, which is the business of the process mapper.
-func (e *Event) Parse(r *ebpf.EventRecord, clock *ebpf.Clock) error {
-	typ := Type(r.Header.Type)
+func (e *Event) Parse(rec *ebpf.EventRecord, dec *ParamDecoder, clock *ebpf.Clock) error {
+	typ := Type(rec.Header.Type)
 	if !typ.IsKnown() {
-		return fmt.Errorf("no event for eBPF record type %d", r.Header.Type)
+		return fmt.Errorf("no event for eBPF record type %d", rec.Header.Type)
 	}
 
 	e.Type = typ
-	e.PID = r.Header.PID
-	e.Tid = r.Header.TID
-	e.CPU = r.Header.CPU
-	e.StateOnly = r.Header.Flags&ebpf.FlagState != 0
-	e.Timestamp = clock.Time(r.Header.Timestamp).UnixNano()
-	e.BootTime = r.Header.Timestamp
-	e.ExecID = r.Task.ExecID
+	e.PID = rec.Header.PID
+	e.Tid = rec.Header.TID
+	e.CPU = rec.Header.CPU
+	e.Timestamp = clock.Timestamp(rec.Header.Timestamp)
 	e.Params = e.Params.Init(typ)
 
-	d := AcquireDecoder()
-	defer ReleaseDecoder(d)
-	if err := d.Decode(r, e); err != nil {
+	if err := dec.Decode(rec, e); err != nil {
 		return fmt.Errorf("decoding %s: %w", typ, err)
 	}
 	return nil
@@ -117,6 +98,5 @@ func (e *Event) HasFile() bool {
 // descriptor can be one.
 func (e *Event) HasSocket() bool { return e.Category() == Network || e.Type == Dup }
 
-// IsState reports whether the event is used only for state management. Besides the
-// types that have no other purpose, that applies to the ones nobody asked for.
-func (e *Event) IsState() bool { return e.StateOnly }
+// IsState reports whether the event is used only for state management.
+func (e *Event) IsState() bool { return e.Type.OnlyState() }

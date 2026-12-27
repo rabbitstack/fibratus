@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
+	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/health"
 	log "github.com/sirupsen/logrus"
 )
@@ -55,9 +56,10 @@ type eventStream struct {
 	stats   *StreamStats
 
 	flow     health.FlowConfig
-	newest   health.MaxStamp // the records have been read up to this time since boot
-	nextBeat uint64          // event-time deadline for the next beat. Reader goroutine only.
-	records  uint64          // records read, published on every beat. Reader goroutine only.
+	newest   health.MaxStamp    // the records have been read up to this time since boot
+	nextBeat uint64             // event-time deadline for the next beat. Reader goroutine only.
+	records  uint64             // records read, published on every beat. Reader goroutine only.
+	decoder  event.ParamDecoder // Reader goroutine only.
 }
 
 // newEventStream creates the stream that reads the ring buffer with the given name.
@@ -101,6 +103,12 @@ func (s *eventStream) handle(rec *ebpf.EventRecord) error {
 		s.beat(ts)
 	}
 	return s.handler(rec)
+}
+
+// parse populates the event from the record. Only the handler may call it, because the
+// decoder belongs to the reader.
+func (s *eventStream) parse(evt *event.Event, rec *ebpf.EventRecord) error {
+	return evt.Parse(rec, &s.decoder, s.clock)
 }
 
 // idle is called by the reader when there are no more records.

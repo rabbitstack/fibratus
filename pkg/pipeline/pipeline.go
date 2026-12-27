@@ -105,13 +105,9 @@ type Config struct {
 	// drainer keeps running.
 	OnPanic func(ev *event.Event, v any)
 
-	// Time returns the time the event is ordered by. Defaults to its timestamp.
-	// A source that stamps its events with a clock nobody can set should use that
-	// one, because setting the wall clock back would hold up the events.
-	Time func(*event.Event) int64
-
-	// Clock returns the current time in the same domain as Time. Defaults to
-	// time.Now.
+	// Clock returns the current time in the same domain as the time the events
+	// are published with, which is Event.Timestamp (UNIX nanoseconds) unless the
+	// source calls PublishAt. Defaults to time.Now.
 	Clock func() int64
 
 	// Health configures the pipeline watchdog, for example with the
@@ -168,7 +164,6 @@ type Pipeline struct {
 	health.Heartbeater
 
 	cfg     Config
-	timeOf  func(*event.Event) int64
 	clock   func() int64
 	sink    Sink
 	sources []sourceStats
@@ -207,17 +202,12 @@ func New(cfg Config) (*Pipeline, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	timeOf := cfg.Time
-	if timeOf == nil {
-		timeOf = func(ev *event.Event) int64 { return ev.Timestamp }
-	}
 	clock := cfg.Clock
 	if clock == nil {
 		clock = func() int64 { return time.Now().UnixNano() }
 	}
 	p := &Pipeline{
 		cfg:      cfg,
-		timeOf:   timeOf,
 		clock:    clock,
 		sink:     cfg.Sink,
 		batch:    make([]*event.Event, cfg.BatchSize),
@@ -310,11 +300,8 @@ func (p *Pipeline) ExpvarPublish() {
 	})
 }
 
-func (p *Pipeline) insert(sourceID SourceID, ev *event.Event) {
-	if ev == nil {
-		return
-	}
-	if !p.stages[sourceID].add(ev, p.timeOf(ev), p.clock(), &p.closed) {
+func (p *Pipeline) insert(sourceID SourceID, ev *event.Event, ts int64) {
+	if !p.stages[sourceID].add(ev, ts, p.clock(), &p.closed) {
 		p.stages[sourceID].put(ev) // a callback that outlived the sources' shutdown
 		return
 	}
@@ -490,9 +477,9 @@ func (p *Pipeline) waitForRoom(stats *sourceStats) bool {
 // then stops returning. A sink that never returns therefore stalls the event
 // worker thread, and so does a pipeline that is full before Start.
 //
-// A non-nil event must be handed back with exactly one of Publish or Release,
-// with the same source. Set the time of the event before Publish, because the
-// reorderer sorts on it. All methods are safe for concurrent use.
+// A non-nil event must be handed back with exactly one of Publish, PublishAt or
+// Release, with the same source. Set Timestamp before Publish: the reorderer
+// sorts on it. All methods are safe for concurrent use.
 func (p *Pipeline) Acquire(sourceID SourceID) *event.Event {
 	if p.closed.Load() {
 		return nil
@@ -508,8 +495,17 @@ func (p *Pipeline) Acquire(sourceID SourceID) *event.Event {
 // Publish hands an event to the reorderer. The event belongs to the
 // pipeline from here on and it should not be touched it again.
 func (p *Pipeline) Publish(sourceID SourceID, ev *event.Event) {
+	if ev != nil {
+		p.PublishAt(sourceID, ev, ev.Timestamp)
+	}
+}
+
+// PublishAt is Publish for the sources whose events also have a time that nobody
+// can set. The reorderer sorts on that one instead of the timestamp. If the wall
+// clock was set back, it would hold the event until the time comes again.
+func (p *Pipeline) PublishAt(sourceID SourceID, ev *event.Event, ts int64) {
 	p.sources[sourceID].published.Add(1)
-	p.insert(sourceID, ev)
+	p.insert(sourceID, ev, ts)
 }
 
 // Release gives back an acquired event without publishing it.

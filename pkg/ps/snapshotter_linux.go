@@ -61,8 +61,7 @@ type Snapshotter interface {
 	// Exec replaces the state of the process that has just executed a program.
 	Exec(proc *pstypes.PS)
 	// Exit removes the process and returns its last state, which is nil if the
-	// process or its program is unknown. It reports false if the process has already
-	// exited.
+	// process is unknown. It reports false if the process has already exited.
 	Exit(id Identity) (*pstypes.PS, bool)
 
 	// AddThread adds the thread that started at the given time, in nanoseconds since
@@ -78,9 +77,8 @@ type Snapshotter interface {
 	// SetUser changes the user and group of the process and returns the new state.
 	SetUser(proc *pstypes.PS, uid, gid uint32) *pstypes.PS
 
-	// Put adds a process whose creation or last execution was not observed. It reports
-	// false if the state is outdated, because the process has exited or executed
-	// another program since.
+	// Put adds a process whose creation was not observed. It reports false if the
+	// process has exited since.
 	Put(proc *pstypes.PS) bool
 	// Merge repairs the state with the processes found by the scan, which must not be
 	// used afterwards. All events that precede the end of the scan must have been
@@ -108,7 +106,8 @@ type Identity struct {
 	PID uint32
 	// StartBootTime tells the process apart from others that went by the same PID.
 	StartBootTime uint64
-	// ExecID tells the program apart from others that the process has executed.
+	// ExecID tells the program apart from others that the process has executed. If it
+	// is zero, the last one is meant.
 	ExecID uint64
 }
 
@@ -273,18 +272,8 @@ func (s *snapshotter) change(proc *pstypes.PS, apply func(*pstypes.PS)) *pstypes
 }
 
 // Put must not bring back a process that has exited, nor replace the one that has
-// taken over its identifier. Only what a process keeps when it executes a program is
-// adopted from the known state.
+// taken over its identifier.
 func (s *snapshotter) Put(proc *pstypes.PS) bool {
-	if known, ok := s.Find(proc.PID); ok && instanceOf(known) == instanceOf(proc) {
-		keepParent(proc, known)
-		if known.ExecID > proc.ExecID {
-			return false
-		}
-		if proc.Cwd == "" {
-			proc.Cwd, proc.CaptureBootTime = known.Cwd, known.CaptureBootTime
-		}
-	}
 	s.link(proc)
 	if s.isGone(proc) {
 		return false
@@ -421,7 +410,7 @@ func (s *snapshotter) find(id Identity) *pstypes.PS {
 	if proc == nil || proc.StartBootTime != id.StartBootTime {
 		proc = s.exited.states[id.instance()]
 	}
-	if proc == nil || proc.ExecID != id.ExecID {
+	if id.ExecID != 0 && (proc == nil || proc.ExecID != id.ExecID) {
 		proc = s.replaced.states[id]
 	}
 	return proc

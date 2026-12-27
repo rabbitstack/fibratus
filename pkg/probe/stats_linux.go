@@ -42,7 +42,7 @@ type Stats struct {
 	EventsUnknown   atomic.Uint64 // records of a type no event exists for
 	EventsMalformed atomic.Uint64 // records that couldn't be decoded
 
-	ProcessesMissed atomic.Uint64 // events whose process or program was absent from the state
+	ProcessesMissed atomic.Uint64 // events whose process was absent from the state
 	ProcessResyncs  atomic.Uint64 // scans merged into the state to make up for lost records
 
 	Stream StreamStats

@@ -46,8 +46,8 @@ type policy uint8
 const (
 	// policyDrop discards the events before anything about them is collected.
 	policyDrop policy = iota
-	// policyState reports the events with ebpf.FlagState. They keep the process state
-	// current, but are of no interest otherwise.
+	// policyState only reports what the process state depends on. The attempts that
+	// failed don't change it.
 	policyState
 	// policyPass reports the events.
 	policyPass
@@ -62,6 +62,7 @@ var stateTypes = []uint16{unix.SYS_CLONE, unix.SYS_EXECVE, unix.SYS_EXIT, unix.S
 // Enable makes the programs report the events of the given types that any of their
 // approvers is in favor of, or all events of a type without approvers. All other
 // events are dropped in the kernel, except for the ones the process state depends on.
+// It is up to the caller to tell these apart from the events it has asked for.
 // The manager has to be initialized. If it is already running, the programs that
 // aren't needed anymore are detached.
 func Enable(m *ebpf.Manager, events map[uint16][]approver.Approver) error {

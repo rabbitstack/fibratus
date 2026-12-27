@@ -194,7 +194,7 @@ var testClock = ebpf.NewClock()
 func (rt *ruleTest) matches(t testing.TB, r ebpftest.Record) bool {
 	t.Helper()
 	evt := &event.Event{}
-	require.NoError(t, evt.Parse(r.Decode(t), testClock))
+	require.NoError(t, evt.Parse(r.Decode(t), &event.ParamDecoder{}, testClock))
 	return slices.ContainsFunc(rt.rules, func(f filter.Filter) bool { return f.Eval(evt) })
 }
 

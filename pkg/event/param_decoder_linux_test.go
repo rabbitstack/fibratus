@@ -63,7 +63,7 @@ func dnsRecord() ebpftest.Record {
 func parse(t testing.TB, r ebpftest.Record) *Event {
 	t.Helper()
 	e := &Event{}
-	require.NoError(t, e.Parse(r.Decode(t), ebpf.NewClock()))
+	require.NoError(t, e.Parse(r.Decode(t), &ParamDecoder{}, ebpf.NewClock()))
 	return e
 }
 
@@ -409,10 +409,10 @@ func TestParseKeepsRawValues(t *testing.T) {
 
 func TestParseRejectsInvalidRecords(t *testing.T) {
 	for _, typ := range []Type{Unknown, unix.SYS_READ, DNSLookup - 1, MaxEvent, Type(ebpf.RecordProcess), Type(ebpf.RecordThread), 1<<16 - 1} {
-		require.Errorf(t, (&Event{}).Parse(newRecord(typ, 0, 0).Decode(t), ebpf.NewClock()), "type %d", typ)
+		require.Errorf(t, (&Event{}).Parse(newRecord(typ, 0, 0).Decode(t), &ParamDecoder{}, ebpf.NewClock()), "type %d", typ)
 	}
 	for _, typ := range AllTypes() {
-		err := (&Event{}).Parse(newRecord(typ, 0, 0).Decode(t), ebpf.NewClock())
+		err := (&Event{}).Parse(newRecord(typ, 0, 0).Decode(t), &ParamDecoder{}, ebpf.NewClock())
 		if typ == Exit || typ == ExitThread {
 			require.NoErrorf(t, err, "the header tells it all about %s", typ)
 			continue
@@ -434,7 +434,6 @@ func TestParseCommonParams(t *testing.T) {
 	assert.Equal(t, uint32(4242), evt.PID)
 	assert.Equal(t, uint32(4243), evt.Tid)
 	assert.Equal(t, uint16(2), evt.CPU)
-	assert.Equal(t, uint64(7), evt.ExecID)
 	for name, want := range map[string]string{
 		params.ProcessID: "4242", params.ThreadID: "4243", params.ProcessParentID: "1", params.ProcessName: "bash",
 		params.UID: "1000", params.GID: "1000", params.EUID: "0", params.EGID: "100", params.SyscallID: "257",
@@ -447,7 +446,7 @@ func TestParseCommonParams(t *testing.T) {
 func TestParseReusedEventDoesNotLeakParams(t *testing.T) {
 	e := parse(t, openatRecord())
 	e.Reset()
-	require.NoError(t, e.Parse(newRecord(Exit, 0, 0).Decode(t), ebpf.NewClock()))
+	require.NoError(t, e.Parse(newRecord(Exit, 0, 0).Decode(t), &ParamDecoder{}, ebpf.NewClock()))
 	assert.False(t, e.Params.Contains(params.FilePath))
 	assert.Equal(t, GetTypeInfo(Exit).ParamCount(), e.Params.Size())
 }
@@ -520,7 +519,7 @@ func FuzzParse(f *testing.F) {
 			return
 		}
 		evt := &Event{}
-		if evt.Parse(&rec, clock) == nil {
+		if evt.Parse(&rec, &ParamDecoder{}, clock) == nil {
 			_ = evt.Params.String()
 			_ = evt.MarshalJSON()
 		}
@@ -535,14 +534,15 @@ func BenchmarkParse(b *testing.B) {
 	}
 	for name, r := range records {
 		b.Run(name, func(b *testing.B) {
-			buf, rec, clock, e := r.Encode(), &ebpf.EventRecord{}, ebpf.NewClock(), &Event{}
+			buf, rec, clock := r.Encode(), &ebpf.EventRecord{}, ebpf.NewClock()
+			d, e := &ParamDecoder{}, &Event{}
 			b.ReportAllocs()
 			for b.Loop() {
 				e.Reset()
 				if err := rec.Decode(buf); err != nil {
 					b.Fatal(err)
 				}
-				if err := e.Parse(rec, clock); err != nil {
+				if err := e.Parse(rec, d, clock); err != nil {
 					b.Fatal(err)
 				}
 			}

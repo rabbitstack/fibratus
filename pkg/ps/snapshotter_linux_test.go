@@ -100,7 +100,7 @@ func TestForkOfUnknownProgram(t *testing.T) {
 			s.Put(init)
 			known := newProc(10, 1, 2, 5, exe)
 			if exe == "" {
-				known.ExecID = 6
+				known.ExecID = 0
 			}
 			known.Envs = map[string]string{"HOME": "/root"}
 			s.Put(known)
@@ -351,7 +351,7 @@ func TestFindReplacedProgram(t *testing.T) {
 	}
 	check := func() {
 		t.Helper()
-		assert.Equal(t, "unknown", found(0))
+		assert.Equal(t, "/bin/other", found(0), "the last one")
 		assert.Equal(t, "/sbin/init", found(1))
 		assert.Equal(t, "/tmp/malware", found(2))
 		assert.Equal(t, "/bin/innocent", found(3))
@@ -372,40 +372,32 @@ func TestFindReplacedProgram(t *testing.T) {
 	check()
 }
 
-// Nothing but an event tells about the program, because its execution was missed.
-func TestPutUnknownProgram(t *testing.T) {
+// Nothing but an event tells about the process, because its creation was missed.
+func TestPutUnknownProcess(t *testing.T) {
 	s := NewSnapshotter()
 	parent := newProc(1, 0, 1, 1, "/sbin/init")
 	s.Put(parent)
-	s.Put(newProc(2, 0, 1, 1, "/sbin/reaper"))
-	s.Fork(childOf(parent, 10, 5, 1, "/sbin/init"))
-	s.AddThread(find(t, s, 10), 11, 6)
-	s.SetCwd(find(t, s, 10), "/tmp", 7)
+	s.Put(newProc(10, 1, 4, 1, "/bin/older"))
 
-	partial := func(execID uint64) *pstypes.PS {
-		proc := newProc(10, 2, 5, execID, "")
-		proc.Name, proc.Cwd = "nc", ""
-		return proc
-	}
-	require.True(t, s.Put(partial(3)))
-	proc := find(t, s, 10)
-	assert.True(t, proc.IsPartial())
-	assert.Equal(t, "nc", proc.Name)
-	assert.Same(t, parent, proc.Parent)
-	assert.Equal(t, uint32(1), proc.Ppid, "the kernel hands orphans over to another parent")
-	assert.Equal(t, "/tmp", proc.Cwd, "the working directory survives an execution")
-	assert.Zero(t, proc.Threads.Len(), "the threads don't")
+	partial := newProc(10, 1, 5, 0, "")
+	require.True(t, s.Put(partial))
+	assert.Same(t, partial, find(t, s, 10))
+	assert.True(t, partial.IsPartial())
+	assert.Same(t, parent, partial.Parent)
+	assert.NotNil(t, partial.Threads)
 
-	// the event is older than what is known by now
-	late := partial(2)
-	assert.False(t, s.Put(late))
-	assert.Same(t, parent, late.Parent)
-	assert.Same(t, proc, find(t, s, 10))
+	// another process has taken over the identifier
+	outdated := newProc(10, 1, 4, 0, "")
+	assert.False(t, s.Put(outdated))
+	assert.Same(t, parent, outdated.Parent)
+	assert.Same(t, partial, find(t, s, 10))
 
-	last, ok := s.Exit(Identity{PID: 10, StartBootTime: 5, ExecID: 4})
+	// what it was running may be known by its number
+	proc, ok := s.FindInstance(Identity{PID: 10, StartBootTime: 5})
 	assert.True(t, ok)
-	assert.Nil(t, last, "it has executed yet another program")
-	assert.Equal(t, uint32(2), s.Size())
+	assert.Same(t, partial, proc)
+	_, ok = s.FindInstance(Identity{PID: 10, StartBootTime: 5, ExecID: 3})
+	assert.False(t, ok)
 }
 
 func TestThreadsOfProcess(t *testing.T) {
@@ -741,7 +733,7 @@ func TestMergeThreadsAndDirectory(t *testing.T) {
 			s := NewSnapshotter()
 			known := newProc(10, 1, 5, tt.execID, "/bin/app")
 			if tt.execID == partial {
-				known.ExecID, known.Exe = 4, ""
+				known.Exe = ""
 			}
 			known.Cwd, known.CaptureBootTime = tt.cwd, tt.cwdAt
 			s.Put(known)
@@ -759,22 +751,6 @@ func TestMergeThreadsAndDirectory(t *testing.T) {
 			assert.True(t, proc.Threads.Contains(12), "events of threads were lost")
 		})
 	}
-}
-
-// The process changed its directory and executed a program, but nothing told about it until
-// the program did something. The scan knows better, although it is older than that.
-func TestMergeDirectoryOfUnknownProgram(t *testing.T) {
-	s := NewSnapshotter()
-	s.Put(newProc(10, 1, 5, 3, "/bin/app"))
-	partial := at(160, newProc(10, 1, 5, 4, ""))
-	partial.Cwd = ""
-	s.Put(partial)
-	assert.Equal(t, "/", find(t, s, 10).Cwd)
-
-	found := at(150, newProc(10, 1, 5, 4, "/bin/app"))
-	found.Cwd = "/found"
-	s.Merge(newScan(100, 200, found))
-	assert.Equal(t, "/found", find(t, s, 10).Cwd)
 }
 
 // Consumers read the state on their own goroutines while events keep changing it.

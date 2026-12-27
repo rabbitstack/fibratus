@@ -10,6 +10,7 @@
 #include <helpers/common.h>
 #include <helpers/path.h>
 #include <helpers/syscall.h>
+#include <maps/maps.h>
 
 #define MAX_FAILED_ARGS 64
 #define MAX_FAILED_ARG_LEN 1024
@@ -75,7 +76,7 @@ static __always_inline int submit_failed_exec(const struct syscall *sc,
 {
   struct arena *arena;
 
-  if (sc->ret >= 0)
+  if (sc->ret >= 0 || !maps__is_wanted(EVT_EXECVE))
     return 0;
   arena = arena__get(EVT_EXECVE);
   if (!arena)

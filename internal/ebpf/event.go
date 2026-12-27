@@ -46,9 +46,6 @@ const (
 	// contrast to the paths resolved by the kernel, it may contain dots, repeated
 	// slashes and symbolic links.
 	FlagUserPath
-	// FlagState is set when the event is only reported to keep the process state
-	// current.
-	FlagState
 )
 
 const (

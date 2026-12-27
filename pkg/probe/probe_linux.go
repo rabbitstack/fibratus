@@ -96,6 +96,10 @@ type Probe struct {
 	_     cpu.CacheLinePad
 	stats Stats
 
+	// enabledEventTypes marks the event types that are delivered to the handlers and
+	// consumers.
+	enabledEventTypes atomic.Pointer[[event.MaxEvent]bool]
+
 	// enableMu makes sure that the last rule set wins if several are applied
 	enableMu sync.Mutex
 	// approvers are the ones in effect. There are none without a rule set.
@@ -113,7 +117,7 @@ type Probe struct {
 
 	errs chan error
 
-	// missed is set when an event refers to a process or program absent from the state
+	// missed is set when an event refers to a process absent from the state
 	missed atomic.Bool
 	// repair is the scan waiting to be merged into the state by the sink
 	repair atomic.Pointer[ps.Scan]
@@ -179,18 +183,21 @@ func (p *Probe) ApplyRuleSet(rs *rules.RuleSet) error {
 	return nil
 }
 
-// enableEvents tells the kernel which events are wanted. It drops the other ones, so
-// they don't have to be filtered in here.
+// enableEvents tells the kernel which events are wanted. It drops the other ones, except
+// for those the process state depends on. They go no further than that.
 func (p *Probe) enableEvents() error {
 	p.enableMu.Lock()
 	defer p.enableMu.Unlock()
 	rs := p.rs.Load()
 	approvers := rs.GetApprovers()
-	enabled, missing := p.enabledTypes(rs)
-	events := make(map[uint16][]approver.Approver, len(enabled))
-	for _, t := range enabled {
+	types, missing := p.enabledTypes(rs)
+	enabled := new([event.MaxEvent]bool)
+	events := make(map[uint16][]approver.Approver, len(types))
+	for _, t := range types {
+		enabled[t] = true
 		events[uint16(t)] = kernelApprovers(approvers, t)
 	}
+	p.enabledEventTypes.Store(enabled)
 	if err := probes.Enable(p.manager, events); err != nil {
 		return err
 	}
@@ -435,19 +442,26 @@ func (p *Probe) ProcessEvent(rec *ebpf.EventRecord) error {
 		p.stats.EventsMalformed.Add(1)
 		return err
 	}
-	p.pipeline.Publish(ebpfSource, evt)
+	p.pipeline.PublishAt(ebpfSource, evt, int64(rec.Header.Timestamp))
 	return nil
 }
 
 // parse decodes the record into the event. The process state found in the
 // record travels to the sink with the event, which merges it into the state of
 // the process.
-func (p *Probe) parse(evt *event.Event, rec *ebpf.EventRecord) error {
-	err := evt.Parse(rec, p.clock)
-	if err != nil || rec.Header.Image == 0 {
+func (p *Probe) parse(evt *event.Event, rec *ebpf.EventRecord) (err error) {
+	if err := p.stream.parse(evt, rec); err != nil {
 		return err
 	}
-	evt.PS, err = p.mapper.Proc(rec)
+	switch {
+	case rec.Header.Image != 0:
+		evt.PS, err = p.mapper.Proc(rec)
+	case evt.Type == event.DNSLookup:
+		// A lookup is reported after the fact. It has to tell which program it was,
+		// because the process may be running another one by then.
+		evt.PS = p.mapper.PartialProc(evt)
+		evt.PS.ExecID = rec.Task.ExecID
+	}
 	return err
 }
 
@@ -456,14 +470,14 @@ func (p *Probe) parse(evt *event.Event, rec *ebpf.EventRecord) error {
 func (p *Probe) Handle(evt *event.Event) {
 	// The scan reflects the state at the time it finished, so it is merged once
 	// all earlier events have been handled.
-	if scan := p.repair.Load(); scan != nil && evt.BootTime > scan.End {
+	if scan := p.repair.Load(); scan != nil && p.clock.BootTime(evt.Timestamp) > scan.End {
 		p.repair.Store(nil)
 		added, updated, removed := p.psnap.Merge(scan)
 		p.stats.ProcessResyncs.Add(1)
 		log.Infof("process state resynchronized: added=%d updated=%d removed=%d", added, updated, removed)
 	}
 
-	if !p.updateState(evt) || evt.IsState() {
+	if !p.updateState(evt) || !p.enabledEventTypes.Load()[evt.Type] {
 		return
 	}
 	p.stats.EventsProcessed.Add(1)
@@ -514,11 +528,11 @@ func (p *Probe) updateState(evt *event.Event) bool {
 	evt.PS = p.findProcess(evt)
 	switch {
 	case evt.IsCreateThread():
-		p.psnap.AddThread(evt.PS, evt.Tid, evt.BootTime)
+		p.psnap.AddThread(evt.PS, evt.Tid, p.clock.BootTime(evt.Timestamp))
 	case evt.Type == event.ExitThread:
-		p.psnap.RemoveThread(evt.PS, evt.Tid, evt.BootTime)
+		p.psnap.RemoveThread(evt.PS, evt.Tid, p.clock.BootTime(evt.Timestamp))
 	case evt.Type == event.Chdir:
-		evt.PS = p.psnap.SetCwd(evt.PS, evt.GetParamAsString(params.FilePath), evt.BootTime)
+		evt.PS = p.psnap.SetCwd(evt.PS, evt.GetParamAsString(params.FilePath), p.clock.BootTime(evt.Timestamp))
 	case evt.IsMapFile():
 		evt.PS = p.psnap.AddMmap(evt.PS, p.mapper.Mmap(evt))
 	}
@@ -526,19 +540,20 @@ func (p *Probe) updateState(evt *event.Event) bool {
 }
 
 // findProcess returns the state of the process that generated the event. If the
-// process or the program it was running is unknown, because an event was lost, the
-// state is made up of what this one tells about it. The next scan completes the rest.
+// process is unknown, because an event was lost, the state is made up of what this one
+// tells about it. The next scan completes the rest.
 func (p *Probe) findProcess(evt *event.Event) *pstypes.PS {
 	proc, ok := p.psnap.FindInstance(ps.IdentityOf(evt))
-	if !ok {
-		proc = p.mapper.PartialProc(evt)
-	}
 	// A lookup is reported after the fact, so it tells nothing about the present. The
 	// process may have exited or changed its credentials in the meantime.
 	if evt.Type == event.DNSLookup {
+		if !ok {
+			return evt.PS
+		}
 		return proc
 	}
 	if !ok {
+		proc = p.mapper.PartialProc(evt)
 		if p.psnap.Put(proc) {
 			p.stats.ProcessesMissed.Add(1)
 			p.missed.Store(true)
@@ -589,6 +604,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, sup *
 		errs:           make(chan error, 1000),
 		resyncInterval: resyncInterval,
 	}
+	p.enabledEventTypes.Store(new([event.MaxEvent]bool))
 	p.supervisor = sup
 	p.processKiller = NewProcessKiller(NewProcessKillerOS())
 	p.stream = newEventStream(probes.EventsRingBuffer, p.ProcessEvent, clock, &p.stats.Stream, p.errs)
@@ -597,8 +613,6 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, sup *
 	c := pipeline.DefaultConfig(1)
 	c.Lag = pipelineLag
 	c.Slack = pipelineSlack
-	// the wall clock can be set, which must not hold up the events
-	c.Time = func(evt *event.Event) int64 { return int64(evt.BootTime) }
 	c.Clock = func() int64 { return int64(clock.Estimate()) }
 	c.Sink = p
 	c.Health = []health.Option{health.WithPressure(health.PressureConfig{Counters: p.consumerLoad})}

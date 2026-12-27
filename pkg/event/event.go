@@ -92,8 +92,6 @@ type Event struct {
 
 	// Tags represents any tags that are meaningful to this event.
 	Tags Tags `json:"tags"`
-
-	platformFields
 }
 
 // Time returns the event timestamp as local time.
@@ -125,7 +123,6 @@ func (e *Event) Reset() {
 	e.Num, e.Timestamp, e.Flags = 0, 0, 0
 	e.PID, e.Tid, e.CPU = 0, 0, 0
 	e.Type = 0
-	e.platformFields = platformFields{}
 
 	e.Callstack.Release()
 
@@ -152,7 +149,7 @@ func (e *Event) Clone() *Event {
 func (e *Event) CopyTo(c *Event) {
 	c.Num, c.Timestamp, c.Flags = e.Num, e.Timestamp, e.Flags
 	c.PID, c.Tid, c.CPU = e.PID, e.Tid, e.CPU
-	c.Type, c.platformFields, c.PS = e.Type, e.platformFields, e.PS
+	c.Type, c.PS = e.Type, e.PS
 
 	c.Params = append(c.Params[:0], e.Params...)
 	for i := range c.Params {

@@ -113,7 +113,7 @@ type PS struct {
 
 	// ExecID counts the programs executed by the process and its ancestors. It
 	// grows with every execution, so it tells which of two states is the newer
-	// one.
+	// one. It is zero if nothing but an event tells about the process.
 	ExecID uint64 `json:"-"`
 
 	// CaptureBootTime is when the kernel captured the working directory, measured
@@ -161,7 +161,7 @@ func (ps *PS) withAncestors(n int) *PS {
 }
 
 // IsPartial reports whether it is unknown what the process is running, because its
-// execution was missed. The state only contains what some event tells about it.
+// creation was missed. The state only contains what some event tells about it.
 func (ps *PS) IsPartial() bool { return ps.Exe == "" }
 
 // UUID returns a stable identifier for this process instance.

@@ -115,7 +115,16 @@ func (c *Clock) Time(ns uint64) time.Time {
 	if ns == 0 {
 		return time.Time{}
 	}
-	return time.Unix(0, int64(ns)+c.wall.Load())
+	return time.Unix(0, c.Timestamp(ns))
+}
+
+// Timestamp converts nanoseconds since boot into nanoseconds since the UNIX epoch.
+func (c *Clock) Timestamp(ns uint64) int64 { return int64(ns) + c.wall.Load() }
+
+// BootTime is the inverse of Timestamp. If the wall clock was set in between, the
+// result is off by the same amount, but it is never in the future.
+func (c *Clock) BootTime(timestamp int64) uint64 {
+	return min(uint64(max(timestamp-c.wall.Load(), 0)), c.Estimate())
 }
 
 // read returns the time of the clock. It can't fail for a clock the kernel has.

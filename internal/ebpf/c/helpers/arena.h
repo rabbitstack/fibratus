@@ -65,8 +65,6 @@ static __always_inline struct arena *arena__get(enum event_type type)
   arena = arena__acquire();
   if (!arena)
     stats__arena_busy(type);
-  else if (policy == POLICY_STATE)
-    arena->flags = EVT_FLAG_STATE;
   return arena;
 }
 

@@ -31,11 +31,10 @@ static __always_inline bool ring__reserve_event(struct ring *ring,
                                                 enum event_type type, u16 nr,
                                                 s64 ret, const u32 size)
 {
-  const enum event_policy policy = maps__get_policy(type);
-  const u32 len                  = RECORD_PREFIX_LEN + size;
+  const u32 len = RECORD_PREFIX_LEN + size;
   struct event_hdr *hdr;
 
-  if (policy == POLICY_DROP)
+  if (maps__get_policy(type) == POLICY_DROP)
     return false;
 
   ring->pos  = RECORD_PREFIX_LEN;
@@ -50,8 +49,6 @@ static __always_inline bool ring__reserve_event(struct ring *ring,
 
   hdr = ring->data;
   record__init_header(hdr, task, type, nr, ret, len);
-  if (policy == POLICY_STATE)
-    hdr->flags = EVT_FLAG_STATE;
   record__init_task(ring->data + sizeof(*hdr), task);
   return true;
 }

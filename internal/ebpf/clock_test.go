@@ -112,6 +112,20 @@ func TestClockSync(t *testing.T) {
 	assert.WithinDuration(t, time.Now(), c.Time(c.Now()), time.Second)
 }
 
+// The wall clock may be set after an event was stamped with it.
+func TestClockBootTime(t *testing.T) {
+	const at = uint64(time.Second)
+	c := NewClock()
+	timestamp := c.Timestamp(at)
+	assert.Equal(t, c.Time(at).UnixNano(), timestamp)
+	assert.Equal(t, at, c.BootTime(timestamp))
+
+	c.wall.Add(int64(time.Hour))
+	assert.Zero(t, c.BootTime(timestamp), "the system wasn't running back then")
+	c.wall.Add(-24 * int64(time.Hour))
+	assert.LessOrEqual(t, c.BootTime(timestamp), c.Estimate(), "events don't happen in the future")
+}
+
 func BenchmarkClock(b *testing.B) {
 	c := NewClock()
 	b.Run("now", func(b *testing.B) {

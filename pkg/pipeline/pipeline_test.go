@@ -130,23 +130,24 @@ func TestOrdersAcrossSourcesConcurrently(t *testing.T) {
 
 // Events ordered by a clock of their own don't care about the wall clock, which may
 // have been set in the meantime.
-func TestOrdersByConfiguredTime(t *testing.T) {
+func TestPublishAtOrdersByGivenTime(t *testing.T) {
 	c := &collector{t: t}
 	p := newTestPipeline(t, 1, c, func(cfg *Config) {
 		cfg.Lag = time.Nanosecond
 		cfg.Clock = func() int64 { return 100 }
-		cfg.Time = func(ev *event.Event) int64 { return int64(ev.PID) }
 	})
 
-	now := time.Now().UnixNano()
-	require.NoError(t, put(t, p, 0, now, 2))
-	require.NoError(t, put(t, p, 0, now-int64(time.Hour), 3))
-	require.NoError(t, put(t, p, 0, now+int64(time.Hour), 1))
+	now, hour := time.Now().UnixNano(), int64(time.Hour)
+	for _, e := range []struct{ at, timestamp int64 }{{2, now}, {3, now - hour}, {1, now + hour}} {
+		ev := p.Acquire(0)
+		ev.Timestamp = e.timestamp
+		p.PublishAt(0, ev, e.at)
+	}
 	go p.Start()
 	defer p.Close()
 
 	waitFor(t, "the events", func() bool { return c.n.Load() == 3 })
-	assert.Equal(t, []int64{now + int64(time.Hour), now, now - int64(time.Hour)}, c.ts)
+	assert.Equal(t, []int64{now + hour, now, now - hour}, c.ts)
 	assert.Zero(t, p.Stats().Reorder.Late)
 }
 

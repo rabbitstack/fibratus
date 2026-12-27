@@ -97,28 +97,20 @@ func newTestProbe(t *testing.T, cfg *config.Config) (*Probe, *feed) {
 	p, err := New(context.Background(), ps.NewSnapshotter(), cfg, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, p.Close()) })
+	p.dnsCgroup = "/sys/fs/cgroup"
+	require.NoError(t, p.ApplyRuleSet(nil))
 	return p, &feed{}
 }
 
 const second = uint64(time.Second)
 
 func newRecord(typ event.Type, pid, ppid uint32, start uint64, comm string, pars ...any) ebpftest.Record {
-	r := ebpftest.Record{
+	return ebpftest.Record{
 		Header: ebpf.Header{Type: uint16(typ), PID: pid, TID: pid, PPID: ppid},
 		Task:   ebpf.Task{StartBootTime: start, ExecID: 1},
 		Comm:   comm,
 		Params: pars,
 	}
-	if typ.OnlyState() {
-		return forState(r)
-	}
-	return r
-}
-
-// forState marks the record of an event that nobody but the process state needs.
-func forState(r ebpftest.Record) ebpftest.Record {
-	r.Header.Flags |= ebpf.FlagState
-	return r
 }
 
 // procRecord describes a running process. Its parent was started after one second.
@@ -263,7 +255,6 @@ func TestEnabledTypes(t *testing.T) {
 
 	t.Run("everything", func(t *testing.T) {
 		p, _ := newTestProbe(t, testConfig())
-		p.dnsCgroup = "/sys/fs/cgroup"
 		var all []event.Type
 		for _, typ := range event.AllTypes() {
 			if !typ.OnlyState() {
@@ -285,7 +276,8 @@ func TestEnabledTypes(t *testing.T) {
 		cfg.EventSource.ExcludedEvents = []string{"prctl", "execve"}
 		cfg.EventSource.Init()
 		p, _ := newTestProbe(t, cfg)
-		assert.ElementsMatch(t, []event.Type{event.Exit, event.Clone, event.Kill, event.Ptrace, event.InitModule}, enabled(p))
+		want := []event.Type{event.Exit, event.Clone, event.Kill, event.Ptrace, event.InitModule, event.DNSLookup}
+		assert.ElementsMatch(t, want, enabled(p))
 	})
 
 	t.Run("narrowed by rules", func(t *testing.T) {
@@ -300,6 +292,7 @@ func TestEnabledTypes(t *testing.T) {
 		cfg := testConfig()
 		cfg.EventSource.EnableFileIOEvents = false
 		p, _ := newTestProbe(t, cfg)
+		p.dnsCgroup = ""
 		applyRules(t, p, "evt.name in ('openat', 'mmap', 'dns') and file.path = '/etc/shadow'")
 		types, missing := p.enabledTypes(p.GetRuleSet())
 		assert.ElementsMatch(t, []event.Type{event.Exit, event.Mmap}, types)
@@ -336,29 +329,23 @@ func TestEventsCatchUpWithCapturedState(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	h := &recorder{}
 	p.AddEventHandler(h)
-	f.baseline = []ebpftest.Record{
-		after(1, procRecord(testPID, 1, second, "ls", "/bin/ls", "/", "ls")),
-		after(1, procRecord(testPID+1, 1, second, "cat", "/bin/cat", "/", "cat")),
-	}
+	f.baseline = []ebpftest.Record{after(1, procRecord(testPID, 1, second, "ls", "/bin/ls", "/", "ls"))}
 
 	run(t, p, f,
 		forkRecord(testPID, 1, second, "bash"),
+		killRecord(testPID, second, "bash"),
 		execRecord(testPID, 1, second, "ls", "/bin/ls", "/", "ls"),
-		killRecord(testPID+1, second, "nc"),
-		after(1, killRecord(testPID+1, second, "cat")),
+		after(1, killRecord(testPID, second, "ls")),
 	)
 
 	events := h.all()
 	require.Len(t, events, 4)
 	assert.Equal(t, "/bin/bash", events[0].PS.Exe)
-	assert.Equal(t, "/bin/ls", events[1].PS.Exe)
-	assert.Same(t, find(t, p, testPID), events[1].PS)
-
-	// nobody knows what the process was running before
-	assert.Empty(t, events[2].PS.Exe)
-	assert.Equal(t, "nc", events[2].PS.Name)
-	assert.Equal(t, "/bin/cat", events[3].PS.Exe)
-	assert.Zero(t, p.stats.ProcessesMissed.Load(), "a scan wouldn't tell either")
+	assert.Equal(t, "/bin/bash", events[1].PS.Exe)
+	assert.Equal(t, "/bin/ls", events[2].PS.Exe)
+	assert.Equal(t, "/bin/ls", events[3].PS.Exe)
+	assert.Same(t, find(t, p, testPID), events[2].PS)
+	assert.Zero(t, p.stats.ProcessesMissed.Load())
 }
 
 func TestProcessLifecycle(t *testing.T) {
@@ -584,56 +571,41 @@ func TestUnknownProcessIsReconstructed(t *testing.T) {
 	assert.True(t, p.missed.Load(), "a scan has to complete the state")
 }
 
-// The process is known, but not for the program it is running, because the event of the
-// execution was lost.
-func TestUnknownProgramIsReconstructed(t *testing.T) {
-	p, f := newTestProbe(t, testConfig())
-	h := &recorder{}
-	p.AddEventHandler(h)
-	f.baseline = []ebpftest.Record{procRecord(1, 0, second, "sh", "/bin/sh", "/", "sh")}
-
-	run(t, p, f,
-		forkRecord(testPID, 1, second, "sh"),
-		after(1, killRecord(testPID, second, "nc")),
-		after(1, killRecord(testPID, second, "nc")),
-		after(1, exitRecord(testPID, second, "nc", 0)),
-	)
-
-	events := h.all()
-	require.Len(t, events, 4)
-	assert.Equal(t, "/bin/sh", events[0].PS.Exe)
-	for _, evt := range events[1:] {
-		assert.Empty(t, evt.PS.Exe, "the event must not be blamed on the former program")
-		assert.Equal(t, "nc", evt.PS.Name)
-		require.NotNil(t, evt.PS.Parent)
-		assert.Equal(t, "/bin/sh", evt.PS.Parent.Exe)
-	}
-	assert.True(t, p.missed.Load(), "a scan has to complete the state")
-	assert.Equal(t, uint64(1), p.stats.ProcessesMissed.Load())
-}
-
-// The scan is merged by the sink, once it handled the events that precede it.
+// The scan is merged by the sink, once it handled the events that precede it. Until
+// then, the events are attributed to what the process was running last.
 func TestRepairIsMergedInOrder(t *testing.T) {
-	p, _ := newTestProbe(t, testConfig())
-	h := &recorder{}
-	p.AddEventHandler(h)
-	p.startPipeline()
+	tests := map[string]struct {
+		known  []ebpftest.Record
+		former string
+	}{
+		"creation missed":  {},
+		"execution missed": {[]ebpftest.Record{procRecord(testPID, 1, second, "sh", "/bin/sh", "/", "sh")}, "/bin/sh"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			p, _ := newTestProbe(t, testConfig())
+			h := &recorder{}
+			p.AddEventHandler(h)
+			p.psnap.Merge(scanOf(t, p, 0, 0, tt.known...))
+			p.startPipeline()
 
-	send(t, p, killRecord(testPID, second, "app"))
-	require.Eventually(t, func() bool { return len(h.all()) == 1 }, 5*time.Second, time.Millisecond)
+			send(t, p, after(1, killRecord(testPID, second, "app")))
+			require.Eventually(t, func() bool { return len(h.all()) == 1 }, 5*time.Second, time.Millisecond)
 
-	now := p.clock.Now()
-	p.repair.Store(scanOf(t, p, now, now, procRecord(testPID, 1, second, "app", "/bin/app", "/", "app")))
-	time.Sleep(time.Millisecond)
-	send(t, p, killRecord(testPID, second, "app"))
-	require.NoError(t, p.Close())
+			now := p.clock.Now()
+			p.repair.Store(scanOf(t, p, now, now, after(1, procRecord(testPID, 1, second, "app", "/bin/app", "/", "app"))))
+			time.Sleep(time.Millisecond)
+			send(t, p, after(1, killRecord(testPID, second, "app")))
+			require.NoError(t, p.Close())
 
-	events := h.all()
-	require.Len(t, events, 2)
-	assert.Empty(t, events[0].PS.Exe)
-	assert.Equal(t, "/bin/app", events[1].PS.Exe)
-	assert.Nil(t, p.repair.Load())
-	assert.Equal(t, uint64(1), p.stats.ProcessResyncs.Load())
+			events := h.all()
+			require.Len(t, events, 2)
+			assert.Equal(t, tt.former, events[0].PS.Exe)
+			assert.Equal(t, "/bin/app", events[1].PS.Exe)
+			assert.Nil(t, p.repair.Load())
+			assert.Equal(t, uint64(1), p.stats.ProcessResyncs.Load())
+		})
+	}
 }
 
 // kernelModel imitates the processes of a system. Whatever happens is described by
@@ -826,8 +798,6 @@ func (k *kernelModel) misattributed(want *modelProc, got *pstypes.PS) string {
 	switch parent := got.Parent; {
 	case got.PID != want.pid || got.StartBootTime != want.start:
 		return "another process"
-	case !got.IsPartial() && got.Exe != want.exe || got.Name != path.Base(want.exe):
-		return "another program"
 	case want.creatorUnsure || parent == nil:
 		return ""
 	case parent.PID != want.creator || parent.StartBootTime != want.creatorStart:
@@ -836,6 +806,16 @@ func (k *kernelModel) misattributed(want *modelProc, got *pstypes.PS) string {
 		return "another program of the creator"
 	}
 	return ""
+}
+
+// ran reports whether the process was running the program its state tells.
+func (proc *modelProc) ran(got *pstypes.PS) bool {
+	return (got.IsPartial() || got.Exe == proc.exe) && got.Name == path.Base(proc.exe)
+}
+
+// tellsProgram reports whether the record itself says which program it is about.
+func tellsProgram(rec ebpftest.Record) bool {
+	return rec.Image != nil || rec.Header.Type == uint16(event.DNSLookup)
 }
 
 // capture scans the processes and threads one after the other, while they keep
@@ -916,6 +896,10 @@ func TestStateConvergesAfterStart(t *testing.T) {
 		for _, h := range backlog {
 			evt := handle(h.rec)
 			require.Emptyf(t, k.misattributed(&h.proc, evt.PS), "%s of process %d", evt.Type, evt.PID)
+			// the scan may know about a later execution already
+			if tellsProgram(h.rec) || evt.PS.ExecID <= h.proc.execID {
+				require.Truef(t, h.proc.ran(evt.PS), "%s of process %d blames %s", evt.Type, evt.PID, evt.PS.Exe)
+			}
 			if h.rec.Image != nil {
 				require.Emptyf(t, k.diff(&h.proc, evt.PS), "%s of process %d", evt.Type, evt.PID)
 			}
@@ -947,6 +931,10 @@ func TestStateConvergesAfterLoss(t *testing.T) {
 				}
 				evt := handle(rec)
 				require.Emptyf(t, k.misattributed(proc, evt.PS), "%s at %d", evt.Type, k.now)
+				require.LessOrEqual(t, evt.PS.ExecID, proc.execID)
+				if tellsProgram(rec) {
+					require.Truef(t, proc.ran(evt.PS), "%s at %d blames %s", evt.Type, k.now, evt.PS.Exe)
+				}
 				if scan != nil && p.repair.Load() == nil {
 					proc.merged(scan)
 					for _, proc := range k.procs {
@@ -961,6 +949,7 @@ func TestStateConvergesAfterLoss(t *testing.T) {
 				if stale {
 					return
 				}
+				require.Truef(t, proc.ran(evt.PS), "%s at %d blames %s", evt.Type, k.now, evt.PS.Exe)
 				if evt.Type != event.DNSLookup {
 					require.Emptyf(t, k.diff(proc, evt.PS), "%s at %d", evt.Type, k.now)
 				}
@@ -1010,6 +999,7 @@ func TestCloseDeliversQueuedEvents(t *testing.T) {
 func TestEventExclusion(t *testing.T) {
 	cfg := testConfig()
 	cfg.EventSource.ExcludedProcesses = []string{"noisy"}
+	cfg.EventSource.ExcludedEvents = []string{"clone"}
 	cfg.EventSource.Init()
 	p, f := newTestProbe(t, cfg)
 	h := &recorder{}
@@ -1017,7 +1007,7 @@ func TestEventExclusion(t *testing.T) {
 
 	self := uint32(os.Getpid())
 	run(t, p, f,
-		forState(forkRecord(testPID, 1, second, "quiet")),
+		forkRecord(testPID, 1, second, "quiet"),
 		killRecord(testPID+1, second, "noisy"),
 		forkRecord(self, 1, second, "fibratus"),
 		killRecord(self, second, "fibratus"),
@@ -1064,6 +1054,7 @@ func BenchmarkProcessEvent(b *testing.B) {
 	p, err := New(context.Background(), ps.NewSnapshotter(), testConfig(), nil)
 	require.NoError(b, err)
 	defer p.Close()
+	require.NoError(b, p.ApplyRuleSet(nil))
 	p.startPipeline()
 	p.psnap.Put(&pstypes.PS{PID: testPID, StartBootTime: second, Exe: "/bin/app"})
 	rec := newRecord(event.Openat, testPID, 1, second, "app", "/etc/passwd", int32(unix.AT_FDCWD), uint64(0), uint32(0)).Decode(b)

@@ -86,9 +86,14 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 	return proc, nil
 }
 
-// IdentityOf returns the identity of the process that the event is about.
+// IdentityOf returns the identity of the process that the event is about. The program
+// is only part of it if the event came with a process state.
 func IdentityOf(e *event.Event) Identity {
-	return Identity{PID: e.PID, StartBootTime: e.Params.GetUint64ByName(params.StartBootTime), ExecID: e.ExecID}
+	id := Identity{PID: e.PID, StartBootTime: e.Params.GetUint64ByName(params.StartBootTime)}
+	if e.PS != nil {
+		id.ExecID = e.PS.ExecID
+	}
+	return id
 }
 
 // PartialProc builds the state of a process from what any of its events tells
@@ -97,14 +102,13 @@ func (m *Mapper) PartialProc(e *event.Event) *pstypes.PS {
 	start := e.Params.GetUint64ByName(params.StartBootTime)
 	proc := &pstypes.PS{
 		PID:             e.PID,
-		ExecID:          e.ExecID,
 		Ppid:            e.Params.GetPpid(),
 		Name:            e.GetParamAsString(params.ProcessName),
 		UID:             e.Params.GetUint32ByName(params.UID),
 		GID:             e.Params.GetUint32ByName(params.GID),
 		StartBootTime:   start,
 		StartTime:       m.clock.Time(start),
-		CaptureBootTime: e.BootTime,
+		CaptureBootTime: m.clock.BootTime(e.Timestamp),
 	}
 	if !m.nested {
 		proc.SensorPID = proc.PID

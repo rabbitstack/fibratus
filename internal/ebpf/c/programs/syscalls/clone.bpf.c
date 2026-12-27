@@ -9,12 +9,13 @@
 #include <helpers/common.h>
 #include <helpers/ring.h>
 #include <helpers/syscall.h>
+#include <maps/maps.h>
 
 static __always_inline int submit_failed_clone(const struct syscall *sc)
 {
   struct ring ring;
 
-  if (sc->ret >= 0)
+  if (sc->ret >= 0 || !maps__is_wanted(EVT_CLONE))
     return 0;
   if (!ring__reserve_event(&ring,
                            sc->task,

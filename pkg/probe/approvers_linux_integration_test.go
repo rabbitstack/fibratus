@@ -210,7 +210,7 @@ func TestProbeApprovers(t *testing.T) {
 				start := p.clock.Now()
 				execute(t, inDir(s.unwanted+"\n"+s.wanted))
 				reported := func(evt *event.Event) bool {
-					return evt.Type == typ && pidOf(evt) == cmd.Process.Pid && evt.BootTime > start
+					return evt.Type == typ && pidOf(evt) == cmd.Process.Pid && p.clock.BootTime(evt.Timestamp) > start
 				}
 				await(t, c, "wanted event", func(evt *event.Event) bool { return reported(evt) && rule.Eval(evt) })
 				for _, evt := range c.all() {

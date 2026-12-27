@@ -270,35 +270,35 @@ func TestOnlySelectedSyscallsAreObserved(t *testing.T) {
 }
 
 // The process state depends on events nobody may have asked for. They are reported
-// nevertheless, but marked.
+// nevertheless, but the attempts that failed are not.
 func TestStateEvents(t *testing.T) {
 	c := startCapture(t, false)
 
 	for _, enabled := range [][]uint16{nil, {unix.SYS_EXECVE}, {unix.SYS_EXIT_GROUP, unix.SYS_CLONE}} {
 		require.NoError(t, Enable(c.manager, withoutApprovers(enabled...)))
 		marker := newMarker()
-		require.NoError(t, exec.Command("true", marker).Run())
+		require.NoError(t, exec.Command("sh", "-c", "exec 2>&-; (exec /missing); exec true "+marker).Run())
 
 		var execve record
+		var failed bool
 		var seen []record
 		c.await(t, "exit", func(rec record) bool {
 			seen = append(seen, rec)
+			failed = failed || rec.Type == unix.SYS_EXECVE && bytes.HasPrefix(rec.params, []byte("/missing\x00"))
 			if executes(marker)(rec) {
 				execve = rec
 			}
 			return rec.Type == unix.SYS_EXIT_GROUP && rec.PID == execve.PID
 		})
-		state := make(map[uint16]bool)
+		types := make(map[uint16]struct{})
 		for _, rec := range seen {
 			if rec.PID == execve.PID {
-				state[rec.Type] = rec.Flags&ebpf.FlagState != 0
+				types[rec.Type] = struct{}{}
 			}
 		}
-		assert.Equal(t, map[uint16]bool{
-			unix.SYS_CLONE:      !slices.Contains(enabled, unix.SYS_CLONE),
-			unix.SYS_EXECVE:     !slices.Contains(enabled, unix.SYS_EXECVE),
-			unix.SYS_EXIT_GROUP: !slices.Contains(enabled, unix.SYS_EXIT_GROUP),
-		}, state)
+		assert.Contains(t, types, uint16(unix.SYS_CLONE))
+		assert.Contains(t, types, uint16(unix.SYS_EXECVE))
+		assert.Equal(t, slices.Contains(enabled, unix.SYS_EXECVE), failed)
 	}
 }
 

@@ -26,7 +26,6 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
-	"sync"
 	"unicode"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
@@ -58,8 +57,8 @@ func NewCursor(r *ebpf.EventRecord, off uint16) *Cursor {
 	return c
 }
 
-// Reset rebinds the cursor to a new record so a single Cursor can be pooled
-// and reused across events without allocating.
+// Reset rebinds the cursor to a new record so a single Cursor can be reused
+// across events without allocating.
 func (c *Cursor) Reset(r *ebpf.EventRecord, off uint16) {
 	*c = Cursor{r: r, off: off, size: r.Header.Len}
 	if off > c.size {
@@ -202,32 +201,10 @@ func printable(text []byte) string {
 	}, string(text))
 }
 
-// Release drops the reference to the record so a pooled cursor does not
-// keep the event buffer alive.
-func (c *Cursor) Release() { *c = Cursor{} }
-
-// ParamDecoder parses parameters from the event record.
+// ParamDecoder parses parameters from the event record. It can be reused, but not
+// by several goroutines at once.
 type ParamDecoder struct {
 	cur Cursor
-}
-
-var decoderPool = sync.Pool{
-	New: func() any { return new(ParamDecoder) },
-}
-
-// AcquireDecoder borrows a decoder from the pool.
-func AcquireDecoder() *ParamDecoder {
-	return decoderPool.Get().(*ParamDecoder)
-}
-
-// Release resets the cursor state.
-func (d *ParamDecoder) Release() { d.cur.Release() }
-
-// ReleaseDecoder returns a decoder to the pool. The decoder must not be
-// used afterwards.
-func ReleaseDecoder(d *ParamDecoder) {
-	d.Release()
-	decoderPool.Put(d)
 }
 
 // Decode reads the event parameter schema and drives the decoding with the

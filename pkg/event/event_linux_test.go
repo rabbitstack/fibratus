@@ -67,18 +67,6 @@ func TestEventPredicates(t *testing.T) {
 	}
 }
 
-func TestCopyPlatformFields(t *testing.T) {
-	e := &Event{platformFields: platformFields{BootTime: 859, ExecID: 3, StateOnly: true}}
-
-	c := e.Clone()
-	assert.Equal(t, uint64(859), c.BootTime)
-	assert.Equal(t, uint64(3), c.ExecID)
-	assert.True(t, c.StateOnly)
-
-	c.Reset()
-	assert.Zero(t, c.platformFields)
-}
-
 // isPadding reports whether the schema entry stands for bytes to skip. There
 // are none on Linux.
 func isPadding(params.ParamInfo) bool { return false }

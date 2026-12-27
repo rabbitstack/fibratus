@@ -76,8 +76,6 @@ enum event_flags
   EVT_FLAG_UNREADABLE = 1 << 1,
   /* the caller spelled a path, so it may contain dots or symbolic links */
   EVT_FLAG_USER_PATH = 1 << 2,
-  /* nobody but the process state is interested in the event */
-  EVT_FLAG_STATE = 1 << 3,
 };
 
 /* First bytes of every record. */

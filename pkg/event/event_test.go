@@ -57,7 +57,7 @@ func TestEventLayout(t *testing.T) {
 	// the fields read on every event share the first cache line
 	assert.EqualValues(t, 64, unsafe.Offsetof(e.PS))
 	// a larger event ends up in the next allocator size class
-	assert.LessOrEqual(t, unsafe.Sizeof(e)-unsafe.Sizeof(e.platformFields), uintptr(112))
+	assert.LessOrEqual(t, unsafe.Sizeof(e), uintptr(112))
 }
 
 func TestEventTime(t *testing.T) {

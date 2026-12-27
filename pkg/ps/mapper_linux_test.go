@@ -104,30 +104,41 @@ func TestMapperRejectsRecordsWithoutImage(t *testing.T) {
 func eventOf(t *testing.T, rec ebpftest.Record, clock *ebpf.Clock) *event.Event {
 	t.Helper()
 	evt := &event.Event{}
-	require.NoError(t, evt.Parse(rec.Decode(t), clock))
+	require.NoError(t, evt.Parse(rec.Decode(t), &event.ParamDecoder{}, clock))
 	return evt
 }
 
 func TestMapperPartialProc(t *testing.T) {
 	clock := ebpf.NewClock()
 	evt := eventOf(t, ebpftest.Record{
-		Header: ebpf.Header{Type: uint16(event.Kill), PID: 10, TID: 11, PPID: 1, Timestamp: uint64(time.Minute)},
+		Header: ebpf.Header{Type: uint16(event.Kill), PID: 10, TID: 11, PPID: 1, Timestamp: 99},
 		Task:   ebpf.Task{UID: 1000, GID: 1001, StartBootTime: uint64(time.Second), ExecID: 5},
 		Comm:   "sshd",
 		Params: []any{int32(1), int32(9)},
 	}, clock)
 
 	want := &pstypes.PS{
-		PID: 10, Ppid: 1, SensorPID: 10, ExecID: 5, Name: "sshd", UID: 1000, GID: 1001,
+		PID: 10, Ppid: 1, SensorPID: 10, Name: "sshd", UID: 1000, GID: 1001,
 		StartBootTime:   uint64(time.Second),
 		StartTime:       clock.Time(uint64(time.Second)),
-		CaptureBootTime: uint64(time.Minute),
+		CaptureBootTime: 99,
 	}
 	assert.Equal(t, want, (&Mapper{clock: clock}).PartialProc(evt))
 
 	// it takes a scan to find out by which identifier the sensor knows the process
 	want.SensorPID = 0
 	assert.Equal(t, want, (&Mapper{clock: clock, nested: true}).PartialProc(evt))
+}
+
+func TestIdentityOf(t *testing.T) {
+	evt := eventOf(t, ebpftest.Record{
+		Header: ebpf.Header{Type: uint16(event.Kill), PID: 10, TID: 11},
+		Task:   ebpf.Task{StartBootTime: 7, ExecID: 5},
+		Params: []any{int32(1), int32(9)},
+	}, ebpf.NewClock())
+	assert.Equal(t, Identity{PID: 10, StartBootTime: 7}, IdentityOf(evt))
+	evt.PS = &pstypes.PS{ExecID: 5}
+	assert.Equal(t, Identity{PID: 10, StartBootTime: 7, ExecID: 5}, IdentityOf(evt))
 }
 
 func TestMapperMmap(t *testing.T) {

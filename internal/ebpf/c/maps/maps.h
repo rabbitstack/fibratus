@@ -76,7 +76,7 @@ static __always_inline u64 maps__wakeup_flags(u64 ts)
 enum event_policy
 {
   POLICY_DROP = 0, /* discard them before anything is collected */
-  POLICY_STATE,    /* report them, but with EVT_FLAG_STATE */
+  POLICY_STATE,    /* only report what the process state depends on */
   POLICY_PASS,     /* report them */
   POLICY_FILTER,   /* report the ones that are approved */
 };
@@ -95,6 +95,12 @@ static __always_inline enum event_policy maps__get_policy(enum event_type type)
   const u8 *policy = bpf_map_lookup_elem(&policies, &key);
 
   return policy ? *policy : POLICY_DROP;
+}
+
+/* Tells whether anything but the process state is interested in the events. */
+static __always_inline bool maps__is_wanted(enum event_type type)
+{
+  return maps__get_policy(type) >= POLICY_PASS;
 }
 
 /* == approvers ========================================================== */

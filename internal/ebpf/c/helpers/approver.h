@@ -238,6 +238,7 @@ static __always_inline bool approval__check_str(struct approval *approval,
 /*
  * Starts to check an event. Returns false if the event is unwanted, no matter
  * whether that is because of the policy or the return value of the syscall.
+ * What the process state depends on must be reported without a check.
  */
 static __always_inline bool approval__begin(struct approval *approval,
                                             enum event_type type, s64 ret)
@@ -246,7 +247,7 @@ static __always_inline bool approval__begin(struct approval *approval,
 
   __builtin_memset(approval, 0, sizeof(*approval));
   if (policy != POLICY_FILTER)
-    return policy != POLICY_DROP;
+    return policy == POLICY_PASS;
 
   approval->table = maps__get_approvers();
   if (!approval->table)
