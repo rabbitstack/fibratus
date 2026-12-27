@@ -71,6 +71,7 @@ func init() {
 	fields[MountTarget] = FieldInfo{MountTarget, "directory the source is mounted on", params.String, []string{"mount.target startswith '/proc/'"}, nil, nil}
 	fields[MountType] = FieldInfo{MountType, "type of the mounted file system", params.String, []string{"mount.type = 'overlay'"}, nil, nil}
 	fields[MountFlags] = FieldInfo{MountFlags, "mount flags", params.Slice, []string{"mount.flags in ('MS_BIND')"}, nil, nil}
+	fields[ModuleName] = FieldInfo{ModuleName, "name of a loaded kernel module", params.String, []string{"module.name = 'dummy'"}, nil, nil}
 	fields[ModuleParams] = FieldInfo{ModuleParams, "parameters a kernel module is loaded with", params.String, []string{"module.params contains 'hide='"}, nil, nil}
 	fields[ThreadTID] = FieldInfo{ThreadTID, "thread identifier", params.Uint64, []string{"thread.tid = 1024"}, nil, nil}
 	fields[ThreadPID] = FieldInfo{ThreadPID, "thread group identifier of the thread", params.Uint64, []string{"thread.pid = 1024"}, nil, nil}

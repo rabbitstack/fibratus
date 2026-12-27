@@ -87,7 +87,7 @@ func TestEventSourceIsFieldEnabled(t *testing.T) {
 		// sources are the configurations with a single source that has the fields
 		sources []*EventSourceConfig
 	}{
-		{[]fields.Field{fields.PsName, fields.ModuleParams, fields.FilePath, fields.FilePathStem, fields.FileName, fields.FileExtension},
+		{[]fields.Field{fields.PsName, fields.ModuleName, fields.ModuleParams, fields.FilePath, fields.FilePathStem, fields.FileName, fields.FileExtension},
 			[]*EventSourceConfig{none, fileIO, net, mem, dns}},
 		{[]fields.Field{fields.FilePathTarget, fields.FileDirFD, fields.FileFDTarget, fields.FileFlags, fields.FileMode, fields.MountTarget},
 			[]*EventSourceConfig{fileIO}},

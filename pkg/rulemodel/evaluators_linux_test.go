@@ -276,9 +276,15 @@ func TestModuleFieldEvaluatorsLinux(t *testing.T) {
 		params.ModuleParams: params.Str("hide=4242"),
 		params.FilePath:     params.Str("/tmp/rootkit.ko"),
 	}), []fieldTest{
-		{`module.params contains 'hide='`, true},
+		{`module.name = 'rootkit' and module.params contains 'hide='`, true},
 		{`file.path startswith '/tmp/' and file.extension = '.ko'`, true},
-		{`evt.arg[module_name] = 'rootkit'`, true},
+	})
+	// the kernel doesn't tell the name of a module that it rejects
+	runFieldTests(t, newEvent(event.InitModule, map[string]params.Value{
+		params.Retval: params.I64(-int64(unix.EKEYREJECTED)),
+	}), []fieldTest{
+		{`module.name = ''`, true},
+		{`module.name = 'rootkit'`, false},
 	})
 }
 

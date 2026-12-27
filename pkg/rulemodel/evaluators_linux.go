@@ -206,6 +206,13 @@ func init() {
 
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.ModuleName)
+		},
+		Field: fields.ModuleName,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
 			return ctx.Evt.GetParamAsString(params.ModuleParams)
 		},
 		Field: fields.ModuleParams,

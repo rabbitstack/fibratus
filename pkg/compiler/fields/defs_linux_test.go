@@ -41,6 +41,7 @@ func TestFields(t *testing.T) {
 	require.True(t, IsField(string(DNSName)))
 	require.True(t, IsField(string(MemBaseAddress)))
 	require.True(t, IsField(string(MemMmapFlags)))
+	require.True(t, IsField(string(ModuleName)))
 	require.True(t, IsField(string(ThreadTID)))
 	require.True(t, IsField(string(EvtRetval)))
 	require.True(t, IsField(string(EvtSyscallID)))
