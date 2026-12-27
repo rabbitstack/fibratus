@@ -19,7 +19,7 @@
 package probe
 
 import (
-	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -32,6 +32,10 @@ const (
 	// defaultKillTTL is the time during which the process that was killed
 	// isn't killed again, since the same match can be reported by many events
 	defaultKillTTL = time.Minute
+	// defaultRetryInterval is the time that has to pass before the kill that
+	// failed is retried. The same match can be reported by many events, and
+	// some processes can't be killed at all
+	defaultRetryInterval = time.Second
 	// defaultMaxKills is the maximum number of kills within the kill window
 	defaultMaxKills = 30
 	// defaultKillWindow is the time window the kill limit is applied to
@@ -42,12 +46,12 @@ const (
 type killContext struct {
 	pid  uint32
 	name string
-	// exe is the full image path. It is empty if unknown.
-	exe string
 	// createdAt is the process start time in nanoseconds, in the clock the
 	// platform reports it in. The killer verifies it before terminating the
 	// process, so a recycled pid is never killed. It is zero if unknown.
 	createdAt uint64
+	// protected tells that the process is critical for the system.
+	protected bool
 }
 
 // ProcessKillerOS is the platform specific part of the process killer.
@@ -73,7 +77,8 @@ type killKey struct {
 //     critical processes of the platform
 //   - the platform killer verifies the process start time before terminating
 //     it, so a recycled pid can't result in an innocent process being killed
-//   - the process that was recently killed is not killed again
+//   - the process that was recently killed is not killed again, and the kill
+//     that failed is not retried at once
 //   - it disarms itself when too many processes are killed in a short period,
 //     which prevents the buggy or too broad rule from taking the host down
 type ProcessKiller struct {
@@ -81,11 +86,13 @@ type ProcessKiller struct {
 
 	os   ProcessKillerOS
 	now  func() time.Time
-	self uint32
+	self func() uint32
 
-	ttl       time.Duration
-	maxKills  int
-	window    time.Duration
+	ttl      time.Duration
+	retry    time.Duration
+	maxKills int
+	window   time.Duration
+	// recent holds the time until which a process is left alone
 	recent    map[killKey]time.Time
 	killTimes []time.Time
 }
@@ -103,8 +110,9 @@ func NewProcessKiller(pkos ProcessKillerOS, opts ...ProcessKillerOption) *Proces
 	k := &ProcessKiller{
 		os:       pkos,
 		now:      time.Now,
-		self:     uint32(os.Getpid()),
+		self:     sensorPID,
 		ttl:      defaultKillTTL,
+		retry:    defaultRetryInterval,
 		maxKills: defaultMaxKills,
 		window:   defaultKillWindow,
 		recent:   make(map[killKey]time.Time),
@@ -135,7 +143,7 @@ func (k *ProcessKiller) KillAndReport(rule *rules.Rule, events []*event.Event) *
 			continue
 		}
 		if _, ok := k.recent[killKey{kc.pid, kc.createdAt}]; ok {
-			log.Debugf("[%s] process %s (pid %d) was already killed", rule.Name, kc.name, kc.pid)
+			log.Debugf("[%s] process %s (pid %d) was dealt with a moment ago", rule.Name, kc.name, kc.pid)
 			continue
 		}
 		targets = append(targets, kc)
@@ -159,13 +167,12 @@ func (k *ProcessKiller) KillAndReport(rule *rules.Rule, events []*event.Event) *
 	report.FailedPids, report.KilledPids = k.os.Kill(targets)
 
 	for _, kc := range targets {
-		for _, pid := range report.KilledPids {
-			if pid == kc.pid {
-				k.recent[killKey{kc.pid, kc.createdAt}] = now
-				k.killTimes = append(k.killTimes, now)
-				break
-			}
+		pause := k.retry
+		if slices.Contains(report.KilledPids, kc.pid) {
+			pause = k.ttl
+			k.killTimes = append(k.killTimes, now)
 		}
+		k.recent[killKey{kc.pid, kc.createdAt}] = now.Add(pause)
 	}
 
 	switch {
@@ -181,10 +188,7 @@ func (k *ProcessKiller) KillAndReport(rule *rules.Rule, events []*event.Event) *
 
 // isKillAllowed determines if the process can be killed.
 func (k *ProcessKiller) isKillAllowed(kc killContext) bool {
-	if kc.pid <= 1 || kc.pid == k.self {
-		return false
-	}
-	return !kc.isProtected()
+	return kc.pid > 1 && kc.pid != k.self() && !kc.protected
 }
 
 func containsPid(kcs []killContext, pid uint32) bool {
@@ -198,8 +202,8 @@ func containsPid(kcs []killContext, pid uint32) bool {
 
 // expire forgets about the kills that fell out of the time windows.
 func (k *ProcessKiller) expire(now time.Time) {
-	for key, at := range k.recent {
-		if now.Sub(at) > k.ttl {
+	for key, until := range k.recent {
+		if now.After(until) {
 			delete(k.recent, key)
 		}
 	}

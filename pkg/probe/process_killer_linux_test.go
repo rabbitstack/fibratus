@@ -52,13 +52,14 @@ type killRecorder struct {
 	closed   []int
 }
 
-func (r *killRecorder) killer(ticks func(pid uint32) (uint64, error)) *processKiller {
+func (r *killRecorder) killer(stat func(pid uint32) (procStat, error)) *processKiller {
 	return &processKiller{
+		localPID: samePID,
 		open: func(pid uint32) (int, error) {
 			r.opened = append(r.opened, pid)
 			return killPidfd, nil
 		},
-		readStartTicks: ticks,
+		stat: stat,
 		signal: func(fd int, sig unix.Signal) error {
 			r.signaled = append(r.signaled, fd)
 			r.signals = append(r.signals, sig)
@@ -71,8 +72,10 @@ func (r *killRecorder) killer(ticks func(pid uint32) (uint64, error)) *processKi
 	}
 }
 
-func constTicks(ticks uint64) func(uint32) (uint64, error) {
-	return func(uint32) (uint64, error) { return ticks, nil }
+func samePID(pid uint32, _ uint64) (uint32, error) { return pid, nil }
+
+func constTicks(ticks uint64) func(uint32) (procStat, error) {
+	return func(uint32) (procStat, error) { return procStat{startTicks: ticks}, nil }
 }
 
 func killEvent(pid uint32, startNs uint64) *event.Event {
@@ -91,40 +94,51 @@ func killEvent(pid uint32, startNs uint64) *event.Event {
 	}
 }
 
-func TestParseProcStatStartTicks(t *testing.T) {
-	stat := []byte("1 (systemd) S 0 1 1 0 -1 4194560 123 0 0 0 1 1 0 0 20 0 1 0 12345 123456 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n")
-	ticks, err := parseProcStatStartTicks(stat)
-	require.NoError(t, err)
-	assert.Equal(t, uint64(12345), ticks)
+func TestParseProcStat(t *testing.T) {
+	for _, tt := range []struct {
+		data string
+		want procStat
+	}{
+		{"1 (systemd) S 0 1 1 0 -1 4194560 123 0 0 0 1 1 0 0 20 0 1 0 12345 123456 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+			procStat{flags: 4194560, startTicks: 12345}},
+		{"2 (kthreadd) S 0 0 0 0 -1 2129984 0 0 0 0 0 0 0 0 20 0 1 0 7 0 0 18446744073709551615 0 0 0 0 0 0 0 2147483647 0\n",
+			procStat{flags: 2129984, startTicks: 7}},
+		// comm may contain spaces and parentheses
+		{"4242 (my (odd) process) S 1 4242 4242 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+			procStat{startTicks: 99}},
+	} {
+		stat, err := parseProcStat([]byte(tt.data))
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, stat)
+	}
 
-	// comm may contain spaces and parentheses
-	spaced := []byte("4242 (my (odd) process) S 1 4242 4242 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n")
-	ticks, err = parseProcStatStartTicks(spaced)
-	require.NoError(t, err)
-	assert.Equal(t, uint64(99), ticks)
-
-	_, err = parseProcStatStartTicks([]byte("1 systemd S 0 1"))
-	require.Error(t, err)
-	_, err = parseProcStatStartTicks([]byte("1 (systemd) S 0"))
-	require.Error(t, err)
+	for _, data := range []string{
+		"1 systemd S 0 1",
+		"1 (systemd) S 0",
+		"1 (systemd) S 0 1 1 0 -1 flags 123 0 0 0 1 1 0 0 20 0 1 0 12345",
+		"1 (systemd) S 0 1 1 0 -1 4194560 123 0 0 0 1 1 0 0 20 0 1 0 start",
+	} {
+		_, err := parseProcStat([]byte(data))
+		require.Error(t, err, data)
+	}
 }
 
-func FuzzParseProcStatStartTicks(f *testing.F) {
+func FuzzParseProcStat(f *testing.F) {
 	f.Add([]byte("1 (systemd) S 0 1 1 0 -1 4194560 123 0 0 0 1 1 0 0 20 0 1 0 12345 123456 1 0"))
 	f.Add([]byte("4242 (a) b) S"))
 	f.Fuzz(func(t *testing.T, stat []byte) {
-		_, _ = parseProcStatStartTicks(stat)
+		_, _ = parseProcStat(stat)
 	})
 }
 
-func TestReadProcStartTicks(t *testing.T) {
-	ticks, err := readProcStartTicks(uint32(os.Getpid()))
+func TestReadProcStat(t *testing.T) {
+	stat, err := readProcStat(uint32(os.Getpid()))
 	require.NoError(t, err)
-	assert.Greater(t, ticks, uint64(0))
+	assert.Positive(t, stat.startTicks)
+	assert.Zero(t, stat.flags&pfKthread)
 
-	_, err = readProcStartTicks(uint32(1 << 30))
-	require.Error(t, err)
-	assert.True(t, isGone(err))
+	_, err = readProcStat(uint32(1 << 30))
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestKillSignalsMatchingInstance(t *testing.T) {
@@ -143,9 +157,9 @@ func TestKillSignalsMatchingInstance(t *testing.T) {
 func TestKillPinsProcessBeforeRevalidating(t *testing.T) {
 	r := &killRecorder{}
 	var openedBeforeRead bool
-	k := r.killer(func(uint32) (uint64, error) {
+	k := r.killer(func(uint32) (procStat, error) {
 		openedBeforeRead = len(r.opened) == 1
-		return testStartTicks, nil
+		return procStat{startTicks: testStartTicks}, nil
 	})
 
 	require.NoError(t, k.kill(killContext{pid: killPID, createdAt: testStartNs}))
@@ -172,11 +186,66 @@ func TestKillMissingProcessIsSuccess(t *testing.T) {
 	assert.Empty(t, r.signaled)
 }
 
-func TestKillProcessExitingDuringRevalidationIsSuccess(t *testing.T) {
-	r := &killRecorder{}
-	k := r.killer(func(uint32) (uint64, error) { return 0, os.ErrNotExist })
+// The process exits while the start time is read, or procfs hides it. The pidfd tells
+// which one it is.
+func TestKillMissingProcStat(t *testing.T) {
+	for _, exited := range []bool{true, false} {
+		r := &killRecorder{}
+		k := r.killer(func(uint32) (procStat, error) { return procStat{}, os.ErrNotExist })
+		k.signal = func(_ int, sig unix.Signal) error {
+			r.signals = append(r.signals, sig)
+			if exited {
+				return unix.ESRCH
+			}
+			return nil
+		}
 
-	require.NoError(t, k.kill(killContext{pid: killPID, createdAt: testStartNs}))
+		err := k.kill(killContext{pid: killPID, createdAt: testStartNs})
+		if exited {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, os.ErrNotExist)
+		}
+		assert.Equal(t, []unix.Signal{0}, r.signals)
+		assert.Equal(t, []int{killPidfd}, r.closed)
+	}
+}
+
+// The sensor may know the process by another identifier than the kernel reports.
+func TestKillInPIDNamespace(t *testing.T) {
+	r := &killRecorder{}
+	stat := func(pid uint32) (procStat, error) {
+		assert.Equal(t, uint32(7), pid)
+		return procStat{startTicks: testStartTicks}, nil
+	}
+	k := r.killer(stat)
+	errUnknown := errors.New("out of sight")
+	k.localPID = func(pid uint32, startBootTime uint64) (uint32, error) {
+		assert.Equal(t, testStartNs, startBootTime)
+		switch pid {
+		case killPID:
+			return 7, nil
+		case 100:
+			return 1, nil // init
+		}
+		return 0, errUnknown
+	}
+
+	failed, killed := k.Kill([]killContext{
+		{pid: 7, createdAt: testStartNs}, {pid: killPID, createdAt: testStartNs}, {pid: 100, createdAt: testStartNs},
+	})
+	assert.Equal(t, []uint32{7, 100}, failed)
+	assert.Equal(t, []uint32{killPID}, killed)
+	assert.Equal(t, []uint32{7}, r.opened)
+	assert.Equal(t, []unix.Signal{unix.SIGKILL}, r.signals)
+	require.ErrorIs(t, k.kill(killContext{pid: 7, createdAt: testStartNs}), errUnknown)
+}
+
+func TestKillRefusesKernelThread(t *testing.T) {
+	r := &killRecorder{}
+	k := r.killer(func(uint32) (procStat, error) { return procStat{pfKthread | 0x40, testStartTicks}, nil })
+
+	require.ErrorContains(t, k.kill(killContext{pid: killPID, createdAt: testStartNs}), "kernel thread")
 	assert.Empty(t, r.signaled)
 	assert.Equal(t, []int{killPidfd}, r.closed)
 }
@@ -202,11 +271,19 @@ func TestKillRefusesMissingStartTime(t *testing.T) {
 func TestKillReportsUnexpectedOpenError(t *testing.T) {
 	r := &killRecorder{}
 	k := r.killer(constTicks(testStartTicks))
-	k.open = func(uint32) (int, error) { return 0, errors.New("boom") }
+	k.open = func(uint32) (int, error) { return 0, unix.EMFILE }
 
-	err := k.kill(killContext{pid: killPID, createdAt: testStartNs})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "couldn't pin pid 4242")
+	require.ErrorIs(t, k.kill(killContext{pid: killPID, createdAt: testStartNs}), unix.EMFILE)
+	assert.Empty(t, r.closed)
+}
+
+func TestKillReportsUnexpectedSignalError(t *testing.T) {
+	r := &killRecorder{}
+	k := r.killer(constTicks(testStartTicks))
+	k.signal = func(int, unix.Signal) error { return unix.EPERM }
+
+	require.ErrorIs(t, k.kill(killContext{pid: killPID, createdAt: testStartNs}), unix.EPERM)
+	assert.Equal(t, []int{killPidfd}, r.closed)
 }
 
 func TestGetProcessesLinux(t *testing.T) {
@@ -233,6 +310,79 @@ func TestGetProcessesLinux(t *testing.T) {
 	}, kcs)
 }
 
+func TestIsProtectedProcessLinux(t *testing.T) {
+	const journald = "/usr/lib/systemd/systemd-journald"
+	proc := func(name, exe string, uid uint32, username string) *pstypes.PS {
+		return &pstypes.PS{PID: killPID, StartBootTime: testStartNs, Name: name, Exe: exe, UID: uid, Username: username}
+	}
+	k := &processKiller{localPID: samePID, inPIDNamespace: func(uint32) (bool, error) { return false, nil }}
+
+	critical := []*pstypes.PS{
+		proc("systemd-journal", journald, 0, "root"),
+		proc("systemd-journal", "/lib/systemd/systemd-journald", 0, "root"),
+		proc("systemd-logind", "/usr/lib/systemd/systemd-logind", 0, "root"),
+		proc("systemd-udevd", "/usr/lib/systemd/systemd-udevd", 0, "root"),
+		proc("systemd-udevd", "/usr/bin/udevadm", 0, "root"),
+		proc("dbus-daemon", "/usr/bin/dbus-daemon", 995, "messagebus"),
+		proc("dbus-broker", "/usr/bin/dbus-broker", 81, "dbus"),
+		proc("dbus-broker-lau", "/usr/bin/dbus-broker-launch", 0, "root"),
+	}
+	for _, p := range critical {
+		assert.True(t, k.isProtected(p), p.Exe)
+	}
+	for _, p := range []*pstypes.PS{
+		proc("systemd-journal", "/tmp/systemd-journald", 0, "root"),
+		proc("systemd-journal", "/tmp/usr/lib/systemd/systemd-journald", 0, "root"),
+		proc("systemd-journal", "", 0, "root"),
+		// a user can have a mount namespace with anything at this path
+		proc("systemd-journal", journald, 1000, "user"),
+		proc("dbus-daemon", "/usr/bin/dbus-daemon", 1000, "user"),
+		proc("udevadm", "/usr/bin/udevadm", 0, "root"),
+		proc("bash", "/usr/bin/bash", 0, "root"),
+	} {
+		assert.False(t, k.isProtected(p), p.Exe)
+	}
+
+	// so can root in a container
+	k.inPIDNamespace = func(uint32) (bool, error) { return true, nil }
+	assert.False(t, k.isProtected(critical[0]))
+	// when in doubt, the process is spared
+	k.inPIDNamespace = func(uint32) (bool, error) { return false, os.ErrNotExist }
+	assert.True(t, k.isProtected(critical[0]))
+
+	k.inPIDNamespace = func(pid uint32) (bool, error) { return pid != 7, nil }
+	k.localPID = func(uint32, uint64) (uint32, error) { return 7, nil }
+	assert.True(t, k.isProtected(critical[0]))
+	kcs := k.getProcesses([]*event.Event{{PID: killPID, PS: critical[0]}})
+	assert.Equal(t, []killContext{{pid: killPID, name: "systemd-journal", createdAt: testStartNs, protected: true}}, kcs)
+
+	// there is nothing to protect if the process can't be reached
+	k.localPID = func(uint32, uint64) (uint32, error) { return 0, errors.New("out of sight") }
+	assert.False(t, k.isProtected(critical[0]))
+}
+
+func TestInPIDNamespace(t *testing.T) {
+	contained, err := inPIDNamespace(uint32(os.Getpid()))
+	require.NoError(t, err)
+	assert.False(t, contained)
+
+	_, err = inPIDNamespace(1 << 30)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	cmd := exec.Command("sleep", "300")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID}
+	if os.Geteuid() != 0 {
+		cmd.SysProcAttr.Cloneflags |= syscall.CLONE_NEWUSER
+	}
+	if err := cmd.Start(); err != nil {
+		t.Skipf("can't create a PID namespace: %v", err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	contained, err = inPIDNamespace(uint32(cmd.Process.Pid))
+	require.NoError(t, err)
+	assert.True(t, contained)
+}
+
 func TestOpenPidfdRejectsOutOfRangePid(t *testing.T) {
 	_, err := openPidfd(uint32(1) << 31)
 	require.Error(t, err)
@@ -251,11 +401,11 @@ func TestKillTerminatesLiveProcess(t *testing.T) {
 			_, _ = cmd.Process.Wait()
 		})
 		pid := uint32(cmd.Process.Pid)
-		ticks, err := readProcStartTicks(pid)
+		stat, err := readProcStat(pid)
 		require.NoError(t, err)
-		return cmd, killContext{pid: pid, createdAt: ticks * nsecPerTick}
+		return cmd, killContext{pid: pid, createdAt: stat.startTicks * nsecPerTick}
 	}
-	k := NewProcessKillerOS()
+	k := NewProcessKillerOS(samePID)
 
 	t.Run("matching instance is terminated", func(t *testing.T) {
 		cmd, kc := start(t)
@@ -274,8 +424,8 @@ func TestKillTerminatesLiveProcess(t *testing.T) {
 		failed, _ := k.Kill([]killContext{kc})
 		assert.Equal(t, []uint32{kc.pid}, failed)
 
-		ticks, err := readProcStartTicks(kc.pid)
+		stat, err := readProcStat(kc.pid)
 		require.NoError(t, err)
-		assert.Equal(t, (kc.createdAt-uint64(time.Second))/nsecPerTick, ticks, "process should still be alive")
+		assert.Equal(t, (kc.createdAt-uint64(time.Second))/nsecPerTick, stat.startTicks, "process should still be alive")
 	})
 }

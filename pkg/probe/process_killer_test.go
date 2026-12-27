@@ -58,7 +58,7 @@ func (f *fakeKillerOS) getProcesses(events []*event.Event) []killContext {
 		if containsPid(kcs, e.PID) {
 			continue
 		}
-		kcs = append(kcs, killContext{pid: e.PID, name: e.PS.Name, createdAt: e.Num})
+		kcs = append(kcs, killContext{pid: e.PID, name: e.PS.Name, createdAt: e.Num, protected: e.PS.Name == "critical"})
 	}
 	return kcs
 }
@@ -75,7 +75,7 @@ func newTestKiller(opts ...ProcessKillerOption) (*ProcessKiller, *fakeKillerOS, 
 	pkos := &fakeKillerOS{fail: make(map[uint32]bool)}
 	now := time.Unix(1700000000, 0)
 	k := NewProcessKiller(pkos, opts...)
-	k.self = 9999
+	k.self = func() uint32 { return 9999 }
 	k.now = func() time.Time { return now }
 	return k, pkos, &now
 }
@@ -110,6 +110,7 @@ func TestProcessKillerNeverKillsProtectedProcesses(t *testing.T) {
 		psEvent(0, "idle"),
 		psEvent(1, "init"),
 		psEvent(9999, "fibratus"), // self
+		psEvent(500, "critical"),
 	}
 	assert.Nil(t, k.KillAndReport(testRule(), evts))
 	assert.Empty(t, pkos.killed)
@@ -161,7 +162,7 @@ func TestProcessKillerDisarms(t *testing.T) {
 }
 
 func TestProcessKillerFailures(t *testing.T) {
-	k, pkos, _ := newTestKiller()
+	k, pkos, now := newTestKiller()
 	pkos.fail[100] = true
 	evts := []*event.Event{psEvent(100, "a"), psEvent(200, "b")}
 
@@ -171,7 +172,9 @@ func TestProcessKillerFailures(t *testing.T) {
 	assert.Equal(t, []uint32{100}, report.FailedPids)
 	assert.Equal(t, []uint32{200}, report.KilledPids)
 
-	// the failed kill is retried and the killed process is not killed twice
+	// the failed kill is retried after a while and the killed process is not killed twice
+	assert.Nil(t, k.KillAndReport(testRule(), evts))
+	*now = now.Add(defaultRetryInterval + time.Millisecond)
 	report = k.KillAndReport(testRule(), evts)
 	require.NotNil(t, report)
 	assert.Equal(t, KillActionStatusError, report.Status)

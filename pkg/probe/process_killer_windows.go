@@ -21,6 +21,7 @@ package probe
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -63,16 +64,19 @@ var protectedNames = map[string]struct{}{
 	"lsass.exe":    {},
 }
 
+// sensorPID returns the pid of the sensor.
+func sensorPID() uint32 { return uint32(os.Getpid()) }
+
 // isProtected determines if the process is critical for the system.
-func (kc killContext) isProtected() bool {
-	if kc.pid == 4 {
+func isProtected(pid uint32, name, exe string) bool {
+	if pid == 4 {
 		return true
 	}
-	if kc.exe == "" {
-		_, ok := protectedNames[strings.ToLower(kc.name)]
+	if exe == "" {
+		_, ok := protectedNames[strings.ToLower(name)]
 		return ok
 	}
-	_, ok := protectedProcesses[strings.ToLower(kc.exe)]
+	_, ok := protectedProcesses[strings.ToLower(exe)]
 	return ok
 }
 
@@ -108,6 +112,7 @@ func (p *processKiller) getProcesses(events []*event.Event) []killContext {
 	kcs := make([]killContext, 0, len(events))
 	for _, e := range events {
 		var kc killContext
+		var exe string
 		if e.IsCreateProcess() {
 			pid := e.Params.GetPid()
 			if pid == 0 {
@@ -116,18 +121,19 @@ func (p *processKiller) getProcesses(events []*event.Event) []killContext {
 			kc = killContext{
 				pid:       pid,
 				name:      e.Params.GetStringByName(params.ProcessName),
-				exe:       e.Params.GetStringByName(params.Exe),
 				createdAt: uint64(e.Timestamp),
 			}
+			exe = e.Params.GetStringByName(params.Exe)
 		} else {
 			kc = killContext{pid: e.PID}
 			if e.PS != nil && !e.PS.StartTime.IsZero() {
-				kc.name, kc.exe, kc.createdAt = e.PS.Name, e.PS.Exe, uint64(e.PS.StartTime.UnixNano())
+				kc.name, exe, kc.createdAt = e.PS.Name, e.PS.Exe, uint64(e.PS.StartTime.UnixNano())
 			}
 		}
 		if containsPid(kcs, kc.pid) {
 			continue
 		}
+		kc.protected = isProtected(kc.pid, kc.name, exe)
 		kcs = append(kcs, kc)
 	}
 	return kcs

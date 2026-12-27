@@ -417,6 +417,26 @@ func (p *Probe) scan() (*ps.Scan, error) {
 	return scan, nil
 }
 
+// localPID returns the PID by which the sensor knows the running process, which is the
+// one to use in syscalls. It differs from the one that the kernel reports if the sensor
+// runs in a PID namespace of its own.
+func (p *Probe) localPID(pid uint32, startBootTime uint64) (uint32, error) {
+	if kernel.InInitialPIDNamespace() {
+		return pid, nil
+	}
+	var local uint32
+	err := p.manager.RunIterator(probes.TaskIterator, func(rec *ebpf.EventRecord) error {
+		if rec.Header.PID == pid && rec.Task.StartBootTime == startBootTime {
+			local = uint32(rec.Header.Ret)
+		}
+		return nil
+	})
+	if err == nil && local == 0 {
+		err = errors.New("it has exited or runs outside of the PID namespace of the sensor")
+	}
+	return local, err
+}
+
 // resync scans the running processes to repair the state after records were
 // lost. The result is merged by the sink, which owns the state.
 func (p *Probe) resync() error {
@@ -615,7 +635,7 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, sup *
 	}
 	p.enabledEventTypes.Store(new([event.MaxEvent]bool))
 	p.supervisor = sup
-	p.processKiller = NewProcessKiller(NewProcessKillerOS())
+	p.processKiller = NewProcessKiller(NewProcessKillerOS(p.localPID))
 	p.stream = newEventStream(probes.EventsRingBuffer, p.ProcessEvent, clock, &p.stats.Stream, p.errs)
 	p.manager = &ebpf.Manager{Probes: probes.All(), RingBuffers: []*ebpf.RingBuffer{p.stream.ring}}
 

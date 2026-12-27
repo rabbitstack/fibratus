@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 by Mostafa Moradian
+ * Copyright 2026 by Nedim Sabic Sabic
  * https://www.fibratus.io
  * All Rights Reserved.
  *
@@ -23,11 +24,15 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
+	"strings"
 
+	"github.com/rabbitstack/fibratus/internal/ebpf/kernel"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 )
@@ -40,25 +45,32 @@ const userHZ = uint64(100)
 
 const nsecPerTick = uint64(1_000_000_000) / userHZ
 
-// isProtected determines if the process is critical for the system.
-// The kthreadd is the parent of all kernel threads.
-func (kc killContext) isProtected() bool {
-	return kc.pid == 2
-}
+// pfKthread is the flag of the kernel threads. The kernel calls it PF_KTHREAD.
+const pfKthread = 0x00200000
+
+// sensorPID returns the PID by which the events refer to the sensor.
+func sensorPID() uint32 { return kernel.SensorPID() }
 
 // processKiller signals the processes through the pidfd.
 type processKiller struct {
+	// localPID returns the PID to use in syscalls. It differs from the one in the
+	// events if the sensor runs in a PID namespace of its own.
+	localPID       func(pid uint32, startBootTime uint64) (uint32, error)
 	open           func(pid uint32) (int, error)
-	readStartTicks func(pid uint32) (uint64, error)
+	stat           func(pid uint32) (procStat, error)
+	inPIDNamespace func(pid uint32) (bool, error)
 	signal         func(fd int, sig unix.Signal) error
 	closeFD        func(fd int) error
 }
 
-// NewProcessKillerOS returns the Linux process killer.
-func NewProcessKillerOS() ProcessKillerOS {
+// NewProcessKillerOS returns the Linux process killer. The function translates the
+// PID of a process to the one by which the sensor knows it.
+func NewProcessKillerOS(localPID func(pid uint32, startBootTime uint64) (uint32, error)) ProcessKillerOS {
 	return &processKiller{
+		localPID:       localPID,
 		open:           openPidfd,
-		readStartTicks: readProcStartTicks,
+		stat:           readProcStat,
+		inPIDNamespace: inPIDNamespace,
 		signal:         sendSignal,
 		closeFD:        unix.Close,
 	}
@@ -78,42 +90,49 @@ func (k *processKiller) Kill(kcs []killContext) ([]uint32, []uint32) {
 	return failedPids, killedPids
 }
 
-// kill signals the process only if it is still the instance the rule matched
-// on. The pidfd pins the process identifier for as long as it is open, so the
-// identifier cannot be recycled between the start time comparison and the
-// delivery of the signal.
+// kill signals the process only if it is still the instance the rule matched on. The
+// pidfd is opened before the start time is compared. If the PID belongs to the right
+// process by then, so does the pidfd, no matter what happens to the PID afterwards.
 func (k *processKiller) kill(kc killContext) error {
 	if kc.createdAt == 0 {
 		return errors.New("missing process start time")
 	}
-
-	fd, err := k.open(kc.pid)
+	pid, err := k.localPID(kc.pid, kc.createdAt)
 	if err != nil {
-		if isGone(err) {
+		return err
+	}
+	if pid <= 1 {
+		return errors.New("it is the init process of the PID namespace")
+	}
+
+	fd, err := k.open(pid)
+	if err != nil {
+		if errors.Is(err, unix.ESRCH) {
 			return nil
 		}
-		return fmt.Errorf("couldn't pin pid %d for termination: %w", kc.pid, err)
+		return fmt.Errorf("opening pidfd: %w", err)
 	}
 	defer func() {
 		_ = k.closeFD(fd)
 	}()
 
-	ticks, err := k.readStartTicks(kc.pid)
+	stat, err := k.stat(pid)
 	if err != nil {
-		if isGone(err) {
+		// it may still be there, since procfs can hide the processes of other users
+		if errors.Is(k.signal(fd, 0), unix.ESRCH) {
 			return nil
 		}
-		return fmt.Errorf("couldn't revalidate pid %d: %w", kc.pid, err)
+		return fmt.Errorf("verifying start time: %w", err)
 	}
-	if ticks != kc.createdAt/nsecPerTick {
-		return fmt.Errorf("pid %d identity does not match the captured start time", kc.pid)
+	if stat.startTicks != kc.createdAt/nsecPerTick {
+		return errors.New("pid was reused by another process")
+	}
+	if stat.flags&pfKthread != 0 {
+		return errors.New("it is a kernel thread")
 	}
 
-	if err := k.signal(fd, unix.SIGKILL); err != nil {
-		if isGone(err) {
-			return nil
-		}
-		return fmt.Errorf("failed to kill pid %d: %w", kc.pid, err)
+	if err := k.signal(fd, unix.SIGKILL); err != nil && !errors.Is(err, unix.ESRCH) {
+		return fmt.Errorf("sending signal: %w", err)
 	}
 	return nil
 }
@@ -133,14 +152,46 @@ func (k *processKiller) getProcesses(events []*event.Event) []killContext {
 			if kc.createdAt == 0 {
 				kc.createdAt = e.PS.StartBootTime
 			}
+			kc.protected = k.isProtected(e.PS)
 		}
 		kcs = append(kcs, kc)
 	}
 	return kcs
 }
 
+// isProtected determines if the process is critical for the system. The path of the
+// executable doesn't tell whether it is the one of the host. That is why the process
+// must not run in a container, where everybody can have a program of that path.
+func (k *processKiller) isProtected(proc *pstypes.PS) bool {
+	if !isCoreDaemon(proc) {
+		return false
+	}
+	pid, err := k.localPID(proc.PID, proc.StartBootTime)
+	if err != nil {
+		return false
+	}
+	contained, err := k.inPIDNamespace(pid)
+	return err != nil || !contained
+}
+
+// isCoreDaemon determines if the process looks like one of the daemons of systemd and
+// D-Bus that the system depends on. Without the account, a user could pass for one of
+// them by means of a mount namespace.
+func isCoreDaemon(proc *pstypes.PS) bool {
+	switch strings.TrimPrefix(proc.Exe, "/usr") {
+	case "/lib/systemd/systemd-journald", "/lib/systemd/systemd-logind", "/lib/systemd/systemd-udevd":
+		return proc.UID == 0
+	case "/bin/udevadm":
+		// systemd-udevd is a link to it on most distributions
+		return proc.UID == 0 && proc.Name == "systemd-udevd"
+	case "/bin/dbus-daemon", "/bin/dbus-broker", "/bin/dbus-broker-launch":
+		return proc.UID == 0 || proc.Username == "messagebus" || proc.Username == "dbus"
+	}
+	return false
+}
+
 func openPidfd(pid uint32) (int, error) {
-	if pid > (^uint32(0) >> 1) {
+	if pid > math.MaxInt32 {
 		return 0, fmt.Errorf("pid %d is out of range", pid)
 	}
 	return unix.PidfdOpen(int(pid), 0)
@@ -150,34 +201,54 @@ func sendSignal(fd int, sig unix.Signal) error {
 	return unix.PidfdSendSignal(fd, sig, nil, 0)
 }
 
-func readProcStartTicks(pid uint32) (uint64, error) {
+// procStat holds the fields of /proc/<pid>/stat the killer is interested in.
+type procStat struct {
+	flags      uint64
+	startTicks uint64
+}
+
+func readProcStat(pid uint32) (procStat, error) {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
-		return 0, err
+		return procStat{}, err
 	}
-	return parseProcStatStartTicks(data)
+	return parseProcStat(data)
 }
 
-// parseProcStatStartTicks extracts the starttime field from a /proc/<pid>/stat
-// record. The comm field is parenthesized and may itself contain spaces and
-// parentheses, so the field split starts after its final delimiter.
-func parseProcStatStartTicks(stat []byte) (uint64, error) {
-	i := bytes.LastIndexByte(stat, ')')
+// parseProcStat parses the /proc/<pid>/stat record. The comm field is parenthesized
+// and may itself contain spaces and parentheses, so the field split starts after its
+// final delimiter.
+func parseProcStat(data []byte) (stat procStat, err error) {
+	i := bytes.LastIndexByte(data, ')')
 	if i < 0 {
-		return 0, errors.New("malformed /proc stat: missing comm")
+		return stat, errors.New("malformed /proc stat: missing comm")
 	}
-	fields := bytes.Fields(stat[i+1:])
-	// starttime is the 22nd field, which is index 19 once pid and comm are cut
+	fields := bytes.Fields(data[i+1:])
+	// flags and starttime are the 9th and the 22nd field, and pid and comm are cut
 	if len(fields) < 20 {
-		return 0, errors.New("malformed /proc stat: too few fields")
+		return stat, errors.New("malformed /proc stat: too few fields")
 	}
-	ticks, err := strconv.ParseUint(string(fields[19]), 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("malformed /proc stat starttime: %w", err)
+	if stat.flags, err = strconv.ParseUint(string(fields[6]), 10, 64); err != nil {
+		return stat, fmt.Errorf("malformed /proc stat flags: %w", err)
 	}
-	return ticks, nil
+	if stat.startTicks, err = strconv.ParseUint(string(fields[19]), 10, 64); err != nil {
+		return stat, fmt.Errorf("malformed /proc stat starttime: %w", err)
+	}
+	return stat, nil
 }
 
-func isGone(err error) bool {
-	return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH)
+// inPIDNamespace reports whether the process runs in a PID namespace below the one of
+// the sensor, as it does in a container.
+func inPIDNamespace(pid uint32) (bool, error) {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return false, err
+	}
+	// there is one identifier for every namespace the process is visible in
+	_, ids, ok := bytes.Cut(data, []byte("\nNSpid:"))
+	if !ok {
+		return false, errors.New("malformed /proc status: missing NSpid")
+	}
+	ids, _, _ = bytes.Cut(ids, []byte("\n"))
+	return len(bytes.Fields(ids)) > 1, nil
 }

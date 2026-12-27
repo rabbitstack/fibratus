@@ -61,7 +61,11 @@ func TestIsProtectedProcessWindows(t *testing.T) {
 	sys, err := windows.GetSystemDirectory()
 	require.NoError(t, err)
 
-	for _, kc := range []killContext{
+	type process struct {
+		pid       uint32
+		name, exe string
+	}
+	for _, p := range []process{
 		{pid: 4, name: "System"},
 		{pid: 500, name: "lsass.exe", exe: sys + `\lsass.exe`},
 		{pid: 501, name: "CSRSS.EXE", exe: strings.ToUpper(sys) + `\CSRSS.EXE`},
@@ -72,16 +76,16 @@ func TestIsProtectedProcessWindows(t *testing.T) {
 		// unknown image path falls back to the name
 		{pid: 506, name: "lsass.exe"},
 	} {
-		assert.True(t, kc.isProtected(), kc.name)
+		assert.True(t, isProtected(p.pid, p.name, p.exe), p.name)
 	}
 
-	for _, kc := range []killContext{
+	for _, p := range []process{
 		{pid: 600, name: "evil.exe", exe: `C:\Temp\evil.exe`},
 		// masquerading as a system process
 		{pid: 601, name: "lsass.exe", exe: `C:\Users\Public\lsass.exe`},
 		{pid: 602, name: "lsass.exe", exe: sys + `\..\Temp\lsass.exe`},
 	} {
-		assert.False(t, kc.isProtected(), kc.exe)
+		assert.False(t, isProtected(p.pid, p.name, p.exe), p.exe)
 	}
 }
 
