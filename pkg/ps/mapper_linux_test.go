@@ -21,6 +21,8 @@
 package ps
 
 import (
+	"bytes"
+	"fmt"
 	"testing"
 	"time"
 
@@ -96,6 +98,27 @@ func TestMapperRejectsRecordsWithoutImage(t *testing.T) {
 	short.Header.Image = short.Header.Len + 1
 	_, err = m.Proc(short)
 	require.ErrorIs(t, err, event.ErrShortBuffer)
+}
+
+func FuzzMapperProc(f *testing.F) {
+	f.Add(imageRecord(ebpf.RecordProcess).Encode())
+	f.Add(imageRecord(uint16(event.Clone), uint64(unix.SIGCHLD)).Encode())
+	m := NewMapper(ebpf.NewClock())
+	f.Fuzz(func(t *testing.T, b []byte) {
+		b = bytes.Clone(b)
+		var rec ebpf.EventRecord
+		if rec.Decode(b) != nil {
+			return
+		}
+		proc, err := m.Proc(&rec)
+		if err != nil {
+			return
+		}
+		// the ring buffer reuses the memory of the record
+		want := fmt.Sprintf("%+v", proc)
+		clear(b)
+		require.Equal(t, want, fmt.Sprintf("%+v", proc))
+	})
 }
 
 // eventOf parses the record the way the probe does.

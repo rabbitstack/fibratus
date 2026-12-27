@@ -61,3 +61,11 @@ func TestTopCgroup(t *testing.T) {
 	_, err = topCgroup(strings.NewReader(strings.Repeat("x", 1<<20)))
 	require.ErrorContains(t, err, "reading mounts")
 }
+
+func FuzzTopCgroup(f *testing.F) {
+	f.Add("31 24 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n34 24 0:27 /../.. /host/sys\\040fs/cgroup ro - cgroup2 none rw")
+	f.Fuzz(func(t *testing.T, mounts string) {
+		path, err := topCgroup(strings.NewReader(mounts))
+		require.Equal(t, err == nil, path != "")
+	})
+}
