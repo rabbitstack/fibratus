@@ -374,6 +374,8 @@ func TestProbeAllEvents(t *testing.T) {
 		{"lookups", testLookups},
 		{"memory and process control", testMemoryAndControlEvents},
 		{"signals", testSignals},
+		{"targets", testTargets(0, "4194303")},
+		{"targets in a PID namespace", testTargets(syscall.CLONE_NEWPID, "4194303", "9")},
 		{"rejected kernel modules", testRejectedKernelModules},
 		{"loaded kernel module", testLoadedKernelModule},
 		{"32-bit program", test32BitProgram},
@@ -426,13 +428,13 @@ func testProcessLifecycle(t *testing.T, _ *Probe, c *eventCollector) {
 	assert.Equal(t, int64(3<<8), exit.Params.GetInt64ByName(params.ExitStatus))
 	assert.Equal(t, "sh -c exit 3", exit.GetParamAsString(params.Cmdline))
 
-	// events are timestamped with the wall clock and strictly ordered
+	// events are timestamped with the wall clock, which may be set at any time, and
+	// strictly ordered nevertheless
 	for _, evt := range []*event.Event{clone, execve, exit} {
 		assert.WithinDuration(t, time.Now(), evt.Time(), 30*time.Second)
 	}
 	assert.Less(t, clone.Num, execve.Num)
 	assert.Less(t, execve.Num, exit.Num)
-	assert.GreaterOrEqual(t, execve.Timestamp, clone.Timestamp)
 }
 
 // The process is gone from the state as soon as it exits.
@@ -513,8 +515,9 @@ func testSignals(t *testing.T, _ *Probe, c *eventCollector) {
 	t.Cleanup(func() { _ = victim.Process.Kill(); _ = victim.Wait() })
 
 	require.NoError(t, exec.Command("kill", "-0", strconv.Itoa(victim.Process.Pid)).Run())
+	pid := await(t, c, "clone", of(event.Clone, victim.Process.Pid)).PID
 	evt := await(t, c, "kill", func(e *event.Event) bool {
-		return e.Type == event.Kill && e.Params.GetInt64ByName(params.TargetProcessID) == int64(victim.Process.Pid)
+		return e.Type == event.Kill && e.Params.GetInt64ByName(params.TargetProcessID) == int64(pid)
 	})
 	assert.Equal(t, int32(0), evt.Params.GetInt32ByName(params.Signal))
 
@@ -522,6 +525,58 @@ func testSignals(t *testing.T, _ *Probe, c *eventCollector) {
 	_ = victim.Wait()
 	exit := await(t, c, "exit by signal", of(event.Exit, victim.Process.Pid))
 	assert.Equal(t, int64(syscall.SIGTERM), exit.Params.GetInt64ByName(params.ExitStatus)&0x7f)
+}
+
+// The events have to name the process that a syscall aims at, although the caller may
+// refer to any of its threads. A process in a container also knows the others by the PIDs
+// of the container instead of the ones of the host. The size of the number determines how
+// deep the program has to search for it. A number that nobody has stays as it is.
+func testTargets(cloneflags uintptr, nobody ...string) func(*testing.T, *Probe, *eventCollector) {
+	return func(t *testing.T, _ *Probe, c *eventCollector) {
+		cmd := python(t, `
+for last in 10, 100, 5000, 300000:
+    if os.getpid() == 1:
+        try:
+            with open("/proc/sys/kernel/ns_last_pid", "w") as f: f.write(str(last))
+        except OSError: break                            # the limit of the kernel is lower
+    if os.fork() == 0:
+        os.setpgid(0, 0)
+        self, done = os.getpid(), threading.Event()
+        thread = threading.Thread(target=done.wait)
+        thread.start()
+        for target in self, thread.native_id:
+            libc.kill(target, 0)
+            libc.syscall(200, target, 0)                 # tkill
+            libc.syscall(234, self, target, 0)           # tgkill
+            libc.ptrace(0x4206, target, 0, 0)            # PTRACE_SEIZE
+            libc.process_vm_readv(target, 0, 0, 0, 0, 0)
+        for target in -self, 0, -1, *map(int, sys.argv[1:]): libc.kill(target, 0)
+        done.set()
+        thread.join()
+        os._exit(0)
+    os.wait()
+`, nobody...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: cloneflags}
+		require.NoError(t, cmd.Run())
+
+		parent := await(t, c, "exit", of(event.Exit, cmd.Process.Pid)).PID
+		targets := make(map[uint32][]string)
+		for _, evt := range c.all() {
+			if evt.PS.Ppid == parent && evt.Params.Contains(params.TargetProcessID) {
+				targets[evt.PID] = append(targets[evt.PID], describe(evt, params.TargetProcessID))
+			}
+		}
+		require.GreaterOrEqual(t, len(targets), 3)
+		for pid, got := range targets {
+			self := strconv.Itoa(int(pid))
+			process := []string{"kill " + self, "kill " + self, "kill " + self, "ptrace " + self, "process_vm_read " + self}
+			want := slices.Concat(process, process, []string{"kill -" + self, "kill 0", "kill -1"})
+			for _, number := range nobody {
+				want = append(want, "kill "+number)
+			}
+			assert.Equal(t, want, got)
+		}
+	}
 }
 
 // The probe must not produce events from its own activity, otherwise writing to
@@ -987,8 +1042,7 @@ libc.memfd_create(b"payload", 0x100)
 	assert.Equal(t, "PROT_READ", mmap.GetParamAsString(params.MemProtect))
 	assert.Contains(t, mmap.GetParamAsString(params.MmapFlags), "MAP_PRIVATE")
 
-	find(event.Prctl, params.PrctlOption, "PR_SET_DUMPABLE")
-	self := strconv.Itoa(pid)
+	self := strconv.Itoa(int(find(event.Prctl, params.PrctlOption, "PR_SET_DUMPABLE").PID))
 	for _, typ := range []event.Type{event.ProcessVMRead, event.ProcessVMWrite} {
 		evt := find(typ, params.TargetProcessID, self)
 		assert.Equal(t, int64(6), evt.Params.GetInt64ByName(params.Retval))

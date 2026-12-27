@@ -6,6 +6,7 @@
 #include <helpers/common.h>
 #include <helpers/ring.h>
 #include <helpers/syscall.h>
+#include <helpers/task.h>
 
 static __always_inline int submit_kill(const struct syscall *sc, s32 pid,
                                        s32 sig)
@@ -25,7 +26,7 @@ static __always_inline int submit_kill(const struct syscall *sc, s32 pid,
     return 0;
 
   /* === Parameter 1: target_pid =========================================== */
-  ring__store_s32_param(&ring, pid);
+  ring__store_s32_param(&ring, extract__target_pid(sc->task, pid));
 
   /* === Parameter 2: signal =============================================== */
   ring__store_s32_param(&ring, sig);

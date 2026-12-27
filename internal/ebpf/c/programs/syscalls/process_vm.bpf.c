@@ -5,6 +5,7 @@
 #include <helpers/common.h>
 #include <helpers/ring.h>
 #include <helpers/syscall.h>
+#include <helpers/task.h>
 #include <maps/maps.h>
 
 /*
@@ -30,7 +31,8 @@ static __always_inline int submit_process_vm(const struct syscall *sc,
     return 0;
 
   /* === Parameter 1: target_pid =========================================== */
-  ring__store_s32_param(&ring, syscall__arg(sc, 0));
+  ring__store_s32_param(&ring,
+                        extract__target_pid(sc->task, syscall__arg(sc, 0)));
 
   /* === Parameter 2: base_address ========================================= */
   ring__store_u64_param(&ring, read_user_ptr(rvec, 0, sc->ptr32));
