@@ -156,7 +156,7 @@ test-race:
 # Needs a 5.18+ kernel with runtime BTF, and root to load and attach.
 .PHONY: test-integration
 test-integration:
-	$(GO) test -tags integration -count=1 ./internal/ebpf/... ./pkg/probe
+	$(GO) test -tags integration -count=1 ./internal/ebpf/... ./pkg/probe ./pkg/ruleengine
 
 # Narrower than TEST_PKGS on purpose. Packages outside this set carry helpers
 # that only Windows reaches, so `unused` reports them on every Linux run and
