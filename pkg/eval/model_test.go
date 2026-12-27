@@ -45,7 +45,10 @@ func (m *fakeModel) GetEvaluator(f fields.Field) (Evaluator, error) {
 }
 
 func (m *fakeModel) GetEvaluatorWithArg(f fields.Field, arg string) (Evaluator, error) {
-	return nil, nil
+	if f != fields.EvtArg {
+		return nil, nil
+	}
+	return &StringEvaluator{Field: f, Get: func(ctx *Context) string { return ctx.Evt.GetParamAsString(arg) }}, nil
 }
 
 func (m *fakeModel) Prepare(flds Fields, _ Segments) *Resolvers {

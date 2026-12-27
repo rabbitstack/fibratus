@@ -42,7 +42,7 @@ func TestNewBufferedAggregator(t *testing.T) {
 
 	for i := 0; i < 4; i++ {
 		evt := &event.Event{
-			Type: event.Send,
+			Type: event.Connect,
 			Tid:  2484,
 			PID:  859,
 			Params: event.ParamsOf(
@@ -59,7 +59,7 @@ func TestNewBufferedAggregator(t *testing.T) {
 
 	for i := 0; i < 2; i++ {
 		evt := &event.Event{
-			Type: event.Send,
+			Type: event.Connect,
 			Tid:  2484,
 			PID:  859,
 			Num:  uint64(i),

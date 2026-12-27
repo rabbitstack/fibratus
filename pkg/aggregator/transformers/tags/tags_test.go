@@ -32,7 +32,7 @@ import (
 
 func TestTransform(t *testing.T) {
 	evt := &event.Event{
-		Type: event.Send,
+		Type: event.Connect,
 		Tid:  2484,
 		PID:  859,
 		Params: event.ParamsOf(

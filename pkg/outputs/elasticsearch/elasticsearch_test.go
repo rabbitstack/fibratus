@@ -28,14 +28,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rabbitstack/fibratus/pkg/util/va"
-	"golang.org/x/sys/windows"
-
 	"github.com/olivere/elastic/v7"
-	"github.com/rabbitstack/fibratus/pkg/event"
-	"github.com/rabbitstack/fibratus/pkg/event/params"
-	htypes "github.com/rabbitstack/fibratus/pkg/handle/types"
-	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -98,7 +91,7 @@ func TestElasticsearchPublish(t *testing.T) {
 			// check we have the correct index name
 			assert.True(t, bytes.Contains(body, []byte("fibratus-2018-03")))
 			// check event name is present
-			assert.True(t, bytes.Contains(body, []byte("CreateFile")))
+			assert.True(t, bytes.Contains(body, []byte(getBatch().Events[0].Name())))
 
 			// create the bulk response
 			response := elastic.BulkResponse{
@@ -133,8 +126,6 @@ func TestElasticsearchPublish(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	event.SerializeHandles = true
-
 	cfg := Config{
 		Servers:      []string{srv.URL},
 		Healthcheck:  false,
@@ -156,202 +147,4 @@ func TestElasticsearchPublish(t *testing.T) {
 
 	assert.Equal(t, int64(3), committedDocs.Value())
 	assert.Equal(t, int64(0), failedDocs.Value())
-}
-
-func getBatch() *event.Batch {
-	ts, _ := time.Parse(time.RFC3339, "2018-05-03T15:04:05.323Z")
-
-	evt := &event.Event{
-		Type:      event.CreateFile,
-		Tid:       2484,
-		PID:       859,
-		CPU:       1,
-		Num:       2,
-		Timestamp: ts.UnixNano(),
-		Params: event.ParamsOf(
-			event.NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
-			event.NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
-			event.NewParam(params.FileType, params.String, params.Str("file")),
-			event.NewParam(params.FileOperation, params.String, params.Str("open")),
-			event.NewParam(params.BasePrio, params.Int8, params.I8(int8(2))),
-			event.NewParam(params.PagePrio, params.Uint8, params.U8(uint8(2))),
-		),
-		Tags: map[string]string{"foo": "bar", "fooz": "baarz"},
-		PS: &pstypes.PS{
-			PID:       2436,
-			Ppid:      6304,
-			Name:      "firefox.exe",
-			Exe:       `C:\Program Files\Mozilla Firefox\firefox.exe`,
-			Cmdline:   `C:\Program Files\Mozilla Firefox\firefox.exe -contentproc --channel="6304.3.1055809391\1014207667" -childID 1 -isForBrowser -prefsHandle 2584 -prefMapHandle 2580 -prefsLen 70 -prefMapSize 216993 -parentBuildID 20200107212822 -greomni "C:\Program Files\Mozilla Firefox\omni.ja" -appomni "C:\Program Files\Mozilla Firefox\browser\omni.ja" -appdir "C:\Program Files\Mozilla Firefox\browser" - 6304 "\\.\pipe\gecko-crash-server-pipe.6304" 2596 tab`,
-			Cwd:       `C:\Program Files\Mozilla Firefox\`,
-			SID:       "S-1-1-18",
-			Args:      []string{"-contentproc", `--channel=6304.3.1055809391\1014207667`, "-childID", "1", "-isForBrowser", "-prefsHandle", "2584", "-prefMapHandle", "2580", "-prefsLen", "70", "-prefMapSize", "216993", "-parentBuildID"},
-			SessionID: 4,
-			Envs:      map[string]string{"ProgramData": "C:\\ProgramData", "COMPUTRENAME": "archrabbit"},
-			Threads: map[uint32]pstypes.Thread{
-				3453: {Tid: 3453, StartAddress: va.Address(140729524944768), IOPrio: 2, PagePrio: 5, KstackBase: va.Address(18446677035730165760), KstackLimit: va.Address(18446677035730137088), UstackLimit: va.Address(86376448), UstackBase: va.Address(86372352)},
-				3455: {Tid: 3455, StartAddress: va.Address(140729524944768), IOPrio: 3, PagePrio: 5, KstackBase: va.Address(18446677035730165760), KstackLimit: va.Address(18446677035730137088), UstackLimit: va.Address(86376448), UstackBase: va.Address(86372352)},
-			},
-			Handles: []htypes.Handle{
-				{Num: windows.Handle(0xffffd105e9baaf70),
-					Name:   `\REGISTRY\MACHINE\SYSTEM\ControlSet001\Services\Tcpip\Parameters\Interfaces\{b677c565-6ca5-45d3-b618-736b4e09b036}`,
-					Type:   "Key",
-					Object: 777488883434455544,
-					Pid:    uint32(1023),
-				},
-				{
-					Num:  windows.Handle(0xffffd105e9adaf70),
-					Name: `\RPC Control\OLEA61B27E13E028C4EA6C286932E80`,
-					Type: "ALPC Port",
-					Pid:  uint32(1023),
-					MD: &htypes.AlpcPortInfo{
-						Seqno:   1,
-						Context: 0x0,
-						Flags:   0x0,
-					},
-					Object: 457488883434455544,
-				},
-				{
-					Num:  windows.Handle(0xeaffd105e9adaf30),
-					Name: `C:\Users\bunny`,
-					Type: "File",
-					Pid:  uint32(1023),
-					MD: &htypes.FileInfo{
-						IsDirectory: true,
-					},
-					Object: 357488883434455544,
-				},
-			},
-		},
-	}
-
-	evt1 := &event.Event{
-		Type:      event.CreateFile,
-		Tid:       2484,
-		PID:       459,
-		CPU:       1,
-		Num:       2,
-		Timestamp: ts.UnixNano(),
-		Params: event.ParamsOf(
-			event.NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
-			event.NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
-			event.NewParam(params.FileType, params.String, params.Str("file")),
-			event.NewParam(params.FileOperation, params.String, params.Str("open")),
-			event.NewParam(params.BasePrio, params.Int8, params.I8(int8(2))),
-			event.NewParam(params.PagePrio, params.Uint8, params.U8(uint8(2))),
-		),
-		Tags: map[string]string{"foo": "bar", "fooz": "baarz"},
-		PS: &pstypes.PS{
-			PID:       2436,
-			Ppid:      6304,
-			Name:      "firefox.exe",
-			Exe:       `C:\Program Files\Mozilla Firefox\firefox.exe`,
-			Cmdline:   `C:\Program Files\Mozilla Firefox\firefox.exe -contentproc --channel="6304.3.1055809391\1014207667" -childID 1 -isForBrowser -prefsHandle 2584 -prefMapHandle 2580 -prefsLen 70 -prefMapSize 216993 -parentBuildID 20200107212822 -greomni "C:\Program Files\Mozilla Firefox\omni.ja" -appomni "C:\Program Files\Mozilla Firefox\browser\omni.ja" -appdir "C:\Program Files\Mozilla Firefox\browser" - 6304 "\\.\pipe\gecko-crash-server-pipe.6304" 2596 tab`,
-			Cwd:       `C:\Program Files\Mozilla Firefox\`,
-			SID:       "S-1-1-18",
-			Args:      []string{"-contentproc", `--channel=6304.3.1055809391\1014207667`, "-childID", "1", "-isForBrowser", "-prefsHandle", "2584", "-prefMapHandle", "2580", "-prefsLen", "70", "-prefMapSize", "216993", "-parentBuildID"},
-			SessionID: 4,
-			Envs:      map[string]string{"ProgramData": "C:\\ProgramData", "COMPUTRENAME": "archrabbit"},
-			Threads: map[uint32]pstypes.Thread{
-				3453: {Tid: 3453, StartAddress: va.Address(140729524944768), IOPrio: 2, PagePrio: 5, KstackBase: va.Address(18446677035730165760), KstackLimit: va.Address(18446677035730137088), UstackLimit: va.Address(86376448), UstackBase: va.Address(86372352)},
-				3455: {Tid: 3455, StartAddress: va.Address(140729524944768), IOPrio: 3, PagePrio: 5, KstackBase: va.Address(18446677035730165760), KstackLimit: va.Address(18446677035730137088), UstackLimit: va.Address(86376448), UstackBase: va.Address(86372352)},
-			},
-			Handles: []htypes.Handle{
-				{Num: windows.Handle(0xffffd105e9baaf70),
-					Name:   `\REGISTRY\MACHINE\SYSTEM\ControlSet001\Services\Tcpip\Parameters\Interfaces\{b677c565-6ca5-45d3-b618-736b4e09b036}`,
-					Type:   "Key",
-					Object: 777488883434455544,
-					Pid:    uint32(1023),
-				},
-				{
-					Num:  windows.Handle(0xffffd105e9adaf70),
-					Name: `\RPC Control\OLEA61B27E13E028C4EA6C286932E80`,
-					Type: "ALPC Port",
-					Pid:  uint32(1023),
-					MD: &htypes.AlpcPortInfo{
-						Seqno:   1,
-						Context: 0x0,
-						Flags:   0x0,
-					},
-					Object: 457488883434455544,
-				},
-				{
-					Num:  windows.Handle(0xeaffd105e9adaf30),
-					Name: `C:\Users\bunny`,
-					Type: "File",
-					Pid:  uint32(1023),
-					MD: &htypes.FileInfo{
-						IsDirectory: true,
-					},
-					Object: 357488883434455544,
-				},
-			},
-		},
-	}
-
-	evt2 := &event.Event{
-		Type:      event.CreateFile,
-		Tid:       2484,
-		PID:       829,
-		CPU:       1,
-		Num:       2,
-		Timestamp: ts.UnixNano(),
-		Params: event.ParamsOf(
-			event.NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
-			event.NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
-			event.NewParam(params.FileType, params.String, params.Str("file")),
-			event.NewParam(params.FileOperation, params.String, params.Str("open")),
-			event.NewParam(params.BasePrio, params.Int8, params.I8(int8(2))),
-			event.NewParam(params.PagePrio, params.Uint8, params.U8(uint8(2))),
-		),
-		Tags: map[string]string{"foo": "bar", "fooz": "baarz"},
-		PS: &pstypes.PS{
-			PID:       829,
-			Ppid:      6304,
-			Name:      "firefox.exe",
-			Exe:       `C:\Program Files\Mozilla Firefox\firefox.exe`,
-			Cmdline:   `C:\Program Files\Mozilla Firefox\firefox.exe -contentproc --channel="6304.3.1055809391\1014207667" -childID 1 -isForBrowser -prefsHandle 2584 -prefMapHandle 2580 -prefsLen 70 -prefMapSize 216993 -parentBuildID 20200107212822 -greomni "C:\Program Files\Mozilla Firefox\omni.ja" -appomni "C:\Program Files\Mozilla Firefox\browser\omni.ja" -appdir "C:\Program Files\Mozilla Firefox\browser" - 6304 "\\.\pipe\gecko-crash-server-pipe.6304" 2596 tab`,
-			Cwd:       `C:\Program Files\Mozilla Firefox\`,
-			SID:       "S-1-1-18",
-			Args:      []string{"-contentproc", `--channel=6304.3.1055809391\1014207667`, "-childID", "1", "-isForBrowser", "-prefsHandle", "2584", "-prefMapHandle", "2580", "-prefsLen", "70", "-prefMapSize", "216993", "-parentBuildID"},
-			SessionID: 4,
-			Envs:      map[string]string{"ProgramData": "C:\\ProgramData", "COMPUTRENAME": "archrabbit"},
-			Threads: map[uint32]pstypes.Thread{
-				3453: {Tid: 3453, StartAddress: va.Address(140729524944768), IOPrio: 2, PagePrio: 5, KstackBase: va.Address(18446677035730165760), KstackLimit: va.Address(18446677035730137088), UstackLimit: va.Address(86376448), UstackBase: va.Address(86372352)},
-				3455: {Tid: 3455, StartAddress: va.Address(140729524944768), IOPrio: 3, PagePrio: 5, KstackBase: va.Address(18446677035730165760), KstackLimit: va.Address(18446677035730137088), UstackLimit: va.Address(86376448), UstackBase: va.Address(86372352)},
-			},
-			Handles: []htypes.Handle{
-				{Num: windows.Handle(0xffffd105e9baaf70),
-					Name:   `\REGISTRY\MACHINE\SYSTEM\ControlSet001\Services\Tcpip\Parameters\Interfaces\{b677c565-6ca5-45d3-b618-736b4e09b036}`,
-					Type:   "Key",
-					Object: 777488883434455544,
-					Pid:    uint32(1023),
-				},
-				{
-					Num:  windows.Handle(0xffffd105e9adaf70),
-					Name: `\RPC Control\OLEA61B27E13E028C4EA6C286932E80`,
-					Type: "ALPC Port",
-					Pid:  uint32(1023),
-					MD: &htypes.AlpcPortInfo{
-						Seqno:   1,
-						Context: 0x0,
-						Flags:   0x0,
-					},
-					Object: 457488883434455544,
-				},
-				{
-					Num:  windows.Handle(0xeaffd105e9adaf30),
-					Name: `C:\Users\bunny`,
-					Type: "File",
-					Pid:  uint32(1023),
-					MD: &htypes.FileInfo{
-						IsDirectory: true,
-					},
-					Object: 357488883434455544,
-				},
-			},
-		},
-	}
-
-	return event.NewBatch(evt, evt1, evt2)
 }

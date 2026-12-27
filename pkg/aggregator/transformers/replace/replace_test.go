@@ -30,21 +30,18 @@ import (
 
 func TestTransform(t *testing.T) {
 	evt := &event.Event{
-		Type: event.RegCreateKey,
-		Tid:  2484,
-		PID:  859,
+		Tid: 2484,
+		PID: 859,
 		Params: event.ParamsOf(
-			event.NewParam(params.RegPath, params.String, params.Str(`HKEY_LOCAL_MACHINE\SYSTEM\Setup\Pid`)),
-			event.NewParam(params.RegKCB, params.Address, params.U64(uint64(18446666033449935464))),
+			event.NewParam(params.FilePath, params.String, params.Str(`HKEY_LOCAL_MACHINE\SYSTEM\Setup\Pid`)),
+			event.NewParam(params.FileKey, params.Address, params.U64(uint64(18446666033449935464))),
 		),
 	}
 
-	transf, err := transformers.Load(transformers.Config{Type: transformers.Replace, Transformer: Config{Replacements: []Replacement{{Param: "key_path", Old: "HKEY_LOCAL_MACHINE", New: "HKLM"}}}})
+	transf, err := transformers.Load(transformers.Config{Type: transformers.Replace, Transformer: Config{Replacements: []Replacement{{Param: "file_path", Old: "HKEY_LOCAL_MACHINE", New: "HKLM"}}}})
 	require.NoError(t, err)
 
 	require.NoError(t, transf.Transform(evt))
 
-	keyName := evt.Params.GetStringByName(params.RegPath)
-
-	assert.Equal(t, `HKLM\SYSTEM\Setup\Pid`, keyName)
+	assert.Equal(t, `HKLM\SYSTEM\Setup\Pid`, evt.Params.GetStringByName(params.FilePath))
 }

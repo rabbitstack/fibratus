@@ -38,8 +38,6 @@ func TestAlertSenders(t *testing.T) {
 			"enabled": true,
 			"url":     "https://example.com/hook",
 		},
-		"eventlog": map[string]interface{}{"enabled": true},
-		"systray":  map[string]interface{}{"enabled": true},
 	})
 
 	require.NoError(t, c.TryLoadAlertSenders())
@@ -53,5 +51,11 @@ func TestAlertSenders(t *testing.T) {
 		default:
 			require.Failf(t, "unexpected sender", "%v", sender.Type)
 		}
+	}
+
+	// these only exist on Windows, and the schema doesn't allow them either
+	for _, name := range []string{"eventlog", "systray"} {
+		c.viper.Set("alertsenders", map[string]interface{}{name: map[string]interface{}{"enabled": true}})
+		require.ErrorContains(t, c.TryLoadAlertSenders(), name)
 	}
 }

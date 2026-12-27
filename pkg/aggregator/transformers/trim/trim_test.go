@@ -31,32 +31,30 @@ import (
 
 func TestTransform(t *testing.T) {
 	evt := &event.Event{
-		Type: event.CreateFile,
-		Tid:  2484,
-		PID:  859,
-		CPU:  1,
-		Num:  2,
+		Tid: 2484,
+		PID: 859,
+		CPU: 1,
+		Num: 2,
 		Params: event.ParamsOf(
 			event.NewParam(params.FileObject, params.Uint64, params.U64(uint64(12456738026482168384))),
 			event.NewParam(params.FilePath, params.String, params.Str("\\Device\\HarddiskVolume2\\Windows\\system32\\user32.dll")),
 			event.NewParam(params.FileType, params.String, params.Str("file")),
-			event.NewParam(params.FileOperation, params.String, params.Str("overwriteif")),
-			event.NewParam(params.BasePrio, params.Int8, params.I8(int8(2))),
-			event.NewParam(params.PagePrio, params.Uint8, params.U8(uint8(2))),
-			event.NewParam(params.KstackLimit, params.Address, params.U64(uint64(18884888488889))),
+			event.NewParam(params.ProcessName, params.String, params.Str("svchost.exe")),
+			event.NewParam(params.ExitStatus, params.Int8, params.I8(int8(2))),
+			event.NewParam(params.FileViewBase, params.Address, params.U64(uint64(18884888488889))),
 			event.NewParam(params.StartTime, params.Time, params.Timestamp(time.Now())),
 			event.NewParam(params.ProcessID, params.PID, params.U32(uint32(1204))),
 		),
 		Tags: map[string]string{"foo": "bar", "fooz": "barz"},
 	}
 
-	transf, err := transformers.Load(transformers.Config{Type: transformers.Trim, Transformer: Config{Prefixes: []Trim{{Name: "file_path", Trim: "\\Device"}}, Suffixes: []Trim{{Name: "create_disposition", Trim: "if"}}}})
+	transf, err := transformers.Load(transformers.Config{Type: transformers.Trim, Transformer: Config{Prefixes: []Trim{{Name: "file_path", Trim: "\\Device"}}, Suffixes: []Trim{{Name: "name", Trim: ".exe"}}}})
 	require.NoError(t, err)
 
 	require.NoError(t, transf.Transform(evt))
 	filename := evt.Params.GetStringByName(params.FilePath)
-	dispo := evt.Params.GetStringByName(params.FileOperation)
+	name := evt.Params.GetStringByName(params.ProcessName)
 
 	assert.Equal(t, "\\HarddiskVolume2\\Windows\\system32\\user32.dll", filename)
-	assert.Equal(t, "overwrite", dispo)
+	assert.Equal(t, "svchost", name)
 }

@@ -21,6 +21,7 @@ package eval
 import (
 	"testing"
 
+	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
@@ -29,11 +30,21 @@ import (
 )
 
 func TestInterpolateFields(t *testing.T) {
-	taskmgr := &pstypes.PS{Name: "taskmgr.exe", Ppid: 345, SID: "LOCAL\\tor"}
+	m := newFakeModel()
+	m.evaluators[fields.PsName] = &StringEvaluator{Field: fields.PsName, Get: func(ctx *Context) string {
+		if ctx.Evt.PS == nil {
+			return ""
+		}
+		return ctx.Evt.PS.Name
+	}}
+	m.evaluators[fields.FilePath] = &StringEvaluator{Field: fields.FilePath, Get: func(ctx *Context) string {
+		return ctx.Evt.GetParamAsString(params.FilePath)
+	}}
+
+	taskmgr := &pstypes.PS{Name: "taskmgr.exe", Ppid: 345}
 	dump := &event.Event{
-		Type: event.WriteFile,
-		PID:  1023,
-		PS:   taskmgr,
+		PID: 1023,
+		PS:  taskmgr,
 		Params: event.ParamsOf(
 			event.NewParam(params.FilePath, params.String, params.Str("C:\\Users\\neo\\Temp\\lsass.dump")),
 		),
@@ -47,12 +58,11 @@ func TestInterpolateFields(t *testing.T) {
 	}{
 		{
 			"process fields and args",
-			"Credential discovery via %ps.name (%evt.arg[cmdline]) and user %ps.sid",
-			"Credential discovery via VaultCmd.exe (VaultCmd.exe /listcreds:Windows Credentials /all) and user LOCAL\\tor",
+			"Credential discovery via %ps.name (%evt.arg[cmdline]) and pid %evt.pid",
+			"Credential discovery via VaultCmd.exe (VaultCmd.exe /listcreds:Windows Credentials /all) and pid 1023",
 			[]*event.Event{{
-				Type: event.CreateProcess,
-				PID:  1023,
-				PS:   &pstypes.PS{Name: "VaultCmd.exe", Ppid: 345, SID: "LOCAL\\tor"},
+				PID: 1023,
+				PS:  &pstypes.PS{Name: "VaultCmd.exe", Ppid: 345},
 				Params: event.ParamsOf(
 					event.NewParam(params.Cmdline, params.String, params.Str(`VaultCmd.exe /listcreds:Windows Credentials /all`)),
 				),
@@ -62,37 +72,25 @@ func TestInterpolateFields(t *testing.T) {
 			"missing process",
 			"Credential discovery via %ps.name and pid %evt.pid",
 			"Credential discovery via N/A and pid 1023",
-			[]*event.Event{{Type: event.CreateProcess, PID: 1023}},
-		},
-		{
-			"thread fields",
-			"Suspicious thread start module %thread.start_address.module",
-			"Suspicious thread start module C:\\Windows\\System32\\vault.dll",
-			[]*event.Event{{
-				Type: event.CreateThread,
-				PID:  1023,
-				Params: event.ParamsOf(
-					event.NewParam(params.StartAddressModule, params.String, params.Str("C:\\Windows\\System32\\vault.dll")),
-				),
-			}},
+			[]*event.Event{{PID: 1023}},
 		},
 		{
 			"indexed events",
 			"Process <code>%1.ps.name</code> wrote the <code>%2.file.path</code> dump",
 			"Process <code>taskmgr.exe</code> wrote the <code>C:\\Users\\neo\\Temp\\lsass.dump</code> dump",
-			[]*event.Event{{Type: event.OpenProcess, PID: 1023, PS: taskmgr}, dump},
+			[]*event.Event{{PID: 1023, PS: taskmgr}, dump},
 		},
 		{
 			"implicit first event",
 			"Process <code>%ps.name</code> wrote the <code>%2.file.path</code> dump",
 			"Process <code>taskmgr.exe</code> wrote the <code>C:\\Users\\neo\\Temp\\lsass.dump</code> dump",
-			[]*event.Event{{Type: event.OpenProcess, PID: 1023, PS: taskmgr}, dump},
+			[]*event.Event{{PID: 1023, PS: taskmgr}, dump},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p, err := NewProgram("interpolation", `evt.name = 'x'`, WithModel(newProgModel()), WithInterpolation(tt.original))
+			p, err := NewProgram("interpolation", `evt.name = 'x'`, WithModel(m), WithInterpolation(tt.original))
 			require.NoError(t, err)
 			assert.Equal(t, tt.interpolated, p.InterpolateFields(tt.evts))
 		})

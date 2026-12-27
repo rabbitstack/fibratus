@@ -42,7 +42,7 @@ import (
 // the normal construction path rather than a bare struct.
 func newConfig(t *testing.T, transport string) *config.Config {
 	t.Helper()
-	c := config.NewWithOpts(config.WithRun())
+	c := config.NewWithOpts(config.WithSensor())
 	c.MustViperize(&cobra.Command{})
 	require.NoError(t, c.Init())
 	c.API.Transport = transport
@@ -83,7 +83,7 @@ func TestServerServesBothTransports(t *testing.T) {
 			// fibratus config prints verbatim.
 			body, err = rest.Get(rest.WithTransport(transport), rest.WithURI("config"))
 			require.NoError(t, err)
-			for _, section := range []string{"aggregator", "api", "eventsource", "output", "rules"} {
+			for _, section := range []string{"alertsenders", "api", "eventsource", "logging", "rules"} {
 				assert.Contains(t, string(body), section)
 			}
 		})

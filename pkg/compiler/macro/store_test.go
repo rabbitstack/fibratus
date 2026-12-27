@@ -120,12 +120,12 @@ func TestExpandMacros(t *testing.T) {
 			[]*policy.MacroDef{
 				expr("rename", "evt.name = 'RenameFile'"),
 				expr("remove", "evt.name = 'DeleteFile'"),
-				expr("create", "evt.name = 'CreateFile' and file.operation = 'create'"),
+				expr("create", "evt.name = 'CreateFile' and file.extension = '.exe'"),
 				expr("modify", "rename or remove"),
 				expr("change_fs", "modify or (create)"),
 			},
 			"change_fs",
-			"evt.name = RenameFile OR evt.name = DeleteFile OR (evt.name = CreateFile AND file.operation = create)",
+			"evt.name = RenameFile OR evt.name = DeleteFile OR (evt.name = CreateFile AND file.extension = .exe)",
 			"",
 		},
 		{

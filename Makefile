@@ -141,17 +141,9 @@ fmt:
 fmt-ebpf:
 	$(CLANG_FORMAT) -i --style=file $(BPF_FORMAT_FILES)
 
-TEST_PKGS := \
-	./internal/ebpf/... \
-	./internal/app \
-	./pkg/api \
-	./pkg/config \
-	./pkg/event/... \
-	./pkg/filter \
-	./pkg/probe \
-	./pkg/ps \
-	./pkg/rules \
-	./pkg/util/signals
+# Every package that ends up in the Linux binary. The others may only compile on
+# Windows.
+TEST_PKGS = $(shell GOOS=linux $(GO) list -deps -f '{{with .Module}}{{if .Main}}{{$$.ImportPath}}{{end}}{{end}}' ./cmd/fibratus)
 
 .PHONY: test
 test:

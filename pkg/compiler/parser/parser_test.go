@@ -27,15 +27,34 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/compiler/ast"
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
+	"github.com/rabbitstack/fibratus/pkg/compiler/functions"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+// parserTest is the expression with the error it is supposed to cause, if any.
+type parserTest struct {
+	expr string
+	err  error
+}
+
+func runParserTests(t *testing.T, tests []parserTest) {
+	t.Helper()
+	for i, tt := range tests {
+		p := NewParser(tt.expr)
+		_, err := p.ParseExpr()
+		if err == nil && tt.err != nil {
+			t.Errorf("%d. exp=%s expected error=%v", i, tt.expr, tt.err)
+		} else if err != nil && tt.err != nil {
+			assert.EqualError(t, tt.err, err.Error())
+		} else if err != nil && tt.err == nil {
+			t.Errorf("%d. exp=%s got error=%v", i, tt.expr, err)
+		}
+	}
+}
+
 func TestParser(t *testing.T) {
-	var tests = []struct {
-		expr string
-		err  error
-	}{
+	runParserTests(t, []parserTest{
 		{expr: "ps.name = 'cmd.exe'"},
 		{expr: "ps.name != 'cmd.exe'"},
 		{expr: "ps.name <> 'cmd.exe'"},
@@ -60,13 +79,12 @@ func TestParser(t *testing.T) {
 		{expr: "ps.none = 'cmd.exe'", err: errors.New("ps.none = 'cmd.exe'\n╭^\n|\n|\n╰─────────────────── expected field, bound field, string, number, bool, ip, function")},
 
 		{expr: "ps.name = 'cmd.exe' AND ps.name IN ('exe') ps.name", err: errors.New("ps.name = 'cmd.exe' AND ps.name IN ('exe') ps.name\n╭──────────────────────────────────────────^\n|\n|\n╰─────────────────── expected operator, ')', ',', '|'")},
-		{expr: "ip_cidr(net.dip) = '24'", err: errors.New("ip_cidr function is undefined. Did you mean one of BASE|CIDR_CONTAINS|CONCAT|COUNT|DIR|ENTROPY|EXT|FOREACH|GET_REG_VALUE|GLOB|INDEXOF|IS_ABS|IS_MINIDUMP|LENGTH|LOWER|LTRIM|MD5|REGEX|REPLACE|RTRIM|SPLIT|SUBSTR|SYMLINK|UPPER|VOLUME|YARA?")},
+		{expr: "ip_cidr(net.dip) = '24'", err: fmt.Errorf("ip_cidr function is undefined. Did you mean one of %s?", strings.Join(functions.Names(), "|"))},
 
 		{expr: "ps.name = 'cmd.exe' and not cidr_contains(net.sip, '172.14.0.0')"},
 		{expr: "ps.name = 'cmd.exe' and ps.exe not imatches '?:\\\\Windows'"},
 		{expr: "ps.name not imatches 'cmd.exe' and not (ps.exe imatches '?:\\\\Windows')"},
 		{expr: "ps.name not imatches 'cmd.exe' and not ps.exe", err: errors.New("ps.name not imatches 'cmd.exe' and not ps.exe\n╭──────────────────────────────────^\n|\n|\n╰─────────────────── expected boolean field, (")},
-		{expr: "ps.name not imatches 'cmd.exe' and not ps.is_protected"},
 		{expr: `ps.envs[ProgramFiles] = 'C:\\Program Files'`},
 		{expr: `ps.envs imatches 'C:\\Program Files'`},
 		{expr: `ps.pid[1] = 'svchost.exe'`, err: errors.New("ps.pid[1] = 'svchost.exe'\n╭──────^\n|\n|\n╰─────────────────── expected field without argument")},
@@ -74,21 +92,7 @@ func TestParser(t *testing.T) {
 		{expr: `evt.arg = 'svchost.exe'`, err: errors.New("evt.arg = 'svchost.exe'\n╭──────^\n|\n|\n╰─────────────────── expected field argument")},
 		{expr: `evt.arg[name] = 'svchost.exe'`},
 		{expr: `evt.arg[Name$] = 'svchost.exe'`, err: errors.New("evt.arg[Name$] = 'svchost.exe'\n╭───────^\n|\n|\n╰─────────────────── expected a valid field argument matching the pattern [a-z0-9_]+")},
-		{expr: `ps.ancestor[0] = 'svchost.exe'`},
-		{expr: `ps.ancestor[l0l] = 'svchost.exe'`, err: errors.New("ps.ancestor[l0l] = 'svchost.exe'\n╭───────────^\n|\n|\n╰─────────────────── expected a valid field argument matching the pattern [0-9]+")},
-	}
-
-	for i, tt := range tests {
-		p := NewParser(tt.expr)
-		_, err := p.ParseExpr()
-		if err == nil && tt.err != nil {
-			t.Errorf("%d. exp=%s expected error=%v", i, tt.expr, tt.err)
-		} else if err != nil && tt.err != nil {
-			assert.EqualError(t, tt.err, err.Error())
-		} else if err != nil && tt.err == nil {
-			t.Errorf("%d. exp=%s got error=%v", i, tt.expr, err)
-		}
-	}
+	})
 }
 
 func TestParseUnaryExpr(t *testing.T) {
@@ -101,7 +105,7 @@ func TestParseUnaryExpr(t *testing.T) {
 		{"ps.name", &ast.FieldLiteral{}, "", nil},
 		{"ps.name[", &ast.FieldLiteral{}, "expected ident, integer", nil},
 		{"ps.name[svchost.exe]", &ast.FieldLiteral{}, "expected field without argument", nil},
-		{"ps.ancestor[1]", &ast.FieldLiteral{}, "", func(t *testing.T, e ast.Expr) {
+		{"evt.arg[1]", &ast.FieldLiteral{}, "", func(t *testing.T, e ast.Expr) {
 			f := e.(*ast.FieldLiteral)
 			assert.Equal(t, "1", f.Arg)
 		}},
@@ -162,19 +166,19 @@ func TestParseFunction(t *testing.T) {
 		{expr: "replace('hello world', 'hello', 'hell', 'world', 'war', 'hello', 'warld', 'old', 'new', 'one')", err: errors.New("old/new replacements mismatch")},
 		{expr: "indexof('hello', 'h', 'frst')", err: errors.New("frst is not a valid index search order")},
 		{expr: "base('C:\\\\Windows\\\\cmd.exe', false)"},
-		{expr: "foreach(ps.modules, $n, $n = 'user32.dll')"},
+		{expr: "foreach(ps.args, $n, $n = '-k')"},
 		{expr: "foreach(ps._ancestors, $proc, $proc.name = 'svchost.exe')"},
 		{expr: "foreach(ps._ancestors, $proc, $process.name = 'svchost.exe')", err: errors.New(`undeclared bound variable $process in predicate "$process.name = svchost.exe"`)},
 		{expr: "foreach(ps._ancestors, $proc, $proc.pid = 4 or $process.name = 'svchost.exe')", err: errors.New(`undeclared bound variable $process in predicate "$proc.pid = 4 OR $process.name = svchost.exe"`)},
 		{expr: "foreach(ps._ancestors, $ps, $ps.name = 'svchost.exe')", err: errors.New(`"$ps" is a reserved bound variable name`)},
 		{expr: "foreach(pe._sections, $sec, $sec.protection = 'RWX')", err: errors.New(`unrecognized property "protection" accessing bound variable $sec. Allowed properties [name, size, entropy, md5]`)},
-		{expr: "foreach(ps.modules, $n, $n.name = 'user32.dll')", err: errors.New(`unrecognized property "name" accessing bound variable $n. Allowed properties []`)},
+		{expr: "foreach(ps.args, $n, $n.name = '-k')", err: errors.New(`unrecognized property "name" accessing bound variable $n. Allowed properties []`)},
 		{expr: "foreach(ps._ancestors, $proc, ($proc.name = 'svchost.exe' and $proc.sessionid > 0) or $proc.sid = 'S-1-5-8')"},
 		{expr: "foreach(ps._ancestors, $proc, $proc.name = 'svchost.exe' and ps.cwd imatches '?:\\\\Windows\\\\System32\\\\*', ps.cwd)"},
 		{expr: "foreach(ps._ancestors, $proc, $proc.name = 'svchost.exe', ps.cwd)", err: errors.New(`one of captured field(s) (ps.cwd) not used in predicate "$proc.name = svchost.exe"`)},
 		{expr: "foreach(ps._ancestors, $proc, $proc.name = 'svchost.exe' and ps.cwd != ' ')", err: errors.New(`field ps.cwd used in predicate "$proc.name = svchost.exe AND ps.cwd !=  " but not captured`)},
-		{expr: "foreach(ps._ancestors, $proc, $proc.name = 'svchost.exe' and ps.cwd = '.' and ps.sid = 'S-1-5-18', ps.cwd, ps.sid)"},
-		{expr: "foreach(ps._ancestors, $proc, $proc.name = 'svchost.exe' and ps.cwd = '.' and ps.sid = 'S-1-5-18', ps.cwd)", err: errors.New(`field ps.sid used in predicate "$proc.name = svchost.exe AND ps.cwd = . AND ps.sid = S-1-5-18" but not captured`)},
+		{expr: "foreach(ps._ancestors, $proc, $proc.name = 'svchost.exe' and ps.cwd = '.' and ps.username = 'root', ps.cwd, ps.username)"},
+		{expr: "foreach(ps._ancestors, $proc, $proc.name = 'svchost.exe' and ps.cwd = '.' and ps.username = 'root', ps.cwd)", err: errors.New(`field ps.username used in predicate "$proc.name = svchost.exe AND ps.cwd = . AND ps.username = root" but not captured`)},
 	}
 
 	for i, tt := range tests {
