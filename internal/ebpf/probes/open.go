@@ -25,15 +25,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// openProbes returns the probes of the open, openat and openat2 syscalls.
 func openProbes() []*ebpf.Probe {
 	return []*ebpf.Probe{
 		onSyscallExit("open", unix.SYS_OPEN),
-		onSyscallExit("creat", unix.SYS_CREAT),
 		onSyscallExit("openat", unix.SYS_OPENAT),
 		onSyscallExit("openat2", unix.SYS_OPENAT2),
 	}
 }
 
+// openSelectors includes the creat syscall, which opens files as well.
 func openSelectors() []ebpf.ProbesSelector {
 	return []ebpf.ProbesSelector{allOf("sys_open", "sys_creat", "sys_openat", "sys_openat2")}
 }

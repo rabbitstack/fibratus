@@ -25,17 +25,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// dupProbes returns the probes of the dup, dup2 and dup3 syscalls. The fcntl
-// syscall duplicates descriptors as well.
+// dupProbes returns the probes of the dup, dup2 and dup3 syscalls.
 func dupProbes() []*ebpf.Probe {
 	return []*ebpf.Probe{
 		onSyscallExit("dup", unix.SYS_DUP),
 		onSyscallExit("dup2", unix.SYS_DUP2),
 		onSyscallExit("dup3", unix.SYS_DUP3),
-		onSyscallExit("fcntl", unix.SYS_FCNTL),
 	}
 }
 
+// dupSelectors includes the fcntl syscall, which duplicates descriptors as well.
 func dupSelectors() []ebpf.ProbesSelector {
 	return []ebpf.ProbesSelector{allOf("sys_dup", "sys_dup2", "sys_dup3", "sys_fcntl")}
 }
