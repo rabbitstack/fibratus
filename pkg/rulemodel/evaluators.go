@@ -532,6 +532,8 @@ func init() {
 		Field: fields.PsParentEnvs,
 	})
 
+	Register(&eval.IteratorEvaluator[*pstypes.PS]{Iter: ancestorIterator, Attrs: newProcessAttrs()}, fields.PsAncestors)
+
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
 			return ctx.Evt.GetParamAsString(params.DNSName)

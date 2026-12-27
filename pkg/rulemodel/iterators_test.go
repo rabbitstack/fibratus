@@ -43,6 +43,26 @@ func (m collectionModel) GetEvaluator(f fields.Field) (eval.Evaluator, error) {
 	return m.Model.GetEvaluator(f)
 }
 
+func matches(t *testing.T, expr string, evt *event.Event) bool {
+	t.Helper()
+	p, err := eval.NewProgram("t", expr, eval.WithModel(New()))
+	require.NoError(t, err)
+	require.Empty(t, FieldWarnings(p, nil))
+	return p.GetPredicate().Eval(evt, eval.AcquireCtx())
+}
+
+func TestForeachOverTheAncestors(t *testing.T) {
+	root := &pstypes.PS{PID: 4, Name: "System"}
+	svc := &pstypes.PS{PID: 700, Name: "services.exe", Parent: root}
+	child := &pstypes.PS{PID: 1000, Name: "cmd.exe", Parent: svc}
+	evt := &event.Event{PS: child}
+	assert.True(t, matches(t, `foreach(ps._ancestors, $proc, $proc.name = 'services.exe' and $proc.pid = 700)`, evt))
+	assert.True(t, matches(t, `foreach(ps._ancestors, $proc, $proc.name = 'System')`, evt))
+	assert.False(t, matches(t, `foreach(ps._ancestors, $proc, $proc.name = 'lsass.exe')`, evt))
+	assert.False(t, matches(t, `foreach(ps._ancestors, $proc, $proc.name = 'cmd.exe')`, evt), "a process isn't its own ancestor")
+	assert.False(t, matches(t, `foreach(ps._ancestors, $proc, $proc.name = 'System')`, &event.Event{}), "no process state")
+}
+
 func TestForeachOverTheMmapsOfTheProcess(t *testing.T) {
 	p, err := eval.NewProgram("t", `foreach(ps._mmaps, $m, $m.size = 8192 and $m.path endswith 'libm.so')`,
 		eval.WithModel(collectionModel{New()}))

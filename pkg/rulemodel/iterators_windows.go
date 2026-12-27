@@ -40,21 +40,6 @@ var procAttrs = eval.Attributes[*pstypes.PS]{
 	fields.TokenElevationTypeSegment:  attr(func(p *pstypes.PS) any { return p.TokenElevationType }),
 }
 
-// ancestorIterator walks over the ancestors of the process of the event, the
-// parent first. The tree is walked once per event.
-var ancestorIterator = eval.Iterated(func(ctx *eval.Context) []*pstypes.PS {
-	if ctx.Evt.PS == nil {
-		return nil
-	}
-	ancestors := make([]*pstypes.PS, 0, 4)
-	pstypes.Walk(func(proc *pstypes.PS) {
-		if proc != nil {
-			ancestors = append(ancestors, proc)
-		}
-	}, ctx.Evt.PS)
-	return ancestors
-})
-
 // moduleIterator walks over the modules loaded by the process of the event.
 var moduleIterator = eval.Iterated(func(ctx *eval.Context) []pstypes.Module {
 	if ctx.Evt.PS == nil {

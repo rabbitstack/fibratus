@@ -509,7 +509,6 @@ func init() {
 		}, nil
 	})
 
-	Register(&eval.IteratorEvaluator[*pstypes.PS]{Iter: ancestorIterator, Attrs: newProcessAttrs()}, fields.PsAncestors)
 	Register(&eval.IteratorEvaluator[pstypes.Module]{Iter: moduleIterator, Attrs: newModuleAttrs()}, fields.PsModules)
 	Register(&eval.IteratorEvaluator[pstypes.Thread]{Iter: threadIterator, Attrs: newThreadAttrs()}, fields.PsThreads)
 	Register(&eval.IteratorEvaluator[pstypes.Mmap]{Iter: mmapIterator, Attrs: newMmapAttrs()}, fields.PsMmaps)

@@ -31,13 +31,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func matches(t *testing.T, expr string, evt *event.Event) bool {
-	t.Helper()
-	p, err := eval.NewProgram("t", expr, eval.WithModel(New()))
-	require.NoError(t, err)
-	return p.GetPredicate().Eval(evt, eval.AcquireCtx())
-}
-
 func TestForeachOverTheModulesOfTheProcess(t *testing.T) {
 	evt := &event.Event{PS: &pstypes.PS{Modules: []pstypes.Module{
 		{Name: `C:\Windows\System32\kernel32.dll`, Size: 0x1000},
@@ -63,13 +56,4 @@ func TestThreadIteratorIsSortedByTheIdentifier(t *testing.T) {
 		tids = append(tids, th.Tid)
 	}
 	assert.Equal(t, []uint32{3, 7, 9}, tids)
-}
-
-func TestForeachOverTheAncestors(t *testing.T) {
-	root := &pstypes.PS{PID: 4, Name: "System"}
-	svc := &pstypes.PS{PID: 700, Name: "services.exe", Parent: root}
-	child := &pstypes.PS{PID: 1000, Name: "cmd.exe", Parent: svc}
-	evt := &event.Event{PS: child}
-	assert.True(t, matches(t, `foreach(ps._ancestors, $proc, $proc.name = 'services.exe' and $proc.pid = 700)`, evt))
-	assert.False(t, matches(t, `foreach(ps._ancestors, $proc, $proc.name = 'lsass.exe')`, evt))
 }

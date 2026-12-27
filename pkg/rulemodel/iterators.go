@@ -55,6 +55,21 @@ func newProcessAttrs() eval.Attributes[*pstypes.PS] {
 	return attrs
 }
 
+// ancestorIterator walks over the ancestors of the process of the event, the
+// parent first. The tree is walked once per event.
+var ancestorIterator = eval.Iterated(func(ctx *eval.Context) []*pstypes.PS {
+	if ctx.Evt.PS == nil {
+		return nil
+	}
+	ancestors := make([]*pstypes.PS, 0, 4)
+	pstypes.Walk(func(proc *pstypes.PS) {
+		if proc != nil {
+			ancestors = append(ancestors, proc)
+		}
+	}, ctx.Evt.PS)
+	return ancestors
+})
+
 // newMmapAttrs returns the attributes of the memory mapping.
 func newMmapAttrs() eval.Attributes[pstypes.Mmap] {
 	return eval.Attributes[pstypes.Mmap]{
