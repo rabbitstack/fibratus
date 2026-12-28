@@ -468,15 +468,14 @@ func TestIdentityFollowsMainThread(t *testing.T) {
 
 	events := h.all()
 	require.Len(t, events, 2)
-	assert.Zero(t, events[0].PS.UID)
-	assert.Equal(t, uint32(1000), events[1].PS.UID)
-	assert.Equal(t, uint32(100), find(t, p, testPID).GID)
+	assert.Zero(t, events[0].PS.Credentials)
+	want := pstypes.Credentials{RealUID: 1000, RealGID: 100}
+	assert.Equal(t, want, events[1].PS.Credentials)
+	assert.Equal(t, want, find(t, p, testPID).Credentials)
 }
 
-// A lookup is reported when the reply arrives. In the meantime, the process may have
-// executed another program, changed its credentials or exited.
-// It is the former user who changes to another one.
-func TestChangeOfUser(t *testing.T) {
+// It is the former user who changes to another one, and likewise for the session.
+func TestChangeOfUserAndSession(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	h := &recorder{}
 	p.AddEventHandler(h)
@@ -484,20 +483,36 @@ func TestChangeOfUser(t *testing.T) {
 
 	setgid := newRecord(event.Setgid, testPID, 1, second, "su", uint32(100), uint32(100), uint32(100))
 	setgid.Task.GID = 100
-	setuid := newRecord(event.Setuid, testPID, 1, second, "su", uint32(1000), uint32(1000), uint32(1000))
-	setuid.Task.UID, setuid.Task.GID = 1000, 100
+	setuid := newRecord(event.Setuid, testPID, 1, second, "su", uint32(1000), uint32(1000), uint32(0))
+	setuid.Task.UID, setuid.Task.EUID, setuid.Task.GID = 1000, 1000, 100
+	setsid := newRecord(event.Setsid, testPID, 1, second, "su")
+	setsid.Task = setuid.Task
+	setsid.Task.PGID, setsid.Task.SID = testPID, testPID
+	// the group and the session belong to the process, so any thread tells about them
+	setpgid := killRecord(testPID, second, "su")
+	setpgid.Task, setpgid.Header.TID = setsid.Task, testPID+1
+	setpgid.Task.PGID, setpgid.Task.EUID = 7, 5
 	kill := killRecord(testPID, second, "su")
-	kill.Task = setuid.Task
+	kill.Task = setpgid.Task
+	// only the effective user is another one
+	kill.Task.EUID = 2
 
-	run(t, p, f, setgid, setuid, kill)
+	run(t, p, f, setgid, setuid, setsid, setpgid, kill)
 
 	var got []string
 	for _, evt := range h.all() {
-		got = append(got, fmt.Sprintf("%s by %d:%d", evt.Type, evt.PS.UID, evt.PS.GID))
+		creds := evt.PS.Credentials
+		got = append(got, fmt.Sprintf("%s by %d(%d):%d in %d:%d", evt.Type, creds.RealUID, creds.EffectiveUID, creds.RealGID,
+			evt.PS.PGID, evt.PS.SessionID))
 	}
-	assert.Equal(t, []string{"setgid by 0:0", "setuid by 0:100", "kill by 1000:100"}, got)
+	assert.Equal(t, []string{
+		"setgid by 0(0):0 in 0:0", "setuid by 0(0):100 in 0:0", "setsid by 1000(1000):100 in 0:0",
+		"kill by 1000(1000):100 in 7:5000000", "kill by 1000(2):100 in 7:5000000",
+	}, got)
 }
 
+// A lookup is reported when the reply arrives. In the meantime, the process may have
+// executed another program, changed its credentials or exited.
 func TestLateLookup(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	h := &recorder{}
@@ -518,7 +533,7 @@ func TestLateLookup(t *testing.T) {
 
 	events := h.all()
 	require.Len(t, events, 7)
-	assert.Equal(t, uint32(1000), events[1].PS.UID)
+	assert.Equal(t, uint32(1000), events[1].PS.Credentials.RealUID)
 	assert.Equal(t, "/bin/curl", events[1].GetParamAsString(params.Exe))
 	assert.Equal(t, "/bin/curl", events[3].GetParamAsString(params.Exe))
 	assert.Equal(t, "/bin/true", events[5].GetParamAsString(params.Exe))
@@ -834,7 +849,7 @@ func (k *kernelModel) diff(want *modelProc, got *pstypes.PS) string {
 		return "another program"
 	case got.Cwd != want.cwd:
 		return "another working directory"
-	case !want.uidUnsure && got.UID != want.uid:
+	case !want.uidUnsure && got.Credentials.RealUID != want.uid:
 		return "another user"
 	case !want.creatorUnsure && got.Ppid != want.creator:
 		return "another parent"

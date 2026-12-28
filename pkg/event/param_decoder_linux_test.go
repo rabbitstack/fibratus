@@ -39,7 +39,9 @@ import (
 func newRecord(typ Type, nr uint16, ret int64, pars ...any) ebpftest.Record {
 	return ebpftest.Record{
 		Header: ebpf.Header{Type: uint16(typ), Syscall: nr, PID: 4242, TID: 4242, PPID: 1, Ret: ret, Timestamp: 111, CPU: 2},
-		Task:   ebpf.Task{UID: 1000, GID: 1000, EUID: 0, EGID: 100, StartBootTime: 123456789, ExecID: 7},
+		Task: ebpf.Task{
+			UID: 1000, GID: 1000, EUID: 0, EGID: 100, SUID: 33, SGID: 34, PGID: 4240, SID: 4200, StartBootTime: 123456789, ExecID: 7,
+		},
 		Comm:   "bash",
 		Params: pars,
 	}
@@ -574,7 +576,8 @@ func TestParseCommonParams(t *testing.T) {
 	assert.Equal(t, uint16(2), evt.CPU)
 	for name, want := range map[string]string{
 		params.ProcessID: "4242", params.ThreadID: "4243", params.ProcessParentID: "1", params.ProcessName: "bash",
-		params.UID: "1000", params.GID: "1000", params.EUID: "0", params.EGID: "100", params.SyscallID: "257",
+		params.UID: "1000", params.GID: "1000", params.EUID: "0", params.EGID: "100", params.SUID: "33", params.SGID: "34",
+		params.PGID: "4240", params.SID: "4200", params.SyscallID: "257",
 		params.Retval: "3", params.StartBootTime: "123456789", params.Truncated: "TRUNCATED|UNREADABLE",
 	} {
 		assert.Equal(t, want, evt.GetParamAsString(name), name)

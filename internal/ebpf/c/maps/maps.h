@@ -409,7 +409,7 @@ struct
  */
 #define MAX_DNS_LOOKUPS 2048
 /* Exceeds the size of all records without answers. */
-#define DNS_LOOKUP_LEN 392
+#define DNS_LOOKUP_LEN 408
 
 struct dns_lookup_key
 {

@@ -50,8 +50,8 @@ func newAlertProcess(e *event.Event) *alertProcess {
 		Exe:       e.PS.Exe,
 		Cmdline:   e.PS.Cmdline,
 		Cwd:       e.PS.Cwd,
-		UID:       e.PS.UID,
-		GID:       e.PS.GID,
+		UID:       e.PS.Credentials.RealUID,
+		GID:       e.PS.Credentials.RealGID,
 		Username:  e.PS.Username,
 		Ancestors: make([]string, 0),
 	}

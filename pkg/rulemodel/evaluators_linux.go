@@ -47,7 +47,7 @@ func init() {
 	RegisterEvaluator(&eval.Uint32Evaluator{
 		Get: func(ctx *eval.Context) uint32 {
 			if ps := ctx.Evt.PS; ps != nil {
-				return ps.UID
+				return ps.Credentials.RealUID
 			}
 			return ctx.Evt.Params.GetUint32ByName(params.UID)
 		},
@@ -57,7 +57,7 @@ func init() {
 	RegisterEvaluator(&eval.Uint32Evaluator{
 		Get: func(ctx *eval.Context) uint32 {
 			if ps := ctx.Evt.PS; ps != nil {
-				return ps.GID
+				return ps.Credentials.RealGID
 			}
 			return ctx.Evt.Params.GetUint32ByName(params.GID)
 		},

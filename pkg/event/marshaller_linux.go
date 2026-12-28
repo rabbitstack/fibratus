@@ -102,7 +102,7 @@ func (e *Event) MarshalJSON() []byte {
 	if e.PS != nil {
 		payload.PS = &processSummary{
 			PID: e.PS.PID, Ppid: e.PS.Ppid, Name: e.PS.Name, Exe: e.PS.Exe,
-			Cmdline: e.PS.Cmdline, Cwd: e.PS.Cwd, UID: e.PS.UID, GID: e.PS.GID,
+			Cmdline: e.PS.Cmdline, Cwd: e.PS.Cwd, UID: e.PS.Credentials.RealUID, GID: e.PS.Credentials.RealGID,
 		}
 	}
 

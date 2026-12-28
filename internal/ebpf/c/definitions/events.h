@@ -129,9 +129,13 @@ struct task_ctx
   u32 gid;
   u32 euid;
   u32 egid;
+  u32 suid;
+  u32 sgid;
+  u32 pgid; /* process group */
+  u32 sid;  /* session */
   char comm[COMM_LEN];
 };
 
-_Static_assert(sizeof(struct task_ctx) == 48, "task_ctx size");
+_Static_assert(sizeof(struct task_ctx) == 64, "task_ctx size");
 
 #endif /* EVENT_DEFINITIONS */

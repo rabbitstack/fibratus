@@ -176,7 +176,7 @@ func (s *snapshotter) creatorOf(child *pstypes.PS) *pstypes.PS {
 	creator := child.Clone()
 	creator.PID, creator.StartBootTime = id.PID, id.StartBootTime
 	creator.StartTime = child.StartTime.Add(-time.Duration(child.StartBootTime - id.StartBootTime))
-	creator.Username = s.users.GetUser(creator.UID)
+	creator.Username = s.users.GetUser(creator.Credentials.RealUID)
 	creator.Threads = known.Threads
 	keepParent(creator, known)
 	return creator
@@ -314,7 +314,8 @@ func reconcile(known, found *pstypes.PS) *pstypes.PS {
 		return proc
 	case found.ExecID == known.ExecID && !known.IsPartial():
 		proc.Threads.Assign(found.Threads)
-		proc.UID, proc.GID = found.UID, found.GID
+		proc.SetCredentials(found.Credentials)
+		proc.SetSession(found.PGID, found.SessionID)
 	default:
 		// an execution was missed
 		proc = found.Clone()
@@ -362,7 +363,7 @@ func (s *snapshotter) store(proc *pstypes.PS) {
 	if proc.Threads == nil {
 		proc.Threads = pstypes.NewThreads()
 	}
-	proc.Username = s.users.GetUser(proc.UID)
+	proc.Username = s.users.GetUser(proc.Credentials.RealUID)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

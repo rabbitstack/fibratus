@@ -313,7 +313,10 @@ func TestGetProcessesLinux(t *testing.T) {
 func TestIsProtectedProcessLinux(t *testing.T) {
 	const journald = "/usr/lib/systemd/systemd-journald"
 	proc := func(name, exe string, uid uint32, username string) *pstypes.PS {
-		return &pstypes.PS{PID: killPID, StartBootTime: testStartNs, Name: name, Exe: exe, UID: uid, Username: username}
+		return &pstypes.PS{
+			PID: killPID, StartBootTime: testStartNs, Name: name, Exe: exe, Username: username,
+			Credentials: pstypes.Credentials{RealUID: uid},
+		}
 	}
 	k := &processKiller{localPID: samePID, inPIDNamespace: func(uint32) (bool, error) { return false, nil }}
 

@@ -100,6 +100,10 @@ func (r Record) Encode() []byte {
 	b = le.AppendUint32(b, r.Task.GID)
 	b = le.AppendUint32(b, r.Task.EUID)
 	b = le.AppendUint32(b, r.Task.EGID)
+	b = le.AppendUint32(b, r.Task.SUID)
+	b = le.AppendUint32(b, r.Task.SGID)
+	b = le.AppendUint32(b, r.Task.PGID)
+	b = le.AppendUint32(b, r.Task.SID)
 	var comm [16]byte
 	copy(comm[:15], r.Comm)
 	b = append(b, comm[:]...)

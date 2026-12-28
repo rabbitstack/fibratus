@@ -77,16 +77,22 @@ type PS struct {
 	// with the PID, it identifies the process even if the PID gets reused.
 	StartBootTime uint64 `json:"start_boot_time"`
 
-	// UID is the real user identifier of the process.
-	UID uint32 `json:"uid"`
+	// Credentials tell on whose behalf the process acts. Every thread has its own, and
+	// the ones of the main thread count.
+	Credentials Credentials `json:"credentials"`
 
-	// GID is the real group identifier of the process.
-	GID uint32 `json:"gid"`
+	// PGID is the process group. It goes by the PID of the process that created it, so
+	// it tells which processes a shell has started as one job.
+	PGID uint32 `json:"pgid"`
+
+	// SessionID is the session. It goes by the PID of the process that created it, such
+	// as the login shell.
+	SessionID uint32 `json:"session_id"`
 
 	// CapEffective is the effective capability set as of the last fork or exec.
 	CapEffective uint64 `json:"cap_effective"`
 
-	// Username is the name associated with UID. The snapshotter looks it up.
+	// Username is the name of the real user. The snapshotter looks it up.
 	Username string `json:"username"`
 
 	// Envs contains process environment variables indexed by name.
@@ -118,6 +124,18 @@ type PS struct {
 	ancestors int
 }
 
+// Credentials are the user and group identifiers of a process. The real ones tell who
+// started it, the effective ones decide what it may do, and the saved ones are those it
+// can return to.
+type Credentials struct {
+	RealUID      uint32 `json:"uid"`
+	EffectiveUID uint32 `json:"euid"`
+	SavedUID     uint32 `json:"suid"`
+	RealGID      uint32 `json:"gid"`
+	EffectiveGID uint32 `json:"egid"`
+	SavedGID     uint32 `json:"sgid"`
+}
+
 // Clone returns a copy of the process state that can be changed. The copy shares
 // the threads with the original.
 func (ps *PS) Clone() *PS {
@@ -131,9 +149,14 @@ func (ps *PS) SetCwd(cwd string, bootTime uint64) {
 	ps.Cwd, ps.CaptureBootTime = cwd, bootTime
 }
 
-// SetUser changes the user and the group the process runs as.
-func (ps *PS) SetUser(uid, gid uint32) {
-	ps.UID, ps.GID, ps.Username = uid, gid, ""
+// SetCredentials changes the user and the group the process runs as.
+func (ps *PS) SetCredentials(creds Credentials) {
+	ps.Credentials, ps.Username = creds, ""
+}
+
+// SetSession moves the process to another process group and session.
+func (ps *PS) SetSession(pgid, sessionID uint32) {
+	ps.PGID, ps.SessionID = pgid, sessionID
 }
 
 // SetParent links the process to its parent. If the chain of the ancestors gets

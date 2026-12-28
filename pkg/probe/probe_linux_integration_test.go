@@ -390,6 +390,7 @@ func TestProbeAllEvents(t *testing.T) {
 		{"memory and process control", testMemoryAndControlEvents},
 		{"memory protection", testMemoryProtection},
 		{"users and groups", testUsersAndGroups},
+		{"process groups and sessions", testSessions},
 		{"identifiers of a user namespace", testUserNamespace},
 		{"capabilities", testCapabilities},
 		{"seccomp and keyctl", testSeccompAndKeyctl},
@@ -1295,20 +1296,73 @@ syscall(112)
 `)
 	var got []string
 	for _, evt := range eventsOf(t, c, pid, event.Setuid, event.Setgid, event.Setsid) {
-		got = append(got, fmt.Sprintf("%d:%d %s", evt.PS.UID, evt.PS.GID, describe(evt, params.NewUID, params.NewEUID, params.NewSUID,
-			params.NewGID, params.NewEGID, params.NewSGID, params.Retval, params.SyscallID)))
+		creds := evt.PS.Credentials
+		got = append(got, fmt.Sprintf("%d/%d/%d:%d/%d/%d %s", creds.RealUID, creds.EffectiveUID, creds.SavedUID,
+			creds.RealGID, creds.EffectiveGID, creds.SavedGID, describe(evt, params.NewUID, params.NewEUID, params.NewSUID,
+				params.NewGID, params.NewEGID, params.NewSGID, params.Retval, params.SyscallID)))
 	}
 	assert.Equal(t, []string{
-		"0:0 setgid 1 2 3 0 119",
-		"0:1 setgid 1 4 4 0 114",
-		"0:1 setgid 5 5 5 0 106",
-		"0:5 setuid 1000 1001 0 0 117",
-		"1000:5 setuid 1000 0 0 0 113",
-		"1000:5 setuid 1002 1002 1002 0 105",
-		"1002:5 setuid 0 0 0 -1 105",
-		"1002:5 setuid 0 -1 -1 -1 113",
-		"1002:5 setsid " + strconv.Itoa(pid) + " 112",
-		"1002:5 setsid -1 112",
+		"0/0/0:0/0/0 setgid 1 2 3 0 119",
+		"0/0/0:1/2/3 setgid 1 4 4 0 114",
+		"0/0/0:1/4/4 setgid 5 5 5 0 106",
+		"0/0/0:5/5/5 setuid 1000 1001 0 0 117",
+		"1000/1001/0:5/5/5 setuid 1000 0 0 0 113",
+		"1000/0/0:5/5/5 setuid 1002 1002 1002 0 105",
+		"1002/1002/1002:5/5/5 setuid 0 0 0 -1 105",
+		"1002/1002/1002:5/5/5 setuid 0 -1 -1 -1 113",
+		"1002/1002/1002:5/5/5 setsid " + strconv.Itoa(pid) + " 112",
+		"1002/1002/1002:5/5/5 setsid -1 112",
+	}, got)
+}
+
+// Nothing reports that a process changes its group, yet the next event tells.
+func testSessions(t *testing.T, p *Probe, c *eventCollector) {
+	pid := runPython(t, `
+def mark(): os.close(os.open("/etc/hostname", os.O_RDONLY))
+mark()
+child = os.fork()
+if child == 0:
+    mark()
+    os.setpgid(0, 0)
+    mark()
+    os._exit(0)
+os.waitpid(child, 0)
+syscall(112)                             # setsid
+mark()
+`)
+	self := scanFor(t, p, os.Getpid())
+	where := func(proc *pstypes.PS) string {
+		name := func(id uint32) string {
+			switch id {
+			case proc.PID:
+				return "own"
+			case self.PGID, self.SessionID:
+				return "inherited"
+			}
+			return strconv.Itoa(int(id))
+		}
+		return fmt.Sprintf("group=%s session=%s", name(proc.PGID), name(proc.SessionID))
+	}
+	parent := await(t, c, "exit", of(event.Exit, pid)).PID
+	var got []string
+	for _, evt := range c.all() {
+		isMark := evt.GetParamAsString(params.FilePath) == "/etc/hostname"
+		switch {
+		case evt.PID == parent && (isMark || evt.Type == event.Setsid):
+			got = append(got, fmt.Sprintf("parent %s %s", evt.Type, where(evt.PS)))
+			assert.Equal(t, isMark, evt.PS.SessionID == evt.Params.GetUint32ByName(params.SID))
+		case evt.PS.Ppid == parent && (isMark || evt.Type == event.Clone):
+			got = append(got, fmt.Sprintf("child %s %s", evt.Type, where(evt.PS)))
+			assert.Equal(t, evt.PS.PGID, evt.Params.GetUint32ByName(params.PGID))
+		}
+	}
+	assert.Equal(t, []string{
+		"parent openat group=inherited session=inherited",
+		"child clone group=inherited session=inherited",
+		"child openat group=inherited session=inherited",
+		"child openat group=own session=inherited",
+		"parent setsid group=inherited session=inherited",
+		"parent openat group=own session=own",
 	}, got)
 }
 

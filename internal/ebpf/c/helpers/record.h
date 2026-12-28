@@ -24,6 +24,16 @@ static __always_inline u32 extract__ppid(struct task_struct *task)
   return task->real_parent->tgid;
 }
 
+/*
+ * The leader of the process group or session, by its pid in the initial
+ * namespace. Both live on after the leader has exited.
+ */
+static __always_inline u32 extract__leader(struct task_struct *task,
+                                           enum pid_type type)
+{
+  return task->signal->pids[type]->numbers[0].nr;
+}
+
 static __always_inline void record__init_header(struct event_hdr *hdr,
                                                 struct task_struct *task,
                                                 enum event_type type, u16 nr,
@@ -54,6 +64,10 @@ static __always_inline void record__init_task(struct task_ctx *ctx,
   ctx->gid            = cred->gid.val;
   ctx->euid           = cred->euid.val;
   ctx->egid           = cred->egid.val;
+  ctx->suid           = cred->suid.val;
+  ctx->sgid           = cred->sgid.val;
+  ctx->pgid           = extract__leader(task, PIDTYPE_PGID);
+  ctx->sid            = extract__leader(task, PIDTYPE_SID);
 
   _Static_assert(COMM_LEN == 2 * sizeof(u64), "comm size");
   ((u64 *)ctx->comm)[0] = comm[0];

@@ -71,19 +71,43 @@ type ParamInfo struct {
 // order the eBPF programs store them. The parameters that are appended from the
 // process state are listed at the end.
 
+// The positions of the common parameters, which are the same in all events. What the
+// probe reads from every event is worth addressing by position, because looking up the
+// name takes longer the further back the parameter is.
+const (
+	ProcessIDIdx = iota
+	ThreadIDIdx
+	ProcessParentIDIdx
+	ProcessNameIdx
+	UIDIdx
+	GIDIdx
+	EUIDIdx
+	EGIDIdx
+	SUIDIdx
+	SGIDIdx
+	PGIDIdx
+	SIDIdx
+	StartBootTimeIdx
+	TruncatedIdx
+)
+
 // CommonDescriptor represents the parameters shared by all events. They come from the
 // header and the task context, which precede the event buffer.
 var CommonDescriptor = []ParamInfo{
-	{Name: ProcessID, Type: PID, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Header.PID) }},
-	{Name: ThreadID, Type: TID, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Header.TID) }},
-	{Name: ProcessParentID, Type: PID, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Header.PPID) }},
-	{Name: ProcessName, Type: String, FromRecord: func(rec *ebpf.EventRecord) Value { return Str(rec.Task.Comm()) }},
-	{Name: UID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.UID) }},
-	{Name: GID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.GID) }},
-	{Name: EUID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.EUID) }},
-	{Name: EGID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.EGID) }},
-	{Name: StartBootTime, Type: Uint64, FromRecord: func(rec *ebpf.EventRecord) Value { return U64(rec.Task.StartBootTime) }},
-	{Name: Truncated, Type: Flags32, Flags: TruncatedFlags, FromRecord: func(rec *ebpf.EventRecord) Value {
+	ProcessIDIdx:       {Name: ProcessID, Type: PID, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Header.PID) }},
+	ThreadIDIdx:        {Name: ThreadID, Type: TID, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Header.TID) }},
+	ProcessParentIDIdx: {Name: ProcessParentID, Type: PID, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Header.PPID) }},
+	ProcessNameIdx:     {Name: ProcessName, Type: String, FromRecord: func(rec *ebpf.EventRecord) Value { return Str(rec.Task.Comm()) }},
+	UIDIdx:             {Name: UID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.UID) }},
+	GIDIdx:             {Name: GID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.GID) }},
+	EUIDIdx:            {Name: EUID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.EUID) }},
+	EGIDIdx:            {Name: EGID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.EGID) }},
+	SUIDIdx:            {Name: SUID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.SUID) }},
+	SGIDIdx:            {Name: SGID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.SGID) }},
+	PGIDIdx:            {Name: PGID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.PGID) }},
+	SIDIdx:             {Name: SID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.SID) }},
+	StartBootTimeIdx:   {Name: StartBootTime, Type: Uint64, FromRecord: func(rec *ebpf.EventRecord) Value { return U64(rec.Task.StartBootTime) }},
+	TruncatedIdx: {Name: Truncated, Type: Flags32, Flags: TruncatedFlags, FromRecord: func(rec *ebpf.EventRecord) Value {
 		flags := rec.Header.Flags & (ebpf.FlagTruncated | ebpf.FlagUnreadable)
 		if flags == 0 {
 			return Value{}

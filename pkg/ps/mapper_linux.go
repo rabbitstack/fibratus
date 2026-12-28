@@ -53,12 +53,16 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 		PID:             r.Header.PID,
 		Ppid:            r.Header.PPID,
 		Name:            r.Task.Comm(),
-		UID:             r.Task.UID,
-		GID:             r.Task.GID,
+		PGID:            r.Task.PGID,
+		SessionID:       r.Task.SID,
 		StartBootTime:   r.Task.StartBootTime,
 		StartTime:       m.clock.Time(r.Task.StartBootTime),
 		CaptureBootTime: r.Header.Timestamp,
 		ExecID:          r.Task.ExecID,
+		Credentials: pstypes.Credentials{
+			RealUID: r.Task.UID, EffectiveUID: r.Task.EUID, SavedUID: r.Task.SUID,
+			RealGID: r.Task.GID, EffectiveGID: r.Task.EGID, SavedGID: r.Task.SGID,
+		},
 	}
 
 	// the order is given by arena__store_task_info in the C source
@@ -81,23 +85,36 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 // IdentityOf returns the identity of the process that the event is about. The program
 // is only part of it if the event came with a process state.
 func IdentityOf(e *event.Event) Identity {
-	id := Identity{PID: e.PID, StartBootTime: e.Params.GetUint64ByName(params.StartBootTime)}
+	id := Identity{PID: e.PID, StartBootTime: e.Params.GetUint64(params.StartBootTimeIdx)}
 	if e.PS != nil {
 		id.ExecID = e.PS.ExecID
 	}
 	return id
 }
 
+// CredentialsOf returns the credentials of the thread that generated the event.
+func CredentialsOf(e *event.Event) pstypes.Credentials {
+	return pstypes.Credentials{
+		RealUID:      e.Params.GetUint32(params.UIDIdx),
+		EffectiveUID: e.Params.GetUint32(params.EUIDIdx),
+		SavedUID:     e.Params.GetUint32(params.SUIDIdx),
+		RealGID:      e.Params.GetUint32(params.GIDIdx),
+		EffectiveGID: e.Params.GetUint32(params.EGIDIdx),
+		SavedGID:     e.Params.GetUint32(params.SGIDIdx),
+	}
+}
+
 // PartialProc builds the state of a process from what any of its events tells
 // about it. The program the process runs is unknown.
 func (m *Mapper) PartialProc(e *event.Event) *pstypes.PS {
-	start := e.Params.GetUint64ByName(params.StartBootTime)
+	start := e.Params.GetUint64(params.StartBootTimeIdx)
 	return &pstypes.PS{
 		PID:             e.PID,
-		Ppid:            e.Params.GetPpid(),
-		Name:            e.GetParamAsString(params.ProcessName),
-		UID:             e.Params.GetUint32ByName(params.UID),
-		GID:             e.Params.GetUint32ByName(params.GID),
+		Ppid:            e.Params.GetUint32(params.ProcessParentIDIdx),
+		Name:            e.Params.Format(params.ProcessNameIdx),
+		Credentials:     CredentialsOf(e),
+		PGID:            e.Params.GetUint32(params.PGIDIdx),
+		SessionID:       e.Params.GetUint32(params.SIDIdx),
 		StartBootTime:   start,
 		StartTime:       m.clock.Time(start),
 		CaptureBootTime: m.clock.BootTime(e.Timestamp),

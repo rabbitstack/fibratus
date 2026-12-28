@@ -35,10 +35,20 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+var (
+	sampleTask = ebpf.Task{
+		UID: 1000, GID: 1001, EUID: 1002, EGID: 1003, SUID: 1004, SGID: 1005, PGID: 9, SID: 8,
+		StartBootTime: uint64(time.Second), ExecID: 5,
+	}
+	sampleCredentials = pstypes.Credentials{
+		RealUID: 1000, RealGID: 1001, EffectiveUID: 1002, EffectiveGID: 1003, SavedUID: 1004, SavedGID: 1005,
+	}
+)
+
 func taskRecord(typ uint16, pars ...any) ebpftest.Record {
 	return ebpftest.Record{
 		Header: ebpf.Header{Type: typ, PID: 10, TID: 10, PPID: 1, Timestamp: 99},
-		Task:   ebpf.Task{UID: 1000, GID: 1001, StartBootTime: uint64(time.Second), ExecID: 5},
+		Task:   sampleTask,
 		Comm:   "ls",
 		Params: pars,
 		TaskInfo: &ebpftest.TaskInfo{
@@ -69,8 +79,9 @@ func TestMapperProc(t *testing.T) {
 				PID: 10, Ppid: 1, Name: "ls", Exe: "/bin/ls", Cwd: "/root", Cmdline: "ls -l a b",
 				Args:                []string{"ls", "-l", "a b"},
 				Envs:                map[string]string{"HOME": "/root", "EMPTY": "", "A": "b=c"},
-				UID:                 1000,
-				GID:                 1001,
+				Credentials:         sampleCredentials,
+				PGID:                9,
+				SessionID:           8,
 				CapEffective:        1 << 21,
 				ExecID:              5,
 				ParentStartBootTime: 3,
@@ -133,13 +144,13 @@ func TestMapperPartialProc(t *testing.T) {
 	clock := ebpf.NewClock()
 	evt := eventOf(t, ebpftest.Record{
 		Header: ebpf.Header{Type: uint16(event.Kill), PID: 10, TID: 11, PPID: 1, Timestamp: 99},
-		Task:   ebpf.Task{UID: 1000, GID: 1001, StartBootTime: uint64(time.Second), ExecID: 5},
+		Task:   sampleTask,
 		Comm:   "sshd",
 		Params: []any{int32(1), int32(9)},
 	}, clock)
 
 	want := &pstypes.PS{
-		PID: 10, Ppid: 1, Name: "sshd", UID: 1000, GID: 1001,
+		PID: 10, Ppid: 1, Name: "sshd", Credentials: sampleCredentials, PGID: 9, SessionID: 8,
 		StartBootTime:   uint64(time.Second),
 		StartTime:       clock.Time(uint64(time.Second)),
 		CaptureBootTime: 99,

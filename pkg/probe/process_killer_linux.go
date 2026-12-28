@@ -178,14 +178,15 @@ func (k *processKiller) isProtected(proc *pstypes.PS) bool {
 // D-Bus that the system depends on. Without the account, a user could pass for one of
 // them by means of a mount namespace.
 func isCoreDaemon(proc *pstypes.PS) bool {
+	isRoot := proc.Credentials.RealUID == 0
 	switch strings.TrimPrefix(proc.Exe, "/usr") {
 	case "/lib/systemd/systemd-journald", "/lib/systemd/systemd-logind", "/lib/systemd/systemd-udevd":
-		return proc.UID == 0
+		return isRoot
 	case "/bin/udevadm":
 		// systemd-udevd is a link to it on most distributions
-		return proc.UID == 0 && proc.Name == "systemd-udevd"
+		return isRoot && proc.Name == "systemd-udevd"
 	case "/bin/dbus-daemon", "/bin/dbus-broker", "/bin/dbus-broker-launch":
-		return proc.UID == 0 || proc.Username == "messagebus" || proc.Username == "dbus"
+		return isRoot || proc.Username == "messagebus" || proc.Username == "dbus"
 	}
 	return false
 }

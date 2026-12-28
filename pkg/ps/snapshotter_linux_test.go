@@ -495,25 +495,25 @@ func mappedFiles(proc *pstypes.PS) []string {
 	return files
 }
 
-func TestSetUser(t *testing.T) {
+func TestSetCredentials(t *testing.T) {
 	s := NewSnapshotter().(*snapshotter)
 	s.users = &UserResolver{users: map[uint32]string{0: "root", 1000: "alice"}, refreshed: time.Now()}
 	proc := newProc(10, 1, 1, 5, "/bin/su")
 	s.Put(proc)
 	assert.Equal(t, "root", proc.Username)
 
-	setUser := func(proc *pstypes.PS, uid, gid uint32) *pstypes.PS {
+	set := func(proc *pstypes.PS, creds pstypes.Credentials) *pstypes.PS {
 		proc = proc.Clone()
-		proc.SetUser(uid, gid)
+		proc.SetCredentials(creds)
 		require.True(t, s.Put(proc))
 		return proc
 	}
-	alice := setUser(proc, 1000, 100)
+	setuid := pstypes.Credentials{RealUID: 1000, EffectiveUID: 0, SavedUID: 0, RealGID: 100}
+	alice := set(proc, setuid)
 	assert.Same(t, alice, find(t, s, 10))
-	assert.Equal(t, "alice", alice.Username)
-	assert.Equal(t, uint32(1000), alice.UID)
-	assert.Equal(t, uint32(100), alice.GID)
-	assert.Empty(t, setUser(alice, 1001, 100).Username)
+	assert.Equal(t, "alice", alice.Username, "the name belongs to the real user")
+	assert.Equal(t, setuid, alice.Credentials)
+	assert.Empty(t, set(alice, pstypes.Credentials{RealUID: 1001}).Username)
 	assert.Equal(t, "root", proc.Username, "a state that was handed out never changes")
 }
 
@@ -702,18 +702,19 @@ func TestMergeDoesNotReviveExitedProcess(t *testing.T) {
 	assert.Zero(t, s.Size())
 }
 
-// Nothing reports that a process changes its user. The events merely tell on whose
-// behalf they happened.
-func TestMergeUser(t *testing.T) {
+// Nothing reports that a process changes its user or its session. The events merely tell
+// on whose behalf they happened.
+func TestMergeUserAndSession(t *testing.T) {
 	s := NewSnapshotter()
 	s.Put(newProc(10, 1, 5, 3, "/bin/su"))
 	found := at(150, newProc(10, 1, 5, 3, "/bin/su"))
-	found.UID, found.GID = 1000, 100
+	found.Credentials, found.PGID, found.SessionID = sampleCredentials, 9, 8
 	s.Merge(newScan(100, 200, found))
 
 	proc := find(t, s, 10)
-	assert.Equal(t, uint32(1000), proc.UID)
-	assert.Equal(t, uint32(100), proc.GID)
+	assert.Equal(t, sampleCredentials, proc.Credentials)
+	assert.Equal(t, uint32(9), proc.PGID)
+	assert.Equal(t, uint32(8), proc.SessionID)
 }
 
 // The scan visits the threads one after the other. It doesn't know what has happened to
@@ -873,7 +874,8 @@ func TestConcurrentReads(t *testing.T) {
 		proc = s.RemoveMmaps(proc, i, 4096)
 		proc = proc.Clone()
 		proc.SetCwd("/tmp", i+2)
-		proc.SetUser(uint32(i), 0)
+		proc.SetCredentials(pstypes.Credentials{RealUID: uint32(i)})
+		proc.SetSession(uint32(i), uint32(i))
 		s.Put(proc)
 		s.RemoveThread(proc, uint32(i), i)
 		if i%3 == 0 {

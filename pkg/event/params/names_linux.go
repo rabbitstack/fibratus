@@ -31,6 +31,14 @@ const (
 	EUID = "euid"
 	// EGID is the effective Linux group identifier.
 	EGID = "egid"
+	// SUID is the saved Linux user identifier.
+	SUID = "suid"
+	// SGID is the saved Linux group identifier.
+	SGID = "sgid"
+	// PGID is the process group. It goes by the PID of the process that created it.
+	PGID = "pgid"
+	// SID is the session. It goes by the PID of the process that created it.
+	SID = "sid"
 	// SyscallID is the raw architecture-specific syscall number.
 	SyscallID = "syscall_id"
 	// Retval is the syscall return value.

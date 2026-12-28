@@ -28,6 +28,7 @@ import (
 	cebpf "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/btf"
 	"github.com/rabbitstack/fibratus/internal/ebpf/bytecode"
+	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -70,6 +71,21 @@ func TestTypes(t *testing.T) {
 	typ, ok := ParseType("process_vm_read")
 	assert.True(t, ok)
 	assert.Equal(t, ProcessVMRead, typ)
+}
+
+// The process state depends on the parameters that are read by position.
+func TestPositionOfCommonParams(t *testing.T) {
+	for _, typ := range AllTypes() {
+		pars := NewParams(typ)
+		for idx, name := range map[int]string{
+			params.ProcessIDIdx: params.ProcessID, params.ProcessParentIDIdx: params.ProcessParentID, params.ProcessNameIdx: params.ProcessName,
+			params.UIDIdx: params.UID, params.EUIDIdx: params.EUID, params.SUIDIdx: params.SUID,
+			params.GIDIdx: params.GID, params.EGIDIdx: params.EGID, params.SGIDIdx: params.SGID,
+			params.PGIDIdx: params.PGID, params.SIDIdx: params.SID, params.StartBootTimeIdx: params.StartBootTime,
+		} {
+			assert.Equal(t, name, pars.Name(idx), typ)
+		}
+	}
 }
 
 func TestGetTypesInfo(t *testing.T) {

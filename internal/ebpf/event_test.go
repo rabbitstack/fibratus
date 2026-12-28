@@ -33,7 +33,9 @@ func sample() ebpftest.Record {
 		Header: ebpf.Header{
 			Timestamp: 10, Ret: -2, PID: 42, TID: 43, PPID: 1, Type: 257, Syscall: 2, CPU: 3, Flags: ebpf.FlagTruncated,
 		},
-		Task:   ebpf.Task{StartBootTime: 5, ExecID: 7, UID: 1000, GID: 1001, EUID: 0, EGID: 2},
+		Task: ebpf.Task{
+			StartBootTime: 5, ExecID: 7, UID: 1000, GID: 1001, EUID: 0, EGID: 2, SUID: 3, SGID: 4, PGID: 42, SID: 41,
+		},
 		Comm:   "bash",
 		Params: []any{uint16(443), int32(-100), uint64(math.MaxUint64), "/etc/passwd", "", ebpftest.Strs{"a", "", "b"}, []byte("tail")},
 	}
@@ -52,6 +54,10 @@ func TestDecode(t *testing.T) {
 	assert.Equal(t, uint32(1001), rec.Task.GID)
 	assert.Equal(t, uint32(0), rec.Task.EUID)
 	assert.Equal(t, uint32(2), rec.Task.EGID)
+	assert.Equal(t, uint32(3), rec.Task.SUID)
+	assert.Equal(t, uint32(4), rec.Task.SGID)
+	assert.Equal(t, uint32(42), rec.Task.PGID)
+	assert.Equal(t, uint32(41), rec.Task.SID)
 
 	want.TaskInfo = &ebpftest.TaskInfo{Exe: "/bin/bash"}
 	rec = want.Decode(t)
@@ -146,7 +152,7 @@ func TestReadStrings(t *testing.T) {
 
 func FuzzDecode(f *testing.F) {
 	f.Add(sample().Encode(), uint16(ebpf.ParamsOffset))
-	f.Add(ebpftest.Record{TaskInfo: &ebpftest.TaskInfo{Exe: "/bin/ls", Args: []string{"ls"}}}.Encode(), uint16(90))
+	f.Add(ebpftest.Record{TaskInfo: &ebpftest.TaskInfo{Exe: "/bin/ls", Args: []string{"ls"}}}.Encode(), uint16(106))
 	f.Fuzz(func(t *testing.T, b []byte, off uint16) {
 		var rec ebpf.EventRecord
 		if rec.Decode(b) != nil {

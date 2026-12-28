@@ -50,7 +50,7 @@ const (
 
 const (
 	headerSize = 40
-	taskSize   = 48
+	taskSize   = 64
 	commLen    = 16
 
 	// ParamsOffset is the position of the first parameter in the record.
@@ -109,6 +109,13 @@ type Task struct {
 	// EUID and EGID are the effective user and group identifiers.
 	EUID uint32
 	EGID uint32
+	// SUID and SGID are the saved user and group identifiers.
+	SUID uint32
+	SGID uint32
+	// PGID is the process group.
+	PGID uint32
+	// SID is the session.
+	SID  uint32
 	comm [commLen]byte
 }
 
@@ -169,7 +176,11 @@ func (r *EventRecord) Decode(b []byte) error {
 	t.GID = le.Uint32(task[20:])
 	t.EUID = le.Uint32(task[24:])
 	t.EGID = le.Uint32(task[28:])
-	copy(t.comm[:], task[32:])
+	t.SUID = le.Uint32(task[32:])
+	t.SGID = le.Uint32(task[36:])
+	t.PGID = le.Uint32(task[40:])
+	t.SID = le.Uint32(task[44:])
+	copy(t.comm[:], task[48:])
 
 	r.buf = b[:h.Len]
 

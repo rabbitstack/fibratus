@@ -591,18 +591,32 @@ func (p *Probe) findProcess(evt *event.Event) *pstypes.PS {
 		}
 		return proc
 	}
-	uid, gid := evt.Params.GetUint32ByName(params.UID), evt.Params.GetUint32ByName(params.GID)
-	// the credentials belong to threads, and the main one stands for the process
-	if evt.Tid == evt.PID && (proc.UID != uid || proc.GID != gid) {
-		changed := proc.Clone()
-		changed.SetUser(uid, gid)
-		p.psnap.Put(changed)
-		// it is the former user who changes to another one
-		if evt.Type != event.Setuid && evt.Type != event.Setgid {
-			return changed
-		}
+	return p.refreshProcess(proc, evt)
+}
+
+// refreshProcess brings the state up to date with what the event tells about the
+// credentials, the process group and the session. Most changes aren't reported by an
+// event of their own.
+func (p *Probe) refreshProcess(proc *pstypes.PS, evt *event.Event) *pstypes.PS {
+	creds := ps.CredentialsOf(evt)
+	if evt.Tid != evt.PID {
+		// the credentials belong to threads, and the main one stands for the process
+		creds = proc.Credentials
 	}
-	return proc
+	pgid, sid := evt.Params.GetUint32(params.PGIDIdx), evt.Params.GetUint32(params.SIDIdx)
+	if proc.Credentials == creds && proc.PGID == pgid && proc.SessionID == sid {
+		return proc
+	}
+	refreshed := proc.Clone()
+	refreshed.SetCredentials(creds)
+	refreshed.SetSession(pgid, sid)
+	p.psnap.Put(refreshed)
+	switch evt.Type {
+	case event.Setuid, event.Setgid, event.Setsid:
+		// these are about what the process was when it asked for the change
+		return proc
+	}
+	return refreshed
 }
 
 // setExecveParams completes the executable path and command line parameters
