@@ -295,6 +295,8 @@ def fails(fn, *args, **kwargs):
     try: fn(*args, **kwargs)
     except OSError: return
     raise AssertionError("the call is supposed to fail")
+def syscall(nr, *args):
+    return libc.syscall(nr, *(ctypes.c_long(a) if isinstance(a, int) else a for a in args))
 def query(sock, name, server):
     labels = b"".join(bytes([len(l)]) + l.encode() for l in name.split("."))
     sock.sendto(b"\x35\x59\1\0\0\1\0\0\0\0\0\0" + labels + b"\0\0\x1c\0\1", (server, 53))
@@ -363,16 +365,26 @@ func TestProbeAllEvents(t *testing.T) {
 		{"execution from a thread", testExecFromThread},
 		{"execution after the main thread has exited", testExecAfterMainThreadExit},
 		{"main thread exits first", testMainThreadExitsFirst},
+		{"io_uring worker exits last", testWorkerExitsLast},
 		{"working directory of a thread", testWorkingDirectoryOfThread},
 		{"files", testFileEvents},
 		{"path resolution", testResolvesPaths},
 		{"directories and links", testDirectoriesAndLinks},
+		{"permissions and owners", testPermissionsAndOwners},
 		{"duplicated descriptors", testDuplicatedDescriptors},
+		{"pipes", testPipes},
 		{"mounts", testMounts},
 		{"connections", testNetworkEvents},
 		{"socket families", testSocketFamilies},
+		{"bound sockets", testBoundSockets},
 		{"lookups", testLookups},
 		{"memory and process control", testMemoryAndControlEvents},
+		{"memory protection", testMemoryProtection},
+		{"users and groups", testUsersAndGroups},
+		{"identifiers of a user namespace", testUserNamespace},
+		{"capabilities", testCapabilities},
+		{"seccomp and keyctl", testSeccompAndKeyctl},
+		{"eBPF objects", testBPFObjects},
 		{"signals", testSignals},
 		{"targets", testTargets(0, "4194303")},
 		{"targets in a PID namespace", testTargets(syscall.CLONE_NEWPID, "4194303", "9")},
@@ -618,6 +630,20 @@ libc.process_vm_readv(os.getpid(), None, 0, None, 0, 0)
 libc.process_vm_writev(os.getpid(), None, 0, None, 0, 0)
 libc.ptrace(16, 1 << 22, 0, 0)
 libc.prctl(3)
+syscall(90, b"missing", 0)                           # chmod
+syscall(92, b"missing", 0, 0)                        # chown
+syscall(161, b"missing")                             # chroot
+os.pipe()
+syscall(11, 1, 1)                                    # munmap
+syscall(10, 1, 1, 0)                                 # mprotect
+syscall(105, 0)                                      # setuid
+syscall(106, 0)                                      # setgid
+syscall(112)                                         # setsid
+syscall(126, 0, 0)                                   # capset
+syscall(176, b"missing", 0)                          # delete_module
+syscall(250, 0, 0)                                   # keyctl
+syscall(317, 0, 1, 0)                                # seccomp
+syscall(321, 0, 0, 0)                                # bpf
 os.kill(os.getpid(), 0)
 l = socket.socket(); l.bind(("127.0.0.1", 0)); l.listen()
 s = socket.create_connection(l.getsockname()); l.accept()
@@ -818,6 +844,93 @@ fails(os.symlink, "/etc/passwd", "a")
 	}, got)
 }
 
+// The event names the file, no matter whether the syscall takes a path or a descriptor.
+// A link is only followed if the syscall does so.
+func testPermissionsAndOwners(t *testing.T, _ *Probe, c *eventCollector) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	pid := runPython(t, `
+os.chdir(sys.argv[1])
+d = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+f = os.open("f", os.O_CREAT | os.O_RDWR, 0o600)
+os.symlink("f", "l")
+syscall(90, b"l", 0o4755)                # chmod
+syscall(91, f, 0o100640)                 # fchmod
+syscall(268, d, b".//f", 0o1777)         # fchmodat
+syscall(452, d, b"f", 0o700, 0)          # fchmodat2
+syscall(90, b"missing", 0o600)
+syscall(91, 1000, 0o600)
+syscall(92, b"l", 1, 2)                  # chown
+syscall(94, b"l", 3, -1)                 # lchown
+syscall(93, f, -1, 4)                    # fchown
+syscall(260, d, b"l", 5, 6, 0x100)       # fchownat with AT_SYMLINK_NOFOLLOW
+syscall(260, f, b"", 7, 8, 0x1000)       # and with AT_EMPTY_PATH
+syscall(92, b"missing", 1, 2)
+os.mkdir("r")
+syscall(161, b"missing")                 # chroot
+syscall(161, b"r/")
+`, dir)
+
+	want := []string{
+		"chmod /f 04755 0 90",
+		"chmod /f 0640 0 91",
+		"chmod /f 01777 0 268",
+		"chmod /f 0700 0 452",
+		"chmod /missing 0600 -2 90",
+		"chmod 0600 -9 91",
+		"chown /f 1 2 0 92",
+		"chown /l 3 -1 0 94",
+		"chown /f -1 4 0 93",
+		"chown /l 5 6 0 260",
+		"chown /f 7 8 0 260",
+		"chown /missing 1 2 -2 92",
+		"chroot /missing -2 161",
+		"chroot /r 0 161",
+	}
+	if kernel.Host().Version.Compare(kernel.Version{Major: 6, Minor: 6}) < 0 {
+		want[3] = "chmod /f 0700 -38 452" // the syscall doesn't exist yet
+	}
+	var got []string
+	for _, evt := range eventsOf(t, c, pid, event.Chmod, event.Chown, event.Chroot) {
+		s := describe(evt, params.FilePath, params.FileMode, params.FileUID, params.FileGID, params.Retval, params.SyscallID)
+		got = append(got, strings.ReplaceAll(s, dir, ""))
+	}
+	assert.Equal(t, want, got)
+}
+
+// Both ends of a pipe go by the same name, which leads to whoever they are handed to.
+func testPipes(t *testing.T, _ *Probe, c *eventCollector) {
+	pid := runPython(t, `
+ends = (ctypes.c_int * 2)()
+syscall(22, ends)                        # pipe
+os.dup2(ends[0], 500)
+os.dup2(ends[1], 501)
+syscall(293, ends, os.O_CLOEXEC | os.O_NONBLOCK) # pipe2
+syscall(293, ends, 1)
+syscall(22, 0)
+`)
+	pipes, dups := eventsOf(t, c, pid, event.Pipe), eventsOf(t, c, pid, event.Dup)
+	require.Len(t, pipes, 4)
+	dups = dups[len(dups)-2:] // the interpreter makes some of its own
+
+	assert.Regexp(t, `^pipe:\[\d+\]$`, pipes[0].GetParamAsString(params.FilePath))
+	for i, end := range []string{params.ReadFD, params.WriteFD} {
+		assert.Equal(t, pipes[0].GetParamAsString(params.FilePath), dups[i].GetParamAsString(params.FilePath))
+		assert.Equal(t, pipes[0].GetParamAsString(end), dups[i].GetParamAsString(params.FD))
+	}
+	assert.NotEqual(t, pipes[0].GetParamAsString(params.FilePath), pipes[1].GetParamAsString(params.FilePath))
+
+	var got []string
+	for _, evt := range pipes {
+		got = append(got, describe(evt, params.FileFlags, params.Retval, params.SyscallID))
+	}
+	assert.Equal(t, []string{"pipe 0 22", "pipe O_NONBLOCK|O_CLOEXEC 0 293", "pipe 0x1 -22 293", "pipe -14 22"}, got)
+	for _, evt := range pipes[2:] {
+		assert.Empty(t, describe(evt, params.FilePath, params.ReadFD, params.WriteFD)[len("pipe"):])
+	}
+}
+
 // Nothing in userspace keeps track of the descriptors, so the event has to tell
 // what they refer to.
 func testDuplicatedDescriptors(t *testing.T, _ *Probe, c *eventCollector) {
@@ -971,6 +1084,49 @@ except OSError: pass
 	assert.Equal(t, "127.0.0.1", refused.GetParamAsString(params.NetDIP))
 }
 
+// The kernel picks the address if it is asked to. If the socket can't be bound, the event
+// has the one that was asked for.
+func testBoundSockets(t *testing.T, _ *Probe, c *eventCollector) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "ports")
+	pid := runPython(t, `
+def bind(family, kind, address):
+    s = socket.socket(family, kind); s.bind(address)
+    return s
+four = bind(socket.AF_INET, socket.SOCK_DGRAM, ("0.0.0.0", 0))
+six = bind(socket.AF_INET6, socket.SOCK_STREAM, ("::1", 0))
+bind(socket.AF_UNIX, socket.SOCK_STREAM, sys.argv[1] + "/s")
+bind(socket.AF_UNIX, socket.SOCK_STREAM, "")
+bind(socket.AF_NETLINK, socket.SOCK_RAW, (0, 0))
+fails(bind, socket.AF_INET, socket.SOCK_STREAM, ("192.0.2.1", 8080))
+fails(bind, socket.AF_UNIX, socket.SOCK_STREAM, sys.argv[1] + "/missing/s")
+syscall(49, 1000, 0, 0)
+print(four.getsockname()[1], six.getsockname()[1], file=open(sys.argv[1] + "/ports", "w"))
+`, dir)
+	b, err := os.ReadFile(out)
+	require.NoError(t, err)
+	ports := strings.Fields(string(b))
+	require.Len(t, ports, 2)
+
+	var got []string
+	for _, evt := range eventsOf(t, c, pid, event.Bind) {
+		got = append(got, describe(evt, params.SockFamily, params.NetSIP, params.NetSport, params.SockPath, params.Retval, params.SyscallID))
+	}
+	require.Len(t, got, 8)
+	assert.Regexp(t, `^bind AF_UNIX @[0-9a-f]{5} 0 49$`, got[3])
+	got[3] = "bind to a name that the kernel has picked"
+	assert.Equal(t, []string{
+		"bind AF_INET 0.0.0.0 " + ports[0] + " 0 49",
+		"bind AF_INET6 ::1 " + ports[1] + " 0 49",
+		"bind AF_UNIX " + dir + "/s 0 49",
+		"bind to a name that the kernel has picked",
+		"bind AF_NETLINK 0 49",
+		"bind AF_INET 192.0.2.1 8080 -99 49",
+		"bind AF_UNIX " + dir + "/missing/s -2 49",
+		"bind AF_UNSPEC -9 49",
+	}, got)
+}
+
 // A lookup is reported when it is over. By then, the process may be running another
 // program, or none at all.
 func testLookups(t *testing.T, _ *Probe, c *eventCollector) {
@@ -1062,6 +1218,240 @@ libc.memfd_create(b"payload", 0x100)
 	assert.Equal(t, "memfd_create payload 0x100 -22", describe(memfds[1], params.MemfdName, params.MemfdFlags, params.FD, params.Retval))
 }
 
+// The region may span several mappings, all of which are affected.
+func testMemoryProtection(t *testing.T, _ *Probe, c *eventCollector) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	path := filepath.Join(dir, "mapped")
+	require.NoError(t, os.WriteFile(path, make([]byte, 8192), 0o600))
+
+	const first, second = 1 << 40, 2 << 40
+	pid := runPython(t, `
+libc.mmap.restype = ctypes.c_void_p
+def map_at(address, length, prot, flags, fd):
+    fixed = flags | 0x100000                         # MAP_FIXED_NOREPLACE
+    assert libc.mmap(ctypes.c_void_p(address), length, prot, fixed, fd, 0) == address
+file, memory = 1 << 40, 2 << 40
+map_at(file, 8192, 1, 2, os.open(sys.argv[1], os.O_RDONLY))
+map_at(memory, 4096, 0, 0x22, -1)
+syscall(10, file, 4096, 5)                           # mprotect
+syscall(329, file, 8192, 3, -1)                      # pkey_mprotect
+syscall(10, memory, 1, 1)
+syscall(10, memory - 4096, 8192, 1)
+syscall(10, 1, 4096, 1)
+syscall(11, memory, 4096)                            # munmap
+syscall(11, file, 4097)
+syscall(11, 1, 4096)
+`, path)
+
+	var got []string
+	mapped := make(map[event.Type]bool)
+	for _, evt := range eventsOf(t, c, pid, event.Mprotect, event.Munmap) {
+		// the interpreter manages memory of its own
+		if addr := evt.Params.GetUint64ByName(params.MemBaseAddress); addr != 1 && (addr < first-4096 || addr > second) {
+			continue
+		}
+		s := describe(evt, params.FilePath, params.MemBaseAddress, params.MemRegionSize, params.MemProtect, params.OldProtect,
+			params.Retval, params.SyscallID)
+		got = append(got, strings.ReplaceAll(s, dir, ""))
+		mapped[evt.Type] = slices.ContainsFunc(evt.PS.Mmaps, func(m pstypes.Mmap) bool { return m.File == path })
+	}
+	assert.Equal(t, []string{
+		"mprotect /mapped 10000000000 4096 PROT_READ|PROT_EXEC PROT_READ 0 10",
+		"mprotect /mapped 10000000000 8192 PROT_READ|PROT_WRITE PROT_READ|PROT_EXEC 0 329",
+		"mprotect 20000000000 1 PROT_READ PROT_NONE 0 10",
+		"mprotect 1fffffff000 8192 PROT_READ -12 10",
+		"mprotect 1 4096 PROT_READ -22 10",
+		"munmap 20000000000 4096 0 11",
+		"munmap 10000000000 4097 0 11",
+		"munmap 1 4096 -22 11",
+	}, got)
+	assert.Equal(t, map[event.Type]bool{event.Mprotect: true, event.Munmap: false}, mapped)
+}
+
+// The arguments don't tell what the process ends up with. The process state belongs to
+// the user who asks for the change.
+func testUsersAndGroups(t *testing.T, _ *Probe, c *eventCollector) {
+	pid := runPython(t, `
+syscall(119, 1, 2, 3)                    # setresgid
+syscall(114, -1, 4)                      # setregid
+syscall(106, 5)                          # setgid
+syscall(117, 1000, 1001, 0)              # setresuid
+syscall(113, -1, 0)                      # setreuid
+syscall(105, 1002)                       # setuid
+syscall(105, 0)
+syscall(113, 0, -1)
+syscall(112)                             # setsid
+syscall(112)
+`)
+	var got []string
+	for _, evt := range eventsOf(t, c, pid, event.Setuid, event.Setgid, event.Setsid) {
+		got = append(got, fmt.Sprintf("%d:%d %s", evt.PS.UID, evt.PS.GID, describe(evt, params.NewUID, params.NewEUID, params.NewSUID,
+			params.NewGID, params.NewEGID, params.NewSGID, params.Retval, params.SyscallID)))
+	}
+	assert.Equal(t, []string{
+		"0:0 setgid 1 2 3 0 119",
+		"0:1 setgid 1 4 4 0 114",
+		"0:1 setgid 5 5 5 0 106",
+		"0:5 setuid 1000 1001 0 0 117",
+		"1000:5 setuid 1000 0 0 0 113",
+		"1000:5 setuid 1002 1002 1002 0 105",
+		"1002:5 setuid 0 0 0 -1 105",
+		"1002:5 setuid 0 -1 -1 -1 113",
+		"1002:5 setsid " + strconv.Itoa(pid) + " 112",
+		"1002:5 setsid -1 112",
+	}, got)
+}
+
+// Root in a container is somebody else on the host. If the kernel can't translate an
+// identifier, the event has the one that the container knows.
+func testUserNamespace(t *testing.T, _ *Probe, c *eventCollector) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	require.NoError(t, os.Chown(path, 1000, 2000))
+
+	parent := runPython(t, `
+os.chdir(sys.argv[1])
+ready, writer = os.pipe()
+mapped, mapper = os.pipe()
+child = os.fork()
+if child == 0:
+    assert libc.unshare(0x10000000) == 0             # CLONE_NEWUSER
+    os.write(writer, b"x"); os.read(mapped, 1)
+    syscall(92, b"f", 3, 4)                          # chown
+    syscall(92, b"f", 20, 4)
+    syscall(106, 0)                                  # setgid
+    syscall(105, 5)                                  # setuid
+    syscall(105, 20)
+    os._exit(0)
+os.read(ready, 1)
+for name, first in ("uid_map", 1000), ("gid_map", 2000):
+    with open("/proc/%d/%s" % (child, name), "w") as f: f.write("0 %d 10" % first)
+os.write(mapper, b"x")
+assert os.waitpid(child, 0)[1] == 0
+`, dir)
+
+	exit := await(t, c, "exit", of(event.Exit, parent))
+	var got []string
+	for _, evt := range c.all() {
+		if evt.PS.Ppid == exit.PID && slices.Contains([]event.Type{event.Chown, event.Setuid, event.Setgid}, evt.Type) {
+			got = append(got, describe(evt, params.FileUID, params.FileGID, params.NewUID, params.NewEUID, params.NewSUID,
+				params.NewGID, params.NewEGID, params.NewSGID, params.Retval))
+		}
+	}
+	assert.Equal(t, []string{
+		"chown 1003 2004 0", "chown 20 4 -22", "setgid 2000 2000 2000 0", "setuid 1005 1005 1005 0", "setuid 20 20 20 -22",
+	}, got)
+}
+
+func testCapabilities(t *testing.T, _ *Probe, c *eventCollector) {
+	pid := runPython(t, `
+import struct
+def capset(effective, permitted, inheritable, version=0x20080522):
+    sets = effective, permitted, inheritable
+    halves = [s & 0xffffffff for s in sets] + [s >> 32 for s in sets]
+    return libc.syscall(126, struct.pack("Ii", version, 0), struct.pack("6I", *halves))
+CHOWN, NET_RAW, BPF = 1, 1 << 13, 1 << 39
+assert capset(NET_RAW, NET_RAW | BPF, BPF) == 0
+assert capset(BPF, BPF | CHOWN, 0) < 0               # it has been given up
+assert capset(CHOWN | BPF, CHOWN | BPF, 0, 0x19980330) < 0 # half as many in this version
+`)
+	var got []string
+	for _, evt := range eventsOf(t, c, pid, event.Capset) {
+		got = append(got, describe(evt, params.CapEffective, params.CapPermitted, params.CapInheritable, params.Retval, params.SyscallID))
+	}
+	assert.Equal(t, []string{
+		"capset CAP_NET_RAW CAP_NET_RAW|CAP_BPF CAP_BPF 0 126",
+		"capset CAP_BPF CAP_CHOWN|CAP_BPF 0 -1 126",
+		"capset CAP_CHOWN CAP_CHOWN 0 -1 126",
+	}, got)
+}
+
+func testSeccompAndKeyctl(t *testing.T, _ *Probe, c *eventCollector) {
+	pid := runPython(t, `
+import struct
+ALLOW = 0x7fff0000
+syscall(317, 2, 0, struct.pack("I", ALLOW))          # SECCOMP_GET_ACTION_AVAIL
+syscall(317, 1, 2, 0)                                # SECCOMP_SET_MODE_FILTER
+program = ctypes.create_string_buffer(struct.pack("HBBI", 6, 0, 0, ALLOW))
+syscall(317, 1, 2, struct.pack("HxxxxxxQ", 1, ctypes.addressof(program)))
+syscall(250, 5, 1, 2, 3, 4)                          # keyctl(KEYCTL_SETPERM)
+syscall(250, 1000)
+`)
+	var got []string
+	for _, evt := range eventsOf(t, c, pid, event.Seccomp) {
+		got = append(got, describe(evt, params.SeccompOperation, params.SeccompFlags, params.Retval, params.SyscallID))
+	}
+	assert.Equal(t, []string{
+		"seccomp SECCOMP_GET_ACTION_AVAIL 0 317",
+		"seccomp SECCOMP_SET_MODE_FILTER SECCOMP_FILTER_FLAG_LOG -14 317",
+		"seccomp SECCOMP_SET_MODE_FILTER SECCOMP_FILTER_FLAG_LOG 0 317",
+	}, got)
+
+	// the kernel may be built without the keys
+	keyctl := eventsOf(t, c, pid, event.Keyctl)
+	require.Len(t, keyctl, 2)
+	assert.Equal(t, "keyctl KEYCTL_SETPERM 1 2 3 4 250", describe(keyctl[0], params.KeyctlOperation,
+		params.KeyctlArg2, params.KeyctlArg3, params.KeyctlArg4, params.KeyctlArg5, params.SyscallID))
+	assert.Equal(t, "keyctl 1000", describe(keyctl[1], params.KeyctlOperation))
+}
+
+// The descriptors mean nothing to anybody else, so the event tells what is behind them.
+func testBPFObjects(t *testing.T, _ *Probe, c *eventCollector) {
+	pid := runPython(t, `
+import struct
+def bpf(cmd, format, *values):
+    attr = struct.pack(format, *values)
+    return syscall(321, cmd, attr, len(attr), 0, 0)
+def load(name, code):
+    code, license = ctypes.create_string_buffer(code), ctypes.create_string_buffer(b"GPL")
+    return bpf(5, "IIQQIIQII16s", 17, 2, ctypes.addressof(code), ctypes.addressof(license), 0, 0, 0, 0, 0, name)
+buf = ctypes.create_string_buffer(b"task_newtask", 256)
+address = ctypes.addressof(buf)
+leave, zero = bytes.fromhex("9500000000000000"), bytes.fromhex("b700000000000000")
+
+array = bpf(0, "7I16s", 2, 4, 4, 1, 0, 0, 0, b"test_map") # BPF_MAP_CREATE
+bpf(0, "7I16s", 2, 4, 4, 0, 0, 0, 0, b"no_entries")
+program = load(b"test_prog", zero + leave)           # BPF_PROG_LOAD
+load(b"no_result", leave + leave)
+link = bpf(17, "QIxxxx", address, program)           # BPF_RAW_TRACEPOINT_OPEN
+bpf(35, "III", program, array, 0)                    # BPF_PROG_BIND_MAP
+bpf(34, "I", link)                                   # BPF_LINK_DETACH
+bpf(2, "IxxxxQQQ", array, address + 64, address, 0)  # BPF_MAP_UPDATE_ELEM
+bpf(1, "IxxxxQQQ", 1000, address, address, 0)        # BPF_MAP_LOOKUP_ELEM
+bpf(1, "IxxxxQQQ", 0, address, address, 0)
+bpf(15, "IIQ", array, 80, address)                   # BPF_OBJ_GET_INFO_BY_FD
+bpf(0x10000 | 6, "QII", address, array, 0)           # BPF_OBJ_PIN with BPF_COMMON_ATTRS
+bpf(11, "III", 0, 0, 0)                              # BPF_PROG_GET_NEXT_ID
+bpf(-1, "I", 0)
+`)
+	var got []string
+	for _, evt := range eventsOf(t, c, pid, event.BPF) {
+		s := describe(evt, params.BPFCmd, params.BPFProgType, params.BPFProgName, params.BPFMapType, params.BPFMapName)
+		if evt.Params.GetInt64ByName(params.Retval) < 0 {
+			s += " failed"
+		}
+		got = append(got, s)
+	}
+	assert.Equal(t, []string{
+		"bpf BPF_MAP_CREATE BPF_MAP_TYPE_ARRAY test_map",
+		"bpf BPF_MAP_CREATE BPF_MAP_TYPE_ARRAY no_entries failed",
+		"bpf BPF_PROG_LOAD BPF_PROG_TYPE_RAW_TRACEPOINT test_prog",
+		"bpf BPF_PROG_LOAD BPF_PROG_TYPE_RAW_TRACEPOINT no_result failed",
+		"bpf BPF_RAW_TRACEPOINT_OPEN BPF_PROG_TYPE_RAW_TRACEPOINT test_prog",
+		"bpf BPF_PROG_BIND_MAP BPF_PROG_TYPE_RAW_TRACEPOINT test_prog BPF_MAP_TYPE_ARRAY test_map",
+		"bpf BPF_LINK_DETACH BPF_PROG_TYPE_RAW_TRACEPOINT test_prog failed",
+		"bpf BPF_MAP_UPDATE_ELEM BPF_MAP_TYPE_ARRAY test_map",
+		"bpf BPF_MAP_LOOKUP_ELEM failed",
+		"bpf BPF_MAP_LOOKUP_ELEM failed",
+		"bpf BPF_OBJ_GET_INFO_BY_FD BPF_MAP_TYPE_ARRAY test_map",
+		"bpf BPF_OBJ_PIN BPF_MAP_TYPE_ARRAY test_map failed",
+		"bpf BPF_PROG_GET_NEXT_ID",
+		"bpf 4294901759 failed",
+	}, got)
+}
+
 var moduleParams = []string{
 	params.ModuleName, params.ModuleParams, params.FilePath, params.ModuleFlags, params.Retval, params.SyscallID,
 }
@@ -1074,6 +1464,7 @@ f = os.open(sys.argv[1], os.O_RDONLY)
 libc.syscall(313, f, b"a=1", 2)
 libc.syscall(175, b"bogus", 5, b"b=2")
 libc.syscall(313, 9999, b"", 0)
+libc.syscall(176, b"bogus", os.O_NONBLOCK | os.O_TRUNC)
 `, path)
 	events := eventsOf(t, c, pid, event.InitModule)
 	require.Len(t, events, 3)
@@ -1081,6 +1472,10 @@ libc.syscall(313, 9999, b"", 0)
 	assert.Regexp(t, `^init_module a=1 `+path+` MODULE_INIT_IGNORE_VERMAGIC -\d+ 313$`, describe(events[0], moduleParams...))
 	assert.Regexp(t, `^init_module b=2 -\d+ 175$`, describe(events[1], moduleParams...))
 	assert.Regexp(t, `^init_module -\d+ 313$`, describe(events[2], moduleParams...))
+
+	removals := eventsOf(t, c, pid, event.DeleteModule)
+	require.Len(t, removals, 1)
+	assert.Regexp(t, `^delete_module bogus O_TRUNC\|O_NONBLOCK -\d+ 176$`, describe(removals[0], moduleParams...))
 }
 
 // The module creates no network interfaces unless it is told to.
@@ -1107,6 +1502,12 @@ assert libc.syscall(176, b"dummy", os.O_NONBLOCK) == 0
 	require.Len(t, events, 2)
 	assert.Equal(t, "init_module dummy numdummies=0 "+path+" 0 313", describe(events[0], moduleParams...))
 	assert.Equal(t, "init_module dummy numdummies=0 0 175", describe(events[1], moduleParams...))
+
+	removals := eventsOf(t, c, pid, event.DeleteModule)
+	require.Len(t, removals, 2)
+	for _, evt := range removals {
+		assert.Equal(t, "delete_module dummy O_NONBLOCK 0 176", describe(evt, moduleParams...))
+	}
 }
 
 // With vfork, the parent is suspended until the child executes a program, so the
@@ -1304,6 +1705,30 @@ libc.syscall(60, 0)
 	assert.Less(t, open.Num, exit.Num)
 }
 
+// The workers of io_uring never run code of the process, but they belong to its threads
+// and may be the last to go.
+func testWorkerExitsLast(t *testing.T, _ *Probe, c *eventCollector) {
+	if v, _ := os.ReadFile("/proc/sys/kernel/io_uring_disabled"); strings.TrimSpace(string(v)) == "2" {
+		t.Skip("requires io_uring")
+	}
+	cmd, _ := startPython(t, `
+params = (ctypes.c_uint * 30)(0, 0, 2)  # struct io_uring_params with IORING_SETUP_SQPOLL
+assert syscall(425, 8, params) >= 0
+libc.syscall(60, 0)
+`)
+	pid := cmd.Process.Pid
+	awaitMainThreadExit(t, pid)
+	threads, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
+	require.NoError(t, err)
+	require.Len(t, threads, 2, "the worker is supposed to outlive the main thread")
+
+	require.NoError(t, cmd.Process.Kill())
+	_ = cmd.Wait()
+	exits := eventsOf(t, c, pid, event.Exit)
+	require.Len(t, exits, 1)
+	assert.Equal(t, int64(unix.SIGKILL), exits[0].Params.GetInt64ByName(params.ExitStatus))
+}
+
 // program32 assembles a static 32-bit program that makes one syscall after the
 // other. It spares the tests a compiler with support for 32-bit programs.
 type program32 struct {
@@ -1429,6 +1854,53 @@ func test32BitProgram(t *testing.T, _ *Probe, c *eventCollector) {
 		{11, args{p.str("/nope"), p.words(p.str("nope"), p.str("-x"), 0), 0}, event.Execve, "59", want{params.Exe: "/nope", params.Cmdline: "nope -x", params.Retval: "-2"}},
 		{347, args{0x400000, 0, 0, p.words(0x1234, 5), 1}, event.ProcessVMRead, "310", want{params.TargetProcessID: "4194304", params.MemBaseAddress: "1234", params.MemRegionSize: "5"}},
 		{26, args{16, 0x400000}, event.Ptrace, "101", want{params.PtraceRequest: "PTRACE_ATTACH", params.TargetProcessID: "4194304", params.Retval: "-3"}},
+		// mkdir, chmod, fchmod, fchmodat and fchmodat2
+		{39, args{p.str("e"), 0o700}, event.Mkdir, "83", want{params.FilePath: dir + "/e"}},
+		{15, args{p.str("e"), 0o4711}, event.Chmod, "90", want{params.FilePath: dir + "/e", params.FileMode: "04711", params.Retval: "0"}},
+		{94, args{99, 0o711}, event.Chmod, "91", want{params.FilePath: "", params.FileMode: "0711", params.Retval: "-9"}},
+		{306, args{atFDCWD, p.str("e"), 0o700}, event.Chmod, "268", want{params.FilePath: dir + "/e", params.FileMode: "0700", params.Retval: "0"}},
+		{452, args{atFDCWD, p.str("e"), 0o711, 0}, event.Chmod, "452", want{params.FilePath: dir + "/e", params.FileMode: "0711"}},
+		// chown, lchown and fchown, first with 16 bits, and fchownat
+		{182, args{p.str("e"), 1, 0xffff}, event.Chown, "92", want{params.FilePath: dir + "/e", params.FileUID: "1", params.FileGID: "-1", params.Retval: "0"}},
+		{16, args{p.str("l"), 2, 3}, event.Chown, "94", want{params.FilePath: dir + "/l", params.FileUID: "2", params.FileGID: "3", params.Retval: "0"}},
+		{95, args{99, 4, 5}, event.Chown, "93", want{params.FilePath: "", params.FileUID: "4", params.Retval: "-9"}},
+		{212, args{p.str("e"), 100000, 0xffffffff}, event.Chown, "92", want{params.FilePath: dir + "/e", params.FileUID: "100000", params.FileGID: "-1", params.Retval: "0"}},
+		{198, args{p.str("l"), 6, 7}, event.Chown, "94", want{params.FilePath: dir + "/l", params.FileUID: "6", params.FileGID: "7", params.Retval: "0"}},
+		{207, args{99, 8, 9}, event.Chown, "93", want{params.FilePath: "", params.FileGID: "9", params.Retval: "-9"}},
+		{298, args{atFDCWD, p.str("l"), 10, 11, 0x100}, event.Chown, "260", want{params.FilePath: dir + "/l", params.FileUID: "10", params.Retval: "0"}},
+		// chroot, close_range, pipe and pipe2
+		{61, args{p.str("nope")}, event.Chroot, "161", want{params.FilePath: dir + "/nope", params.Retval: "-2"}},
+		{436, args{8, 19, 0}, 0, "", nil},
+		{42, args{p.words(0, 0)}, event.Pipe, "22", want{params.ReadFD: "8", params.WriteFD: "9", params.Retval: "0"}},
+		{331, args{p.words(0, 0), 0x80000}, event.Pipe, "293", want{params.ReadFD: "10", params.WriteFD: "11", params.FileFlags: "O_CLOEXEC"}},
+		// socketcall with SYS_BIND, and bind
+		{102, args{2, p.words(5, p.words(syscall.AF_INET|0x5000<<16, 0x010200c0, 0, 0), 16)}, event.Bind, "49", want{params.NetSIP: "192.0.2.1", params.NetSport: "80", params.FD: "5", params.Retval: "-99"}},
+		{361, args{5, addr, 1}, event.Bind, "49", want{params.FD: "5", params.Retval: "-22"}},
+		// munmap, mprotect and pkey_mprotect of the program itself
+		{91, args{1, 4096}, event.Munmap, "11", want{params.MemBaseAddress: "1", params.MemRegionSize: "4096", params.Retval: "-22"}},
+		{125, args{base32, imageLen32, 7}, event.Mprotect, "10", want{params.FilePath: dir + "/elf32", params.MemBaseAddress: "8048000", params.MemProtect: "PROT_READ|PROT_WRITE|PROT_EXEC", params.OldProtect: "PROT_READ|PROT_WRITE|PROT_EXEC", params.Retval: "0"}},
+		{380, args{base32, imageLen32, 7, 0xffffffff}, event.Mprotect, "329", want{params.FilePath: dir + "/elf32", params.Retval: "0"}},
+		// delete_module, keyctl, seccomp and bpf
+		{129, args{p.str("nope"), 0x800}, event.DeleteModule, "176", want{params.ModuleName: "nope", params.ModuleFlags: "O_NONBLOCK"}},
+		{288, args{5, 1, 2, 3, 4}, event.Keyctl, "250", want{params.KeyctlOperation: "KEYCTL_SETPERM", params.KeyctlArg2: "1", params.KeyctlArg5: "4"}},
+		{354, args{1, 2, 0}, event.Seccomp, "317", want{params.SeccompOperation: "SECCOMP_SET_MODE_FILTER", params.SeccompFlags: "SECCOMP_FILTER_FLAG_LOG", params.Retval: "-14"}},
+		{357, args{0, p.words(2, 4, 4, 1, 0, 0, 0, 0x0032336d), 32}, event.BPF, "321", want{params.BPFCmd: "BPF_MAP_CREATE", params.BPFMapType: "BPF_MAP_TYPE_ARRAY", params.BPFMapName: "m32", params.Retval: "12"}},
+		// setgid, setregid and setresgid, first with 16 bits, and the same for the user
+		{46, args{1}, event.Setgid, "106", want{params.NewGID: "1", params.NewEGID: "1", params.NewSGID: "1", params.Retval: "0"}},
+		{214, args{100000}, event.Setgid, "106", want{params.NewGID: "100000", params.Retval: "0"}},
+		{71, args{2, 0xffff}, event.Setgid, "114", want{params.NewGID: "2", params.NewEGID: "100000", params.Retval: "0"}},
+		{204, args{3, 0xffffffff}, event.Setgid, "114", want{params.NewGID: "3", params.NewEGID: "100000", params.Retval: "0"}},
+		{170, args{4, 5, 6}, event.Setgid, "119", want{params.NewGID: "4", params.NewEGID: "5", params.NewSGID: "6"}},
+		{210, args{7, 8, 9}, event.Setgid, "119", want{params.NewGID: "7", params.NewEGID: "8", params.NewSGID: "9"}},
+		{23, args{0}, event.Setuid, "105", want{params.NewUID: "0", params.Retval: "0"}},
+		{213, args{0}, event.Setuid, "105", want{params.NewUID: "0", params.Retval: "0"}},
+		{70, args{0, 0}, event.Setuid, "113", want{params.NewUID: "0", params.Retval: "0"}},
+		{203, args{0, 0}, event.Setuid, "113", want{params.NewUID: "0", params.Retval: "0"}},
+		{164, args{0, 0, 0}, event.Setuid, "117", want{params.NewUID: "0", params.Retval: "0"}},
+		{208, args{0, 0, 1}, event.Setuid, "117", want{params.NewUID: "0", params.NewEUID: "0", params.NewSUID: "1", params.Retval: "0"}},
+		// capset of another process, and setsid
+		{185, args{p.words(0x20080522, 1), p.words(1, 3, 0, 1<<7, 1<<7, 0)}, event.Capset, "126", want{params.CapEffective: "CAP_CHOWN|CAP_BPF", params.CapPermitted: "CAP_CHOWN|CAP_DAC_OVERRIDE|CAP_BPF", params.CapInheritable: "0", params.Retval: "-1"}},
+		{66, nil, event.Setsid, "112", nil},
 	}
 	for _, c := range calls {
 		p.syscall(c.nr, c.args...)

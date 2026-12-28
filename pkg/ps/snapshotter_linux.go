@@ -23,6 +23,7 @@ package ps
 import (
 	"expvar"
 	"maps"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -71,6 +72,9 @@ type Snapshotter interface {
 	RemoveThread(proc *pstypes.PS, tid uint32, bootTime uint64)
 	// AddMmap adds the memory mapping to the process and returns the new state.
 	AddMmap(proc *pstypes.PS, mmap pstypes.Mmap) *pstypes.PS
+	// RemoveMmaps removes the memory mappings inside the region from the process and
+	// returns the new state.
+	RemoveMmaps(proc *pstypes.PS, addr, size uint64) *pstypes.PS
 
 	// Put stores the state of a process, either because its creation was not observed
 	// or because it has changed. It reports false if the process has exited since.
@@ -224,8 +228,7 @@ func (s *snapshotter) RemoveThread(proc *pstypes.PS, tid uint32, bootTime uint64
 	s.threads.add(threadChange{proc: instanceOf(proc), time: bootTime, tid: tid, kind: threadEnded})
 }
 
-// AddMmap replaces the mapping at the same address. The removal of mappings isn't
-// observed.
+// AddMmap replaces the mapping at the same address.
 func (s *snapshotter) AddMmap(proc *pstypes.PS, mmap pstypes.Mmap) *pstypes.PS {
 	i := slices.IndexFunc(proc.Mmaps, func(m pstypes.Mmap) bool { return m.BaseAddress == mmap.BaseAddress })
 	if i < 0 && len(proc.Mmaps) >= maxMmaps || i >= 0 && proc.Mmaps[i] == mmap {
@@ -243,6 +246,26 @@ func (s *snapshotter) AddMmap(proc *pstypes.PS, mmap pstypes.Mmap) *pstypes.PS {
 		proc.Mmaps = slices.Clone(proc.Mmaps)
 		proc.Mmaps[i] = mmap
 	}
+	s.store(proc)
+	return proc
+}
+
+// RemoveMmaps keeps the mappings of which only a part is inside the region.
+func (s *snapshotter) RemoveMmaps(proc *pstypes.PS, addr, size uint64) *pstypes.PS {
+	page := uint64(os.Getpagesize())
+	end := (addr + size + page - 1) &^ (page - 1) // the kernel unmaps entire pages
+	inside := func(m pstypes.Mmap) bool {
+		base := m.BaseAddress.Uint64()
+		return base >= addr && base+m.Size <= end
+	}
+	if !slices.ContainsFunc(proc.Mmaps, inside) {
+		return proc
+	}
+	if current, _ := s.Find(proc.PID); current != proc {
+		return proc
+	}
+	proc = proc.Clone()
+	proc.Mmaps = slices.DeleteFunc(slices.Clone(proc.Mmaps), inside)
 	s.store(proc)
 	return proc
 }

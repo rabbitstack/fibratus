@@ -95,12 +95,20 @@ def map_file(path):
     with open(path, "w+") as f:
         f.truncate(4096)
         mmap.mmap(f.fileno(), 4096).close()
+libc.mmap.restype = ctypes.c_void_p
+def protect(path, prot=1):
+    fd = os.open(path, os.O_CREAT)
+    mem = ctypes.c_void_p(libc.mmap(None, 4096, 1, 2, fd, 0)) # PROT_READ, MAP_PRIVATE
+    assert libc.mprotect(mem, 4096, prot) == 0
+    libc.munmap(mem, 4096); os.close(fd)
 def attach():
     child = os.fork()
     if child == 0: time.sleep(60); os._exit(0)
     assert libc.ptrace(16, child, 0, 0) == 0
     os.waitpid(child, 0)
     os.kill(child, 9); os.waitpid(child, 0)
+def bpf(cmd):
+    return libc.syscall(321, cmd, ctypes.create_string_buffer(16), 16)
 AF_INET, AF_UNIX, lo = socket.AF_INET, socket.AF_UNIX, "127.0.0.1"
 for line in sys.stdin:
     exec(json.loads(line), globals())
@@ -142,6 +150,10 @@ func TestProbeApprovers(t *testing.T) {
 			fields.MemProtection: {"mem.protection in ('PROT_EXEC')", "mmap.mmap(-1, 4096, prot=1).close()", "mmap.mmap(-1, 4096, prot=5).close()"},
 			fields.MemMmapFlags:  {"mem.mmap.flags in ('MAP_SHARED')", "mmap.mmap(-1, 4096, flags=0x22).close()", "mmap.mmap(-1, 4096, flags=0x21).close()"},
 		}},
+		event.Mprotect: {fileScenarios("protect(PATH)"), {
+			fields.EvtRetval:     fails("protect('DIR/a')", "libc.mprotect(1, 1, 0)"),
+			fields.MemProtection: {"mem.protection in ('PROT_EXEC')", "protect('DIR/a', 3)", "protect('DIR/a', 5)"},
+		}},
 		event.Connect: {{
 			fields.EvtRetval:   fails("connect(AF_INET, (lo, 17001))", "fails(connect, AF_UNIX, 'DIR/nobody')"),
 			fields.NetFamily:   {"net.family = 'AF_UNIX'", "connect(AF_INET, (lo, 17001))", "fails(connect, AF_UNIX, 'DIR/nobody')"},
@@ -167,6 +179,10 @@ func TestProbeApprovers(t *testing.T) {
 		event.Prctl: {{
 			fields.EvtRetval:     fails("libc.prctl(3)", "libc.prctl(-1)"),
 			fields.PsPrctlOption: {"ps.prctl.option = 'PR_GET_DUMPABLE'", "libc.prctl(7)", "libc.prctl(3)"},
+		}},
+		event.BPF: {{
+			fields.EvtRetval: fails("assert bpf(11) == 0", "assert bpf(14) < 0"),
+			fields.BPFCmd:    {"bpf.cmd = 'BPF_MAP_GET_NEXT_ID'", "bpf(11)", "bpf(12)"},
 		}},
 	}
 

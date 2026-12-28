@@ -41,6 +41,18 @@ func init() {
 	fields[PsTargetPID] = FieldInfo{PsTargetPID, "target process identifier of kill, ptrace, or process_vm operations. Signal targets keep the pid_t sign, where zero is the caller process group, -1 is every permitted process, and any other negative value is the process group of its absolute value", params.Int64, []string{"ps.target.pid = 4242", "ps.target.pid < 0"}, nil, nil}
 	fields[PsPtraceRequest] = FieldInfo{PsPtraceRequest, "ptrace request", params.String, []string{"ps.ptrace.request in ('PTRACE_ATTACH', 'PTRACE_SEIZE')"}, nil, nil}
 	fields[PsPrctlOption] = FieldInfo{PsPrctlOption, "prctl option", params.String, []string{"ps.prctl.option = 'PR_SET_NAME'"}, nil, nil}
+	fields[PsSetuidUID] = FieldInfo{PsSetuidUID, "real user identifier set by setuid, setreuid or setresuid. It is negative if the syscall fails and would not have changed it", params.Int64, []string{"ps.setuid.uid = 0"}, nil, nil}
+	fields[PsSetuidEUID] = FieldInfo{PsSetuidEUID, "effective user identifier set by setuid, setreuid or setresuid. It is negative if the syscall fails and would not have changed it", params.Int64, []string{"ps.setuid.euid = 0"}, nil, nil}
+	fields[PsSetuidSUID] = FieldInfo{PsSetuidSUID, "saved user identifier set by setuid, setreuid or setresuid. It is negative if the syscall fails and would not have changed it", params.Int64, []string{"ps.setuid.suid = 0"}, nil, nil}
+	fields[PsSetgidGID] = FieldInfo{PsSetgidGID, "real group identifier set by setgid, setregid or setresgid. It is negative if the syscall fails and would not have changed it", params.Int64, []string{"ps.setgid.gid = 0"}, nil, nil}
+	fields[PsSetgidEGID] = FieldInfo{PsSetgidEGID, "effective group identifier set by setgid, setregid or setresgid. It is negative if the syscall fails and would not have changed it", params.Int64, []string{"ps.setgid.egid = 0"}, nil, nil}
+	fields[PsSetgidSGID] = FieldInfo{PsSetgidSGID, "saved group identifier set by setgid, setregid or setresgid. It is negative if the syscall fails and would not have changed it", params.Int64, []string{"ps.setgid.sgid = 0"}, nil, nil}
+	fields[PsCapsetEffective] = FieldInfo{PsCapsetEffective, "effective capabilities set by capset", params.Slice, []string{"ps.capset.effective in ('CAP_SYS_ADMIN')"}, nil, nil}
+	fields[PsCapsetPermitted] = FieldInfo{PsCapsetPermitted, "permitted capabilities set by capset", params.Slice, []string{"ps.capset.permitted in ('CAP_SYS_ADMIN')"}, nil, nil}
+	fields[PsCapsetInheritable] = FieldInfo{PsCapsetInheritable, "inheritable capabilities set by capset", params.Slice, []string{"ps.capset.inheritable in ('CAP_SETUID', 'CAP_SETGID')"}, nil, nil}
+	fields[PsSeccompOperation] = FieldInfo{PsSeccompOperation, "seccomp operation", params.String, []string{"ps.seccomp.operation = 'SECCOMP_SET_MODE_FILTER'"}, nil, nil}
+	fields[PsSeccompFlags] = FieldInfo{PsSeccompFlags, "seccomp flags", params.Slice, []string{"ps.seccomp.flags in ('SECCOMP_FILTER_FLAG_NEW_LISTENER')"}, nil, nil}
+	fields[PsKeyctlOperation] = FieldInfo{PsKeyctlOperation, "keyctl operation", params.String, []string{"ps.keyctl.operation in ('KEYCTL_READ', 'KEYCTL_SEARCH')"}, nil, nil}
 	fields[PsCloneFlags] = FieldInfo{PsCloneFlags, "clone flags", params.Slice, []string{"ps.clone_flags in ('CLONE_NEWUSER', 'CLONE_NEWNS')"}, nil, nil}
 	fields[FilePath] = FieldInfo{FilePath, "full file path", params.String, []string{"file.path = '/etc/passwd'"}, nil, nil}
 	fields[FilePathStem] = FieldInfo{FilePathStem, "full file path without extension", params.String, []string{"file.path.stem = '/tmp/secret'"}, nil, nil}
@@ -50,8 +62,10 @@ func init() {
 	fields[FileDirFD] = FieldInfo{FileDirFD, "directory file descriptor, including AT_FDCWD", params.Int64, []string{"file.dirfd < 0"}, nil, nil}
 	fields[FileFD] = FieldInfo{FileFD, "file descriptor returned by openat or duplicated by dup", params.Int64, []string{"file.fd = 3"}, nil, nil}
 	fields[FileFDTarget] = FieldInfo{FileFDTarget, "file descriptor that a duplicate ends up with", params.Int64, []string{"file.fd.target in (0, 1, 2)"}, nil, nil}
-	fields[FileFlags] = FieldInfo{FileFlags, "flags of the openat, renameat2 or dup3 operation", params.Slice, []string{"file.flags in ('O_CREAT', 'O_TRUNC')"}, nil, nil}
-	fields[FileMode] = FieldInfo{FileMode, "permissions of the file or directory to create in octal notation", params.String, []string{"file.mode = '0777'"}, nil, nil}
+	fields[FileFlags] = FieldInfo{FileFlags, "flags of the openat, renameat2, dup3 or pipe2 operation", params.Slice, []string{"file.flags in ('O_CREAT', 'O_TRUNC')"}, nil, nil}
+	fields[FileMode] = FieldInfo{FileMode, "permissions that a file or directory gets in octal notation", params.String, []string{"file.mode = '0777'"}, nil, nil}
+	fields[FileUID] = FieldInfo{FileUID, "user identifier of the new owner of the file. It is negative if chown fails and would not have changed it", params.Int64, []string{"file.uid = 0"}, nil, nil}
+	fields[FileGID] = FieldInfo{FileGID, "group identifier of the new owner of the file. It is negative if chown fails and would not have changed it", params.Int64, []string{"file.gid = 0"}, nil, nil}
 	fields[NetDIP] = FieldInfo{NetDIP, "destination IP address", params.IP, []string{"net.dip = 172.17.0.3"}, nil, nil}
 	fields[NetSIP] = FieldInfo{NetSIP, "source IP address", params.IP, []string{"net.sip = 127.0.0.1"}, nil, nil}
 	fields[NetDport] = FieldInfo{NetDport, "destination port", params.Uint16, []string{"net.dport in (80, 443, 8080)"}, nil, nil}
@@ -62,6 +76,7 @@ func init() {
 	fields[MemBaseAddress] = FieldInfo{MemBaseAddress, "region base address", params.Uint64, []string{"mem.address = 8192"}, nil, nil}
 	fields[MemRegionSize] = FieldInfo{MemRegionSize, "region size", params.Uint64, []string{"mem.size > 4096"}, nil, nil}
 	fields[MemProtection] = FieldInfo{MemProtection, "mapping protection", params.Slice, []string{"mem.protection intersects ('PROT_WRITE', 'PROT_EXEC')"}, nil, nil}
+	fields[MemProtectionOld] = FieldInfo{MemProtectionOld, "memory protection before mprotect changed it", params.Slice, []string{"mem.protection.old in ('PROT_WRITE')"}, nil, nil}
 	fields[MemMmapFlags] = FieldInfo{MemMmapFlags, "mmap flags", params.Slice, []string{"mem.mmap.flags in ('MAP_ANONYMOUS')"}, nil, nil}
 	fields[MemMmapFD] = FieldInfo{MemMmapFD, "file descriptor backing a mapping", params.Int64, []string{"mem.mmap.fd = 3"}, nil, nil}
 	fields[MemMmapOffset] = FieldInfo{MemMmapOffset, "file offset of a memory mapping", params.Uint64, []string{"mem.mmap.offset = 0"}, nil, nil}
@@ -71,8 +86,13 @@ func init() {
 	fields[MountTarget] = FieldInfo{MountTarget, "directory the source is mounted on", params.String, []string{"mount.target startswith '/proc/'"}, nil, nil}
 	fields[MountType] = FieldInfo{MountType, "type of the mounted file system", params.String, []string{"mount.type = 'overlay'"}, nil, nil}
 	fields[MountFlags] = FieldInfo{MountFlags, "mount flags", params.Slice, []string{"mount.flags in ('MS_BIND')"}, nil, nil}
-	fields[ModuleName] = FieldInfo{ModuleName, "name of a loaded kernel module", params.String, []string{"module.name = 'dummy'"}, nil, nil}
+	fields[ModuleName] = FieldInfo{ModuleName, "name of a kernel module that is loaded or unloaded", params.String, []string{"module.name = 'dummy'"}, nil, nil}
 	fields[ModuleParams] = FieldInfo{ModuleParams, "parameters a kernel module is loaded with", params.String, []string{"module.params contains 'hide='"}, nil, nil}
+	fields[BPFCmd] = FieldInfo{BPFCmd, "bpf command", params.String, []string{"bpf.cmd = 'BPF_PROG_LOAD'"}, nil, nil}
+	fields[BPFProgType] = FieldInfo{BPFProgType, "type of the eBPF program", params.String, []string{"bpf.prog.type in ('BPF_PROG_TYPE_KPROBE', 'BPF_PROG_TYPE_TRACING')"}, nil, nil}
+	fields[BPFProgName] = FieldInfo{BPFProgName, "name of the eBPF program", params.String, []string{"bpf.prog.name = 'handle_exec'"}, nil, nil}
+	fields[BPFMapType] = FieldInfo{BPFMapType, "type of the eBPF map", params.String, []string{"bpf.map.type = 'BPF_MAP_TYPE_RINGBUF'"}, nil, nil}
+	fields[BPFMapName] = FieldInfo{BPFMapName, "name of the eBPF map", params.String, []string{"bpf.map.name = 'events'"}, nil, nil}
 	fields[ThreadTID] = FieldInfo{ThreadTID, "thread identifier", params.Uint64, []string{"thread.tid = 1024"}, nil, nil}
 	fields[ThreadPID] = FieldInfo{ThreadPID, "thread group identifier of the thread", params.Uint64, []string{"thread.pid = 1024"}, nil, nil}
 }

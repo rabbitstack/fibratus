@@ -1,5 +1,5 @@
 go test fuzz v1
-byte('F')
+uint16(82)
 byte('.')
 byte('\x1e')
 string("K0")

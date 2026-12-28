@@ -92,6 +92,90 @@ func init() {
 		Field: fields.PsPrctlOption,
 	})
 
+	RegisterEvaluator(&eval.Int64Evaluator{
+		Get: func(ctx *eval.Context) int64 {
+			return identifier(ctx.Evt, params.NewUID)
+		},
+		Field: fields.PsSetuidUID,
+	})
+
+	RegisterEvaluator(&eval.Int64Evaluator{
+		Get: func(ctx *eval.Context) int64 {
+			return identifier(ctx.Evt, params.NewEUID)
+		},
+		Field: fields.PsSetuidEUID,
+	})
+
+	RegisterEvaluator(&eval.Int64Evaluator{
+		Get: func(ctx *eval.Context) int64 {
+			return identifier(ctx.Evt, params.NewSUID)
+		},
+		Field: fields.PsSetuidSUID,
+	})
+
+	RegisterEvaluator(&eval.Int64Evaluator{
+		Get: func(ctx *eval.Context) int64 {
+			return identifier(ctx.Evt, params.NewGID)
+		},
+		Field: fields.PsSetgidGID,
+	})
+
+	RegisterEvaluator(&eval.Int64Evaluator{
+		Get: func(ctx *eval.Context) int64 {
+			return identifier(ctx.Evt, params.NewEGID)
+		},
+		Field: fields.PsSetgidEGID,
+	})
+
+	RegisterEvaluator(&eval.Int64Evaluator{
+		Get: func(ctx *eval.Context) int64 {
+			return identifier(ctx.Evt, params.NewSGID)
+		},
+		Field: fields.PsSetgidSGID,
+	})
+
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			return ctx.Evt.GetFlagsAsSlice(params.CapEffective)
+		},
+		Field: fields.PsCapsetEffective,
+	})
+
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			return ctx.Evt.GetFlagsAsSlice(params.CapPermitted)
+		},
+		Field: fields.PsCapsetPermitted,
+	})
+
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			return ctx.Evt.GetFlagsAsSlice(params.CapInheritable)
+		},
+		Field: fields.PsCapsetInheritable,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.SeccompOperation)
+		},
+		Field: fields.PsSeccompOperation,
+	})
+
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			return ctx.Evt.GetFlagsAsSlice(params.SeccompFlags)
+		},
+		Field: fields.PsSeccompFlags,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.KeyctlOperation)
+		},
+		Field: fields.PsKeyctlOperation,
+	})
+
 	RegisterEvaluator(&eval.StringSliceEvaluator{
 		Get: func(ctx *eval.Context) []string {
 			return ctx.Evt.GetFlagsAsSlice(params.CloneFlags)
@@ -176,6 +260,20 @@ func init() {
 		Field: fields.FileMode,
 	})
 
+	RegisterEvaluator(&eval.Int64Evaluator{
+		Get: func(ctx *eval.Context) int64 {
+			return identifier(ctx.Evt, params.FileUID)
+		},
+		Field: fields.FileUID,
+	})
+
+	RegisterEvaluator(&eval.Int64Evaluator{
+		Get: func(ctx *eval.Context) int64 {
+			return identifier(ctx.Evt, params.FileGID)
+		},
+		Field: fields.FileGID,
+	})
+
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
 			return ctx.Evt.GetParamAsString(params.MountSource)
@@ -216,6 +314,41 @@ func init() {
 			return ctx.Evt.GetParamAsString(params.ModuleParams)
 		},
 		Field: fields.ModuleParams,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.BPFCmd)
+		},
+		Field: fields.BPFCmd,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.BPFProgType)
+		},
+		Field: fields.BPFProgType,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.BPFProgName)
+		},
+		Field: fields.BPFProgName,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.BPFMapType)
+		},
+		Field: fields.BPFMapType,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.BPFMapName)
+		},
+		Field: fields.BPFMapName,
 	})
 
 	RegisterEvaluator(&eval.IPEvaluator{
@@ -290,6 +423,13 @@ func init() {
 
 	RegisterEvaluator(&eval.StringSliceEvaluator{
 		Get: func(ctx *eval.Context) []string {
+			return ctx.Evt.GetFlagsAsSlice(params.OldProtect)
+		},
+		Field: fields.MemProtectionOld,
+	})
+
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
 			return ctx.Evt.GetFlagsAsSlice(params.MmapFlags)
 		},
 		Field: fields.MemMmapFlags,
@@ -336,4 +476,14 @@ func init() {
 		},
 		Field: fields.ThreadPID,
 	})
+}
+
+// identifier returns the user or group identifier from the parameter, or -1 if the event
+// has no such parameter. Zero would be taken for root.
+func identifier(evt *event.Event, name string) int64 {
+	i := evt.Params.Index(name)
+	if !evt.Params.Has(i) {
+		return -1
+	}
+	return evt.Params.GetInt64(i)
 }

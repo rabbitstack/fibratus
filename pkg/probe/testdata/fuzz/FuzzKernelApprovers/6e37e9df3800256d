@@ -1,5 +1,5 @@
 go test fuzz v1
-byte('\u0084')
+uint16(42)
 byte('\x02')
 byte('a')
 string("0")

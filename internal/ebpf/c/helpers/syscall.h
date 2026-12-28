@@ -17,6 +17,7 @@
 #define NR_IA32_MMAP2 192
 
 /* What the first argument of socketcall stands for. */
+#define SOCKETCALL_BIND 2
 #define SOCKETCALL_CONNECT 3
 #define SOCKETCALL_ACCEPT 5
 #define SOCKETCALL_ACCEPT4 18
@@ -33,44 +34,80 @@ static const u16 ia32_syscalls[] = {
   [10]            = NR_UNLINK,
   [11]            = NR_EXECVE,
   [12]            = NR_CHDIR,
+  [15]            = NR_CHMOD,
+  [16]            = NR_LCHOWN,
   [21]            = NR_MOUNT,
+  [23]            = NR_SETUID,
   [26]            = NR_PTRACE,
   [37]            = NR_KILL,
   [38]            = NR_RENAME,
   [39]            = NR_MKDIR,
   [40]            = NR_RMDIR,
   [41]            = NR_DUP,
+  [42]            = NR_PIPE,
+  [46]            = NR_SETGID,
   [55]            = NR_FCNTL,
+  [61]            = NR_CHROOT,
   [63]            = NR_DUP2,
+  [66]            = NR_SETSID,
+  [70]            = NR_SETREUID,
+  [71]            = NR_SETREGID,
   [83]            = NR_SYMLINK,
   [NR_IA32_MMAP]  = NR_MMAP,
+  [91]            = NR_MUNMAP,
+  [94]            = NR_FCHMOD,
+  [95]            = NR_FCHOWN,
   [120]           = NR_CLONE,
+  [125]           = NR_MPROTECT,
   [128]           = NR_INIT_MODULE,
+  [129]           = NR_DELETE_MODULE,
   [133]           = NR_FCHDIR,
+  [164]           = NR_SETRESUID,
+  [170]           = NR_SETRESGID,
   [172]           = NR_PRCTL,
+  [182]           = NR_CHOWN,
+  [185]           = NR_CAPSET,
   [190]           = NR_VFORK,
   [NR_IA32_MMAP2] = NR_MMAP,
-  [221]           = NR_FCNTL, /* fcntl64 */
+  [198]           = NR_LCHOWN,    /* lchown32 */
+  [203]           = NR_SETREUID,  /* setreuid32 */
+  [204]           = NR_SETREGID,  /* setregid32 */
+  [207]           = NR_FCHOWN,    /* fchown32 */
+  [208]           = NR_SETRESUID, /* setresuid32 */
+  [210]           = NR_SETRESGID, /* setresgid32 */
+  [212]           = NR_CHOWN,     /* chown32 */
+  [213]           = NR_SETUID,    /* setuid32 */
+  [214]           = NR_SETGID,    /* setgid32 */
+  [221]           = NR_FCNTL,     /* fcntl64 */
   [238]           = NR_TKILL,
   [252]           = NR_EXIT_GROUP,
   [270]           = NR_TGKILL,
+  [288]           = NR_KEYCTL,
   [295]           = NR_OPENAT,
   [296]           = NR_MKDIRAT,
+  [298]           = NR_FCHOWNAT,
   [301]           = NR_UNLINKAT,
   [302]           = NR_RENAMEAT,
   [304]           = NR_SYMLINKAT,
+  [306]           = NR_FCHMODAT,
   [330]           = NR_DUP3,
+  [331]           = NR_PIPE2,
   [347]           = NR_PROCESS_VM_READV,
   [348]           = NR_PROCESS_VM_WRITEV,
   [350]           = NR_FINIT_MODULE,
   [353]           = NR_RENAMEAT2,
+  [354]           = NR_SECCOMP,
   [356]           = NR_MEMFD_CREATE,
+  [357]           = NR_BPF,
   [358]           = NR_EXECVEAT,
+  [361]           = NR_BIND,
   [362]           = NR_CONNECT,
   [364]           = NR_ACCEPT4,
+  [380]           = NR_PKEY_MPROTECT,
   [429]           = NR_MOVE_MOUNT,
   [435]           = NR_CLONE3,
   [437]           = NR_OPENAT2,
+  [452]           = NR_FCHMODAT2,
 };
 
 /*
@@ -96,6 +133,8 @@ static __always_inline u32 syscall__native_nr(struct task_struct *task,
     if (nr == NR_IA32_SOCKETCALL)
       switch ((u32)regs->bx)
       {
+      case SOCKETCALL_BIND:
+        return NR_BIND;
       case SOCKETCALL_CONNECT:
         return NR_CONNECT;
       case SOCKETCALL_ACCEPT:

@@ -22,6 +22,7 @@ package event
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -195,6 +196,32 @@ func TestParseParams(t *testing.T) {
 			absent: []string{params.LinkTarget},
 		},
 		{
+			name: "fchmodat2",
+			rec:  newRecord(Chmod, unix.SYS_FCHMODAT2, 0, "/usr/bin/x", int32(0o4755)),
+			want: map[string]string{params.FilePath: "/usr/bin/x", params.FileMode: "04755", params.SyscallID: "452"},
+		},
+		{
+			name: "chown of the user only",
+			rec:  newRecord(Chown, unix.SYS_LCHOWN, -1, "/tmp/x", uint32(0), uint32(math.MaxUint32)),
+			want: map[string]string{params.FilePath: "/tmp/x", params.FileUID: "0", params.FileGID: "-1", params.SyscallID: "94"},
+		},
+		{
+			name: "chroot",
+			rec:  newRecord(Chroot, unix.SYS_CHROOT, 0, "/srv"),
+			want: map[string]string{params.FilePath: "/srv"},
+		},
+		{
+			name: "pipe2",
+			rec:  newRecord(Pipe, unix.SYS_PIPE2, 0, "pipe:[42]", int32(3), int32(4), uint32(unix.O_CLOEXEC)),
+			want: map[string]string{params.FilePath: "pipe:[42]", params.ReadFD: "3", params.WriteFD: "4", params.FileFlags: "O_CLOEXEC"},
+		},
+		{
+			name:   "failed pipe",
+			rec:    newRecord(Pipe, unix.SYS_PIPE, -24, "", int32(-1), int32(-1), uint32(0)),
+			want:   map[string]string{params.Retval: "-24"},
+			absent: []string{params.FilePath, params.ReadFD, params.WriteFD, params.FileFlags},
+		},
+		{
 			name: "mount",
 			// the source is not a path, so it must not be altered
 			rec:   newRecord(Mount, unix.SYS_MOUNT, -1, "//server/share", "/mnt//x", "cifs", uint64(unix.MS_NOSUID|unix.MS_NODEV)),
@@ -286,6 +313,19 @@ func TestParseParams(t *testing.T) {
 			absent: []string{params.NetSIP, params.NetSport, params.NewFD, params.SockFlags},
 		},
 		{
+			// it accepts connections on all of them, so the address has a meaning
+			name:   "bind to all addresses",
+			rec:    newRecord(Bind, unix.SYS_BIND, 0, uint16(unix.AF_INET), v4(0, 0, 0, 0), uint16(4444), "", int32(3)),
+			want:   map[string]string{params.SockFamily: "AF_INET", params.NetSIP: "0.0.0.0", params.NetSport: "4444", params.FD: "3"},
+			absent: []string{params.SockPath},
+		},
+		{
+			name:   "bind to a path",
+			rec:    newRecord(Bind, unix.SYS_BIND, 0, uint16(unix.AF_UNIX), "/run/x.sock", int32(3)),
+			want:   map[string]string{params.SockFamily: "AF_UNIX", params.SockPath: "/run/x.sock", params.FD: "3"},
+			absent: []string{params.NetSIP, params.NetSport},
+		},
+		{
 			name: "DNS lookup",
 			rec:  dnsRecord(),
 			want: map[string]string{
@@ -329,6 +369,34 @@ func TestParseParams(t *testing.T) {
 			absent: []string{params.FilePath, params.FD},
 		},
 		{
+			name: "munmap",
+			rec:  newRecord(Munmap, unix.SYS_MUNMAP, 0, uint64(0x7f0000000000), uint64(4096)),
+			want: map[string]string{params.MemBaseAddress: "7f0000000000", params.MemRegionSize: "4096"},
+		},
+		{
+			name: "mprotect of a file",
+			rec: newRecord(Mprotect, unix.SYS_PKEY_MPROTECT, 0, "/lib/libc.so.6", uint64(0x7f0000000000), uint64(4096),
+				uint32(unix.PROT_READ|unix.PROT_EXEC), int32(unix.PROT_READ|unix.PROT_WRITE)),
+			want: map[string]string{
+				params.FilePath: "/lib/libc.so.6", params.MemBaseAddress: "7f0000000000", params.MemRegionSize: "4096",
+				params.MemProtect: "PROT_READ|PROT_EXEC", params.OldProtect: "PROT_READ|PROT_WRITE", params.SyscallID: "329",
+			},
+		},
+		{
+			name: "mprotect of inaccessible memory",
+			rec: newRecord(Mprotect, unix.SYS_MPROTECT, 0, "", uint64(0x1000), uint64(4096),
+				uint32(unix.PROT_READ), int32(unix.PROT_NONE)),
+			want:   map[string]string{params.MemProtect: "PROT_READ", params.OldProtect: "PROT_NONE"},
+			absent: []string{params.FilePath},
+		},
+		{
+			name: "rejected mprotect",
+			rec: newRecord(Mprotect, unix.SYS_MPROTECT, -22, "", uint64(1), uint64(4096),
+				uint32(unix.PROT_NONE), int32(-1)),
+			want:   map[string]string{params.MemBaseAddress: "1", params.MemProtect: "PROT_NONE"},
+			absent: []string{params.FilePath, params.OldProtect},
+		},
+		{
 			name: "process_vm_readv",
 			rec:  newRecord(ProcessVMRead, unix.SYS_PROCESS_VM_READV, 8, int32(99), uint64(0xdead), uint64(8)),
 			want: map[string]string{params.TargetProcessID: "99", params.MemBaseAddress: "dead", params.MemRegionSize: "8"},
@@ -352,6 +420,76 @@ func TestParseParams(t *testing.T) {
 			rec:    newRecord(InitModule, unix.SYS_INIT_MODULE, -8, "", "", "", uint32(0)),
 			want:   map[string]string{params.Retval: "-8"},
 			absent: []string{params.ModuleName, params.ModuleParams, params.FilePath, params.ModuleFlags},
+		},
+		{
+			name: "delete_module",
+			rec:  newRecord(DeleteModule, unix.SYS_DELETE_MODULE, 0, "dummy", uint32(unix.O_NONBLOCK|unix.O_TRUNC)),
+			want: map[string]string{params.ModuleName: "dummy", params.ModuleFlags: "O_TRUNC|O_NONBLOCK"},
+		},
+		{
+			name: "load of an eBPF program",
+			rec: newRecord(BPF, unix.SYS_BPF, 7, uint32(unix.BPF_PROG_LOAD), uint32(unix.BPF_PROG_TYPE_KPROBE), "handle_exec",
+				uint32(0), ""),
+			want: map[string]string{
+				params.BPFCmd: "BPF_PROG_LOAD", params.BPFProgType: "BPF_PROG_TYPE_KPROBE", params.BPFProgName: "handle_exec",
+			},
+			absent: []string{params.BPFMapType, params.BPFMapName},
+		},
+		{
+			name: "creation of an eBPF map",
+			rec: newRecord(BPF, unix.SYS_BPF, 8, uint32(unix.BPF_MAP_CREATE), uint32(0), "",
+				uint32(unix.BPF_MAP_TYPE_RINGBUF), "events"),
+			want: map[string]string{
+				params.BPFCmd: "BPF_MAP_CREATE", params.BPFMapType: "BPF_MAP_TYPE_RINGBUF", params.BPFMapName: "events",
+			},
+			absent: []string{params.BPFProgType, params.BPFProgName},
+		},
+		{
+			// all bits set stand for an identifier that stays the same, but no others
+			name: "setresuid",
+			rec:  newRecord(Setuid, unix.SYS_SETRESUID, 0, uint32(1000), uint32(0), uint32(math.MaxUint32-1)),
+			want: map[string]string{params.NewUID: "1000", params.NewEUID: "0", params.NewSUID: "4294967294", params.SyscallID: "117"},
+		},
+		{
+			name: "failed setregid",
+			rec:  newRecord(Setgid, unix.SYS_SETREGID, -1, uint32(math.MaxUint32), uint32(0), uint32(math.MaxUint32)),
+			want: map[string]string{params.NewGID: "-1", params.NewEGID: "0", params.NewSGID: "-1", params.SyscallID: "114"},
+		},
+		{
+			name: "setsid",
+			rec:  newRecord(Setsid, unix.SYS_SETSID, 4242),
+			want: map[string]string{params.Retval: "4242"},
+		},
+		{
+			name: "capset",
+			rec: newRecord(Capset, unix.SYS_CAPSET, 0, uint64(0),
+				uint64(1<<unix.CAP_NET_RAW|1<<unix.CAP_CHECKPOINT_RESTORE), uint64(1<<63)),
+			want: map[string]string{
+				params.CapEffective: "0", params.CapPermitted: "CAP_NET_RAW|CAP_CHECKPOINT_RESTORE",
+				params.CapInheritable: "0x8000000000000000",
+			},
+		},
+		{
+			name: "seccomp",
+			rec: newRecord(Seccomp, unix.SYS_SECCOMP, 3, uint32(unix.SECCOMP_SET_MODE_FILTER),
+				uint32(unix.SECCOMP_FILTER_FLAG_NEW_LISTENER)),
+			want: map[string]string{
+				params.SeccompOperation: "SECCOMP_SET_MODE_FILTER", params.SeccompFlags: "SECCOMP_FILTER_FLAG_NEW_LISTENER",
+			},
+		},
+		{
+			name:   "seccomp without flags",
+			rec:    newRecord(Seccomp, unix.SYS_SECCOMP, 0, uint32(unix.SECCOMP_SET_MODE_STRICT), uint32(0)),
+			want:   map[string]string{params.SeccompOperation: "SECCOMP_SET_MODE_STRICT"},
+			absent: []string{params.SeccompFlags},
+		},
+		{
+			name: "keyctl",
+			rec:  newRecord(Keyctl, unix.SYS_KEYCTL, 16, int32(unix.KEYCTL_READ), uint64(1), uint64(2), uint64(3), uint64(4)),
+			want: map[string]string{
+				params.KeyctlOperation: "KEYCTL_READ", params.KeyctlArg2: "1", params.KeyctlArg3: "2",
+				params.KeyctlArg4: "3", params.KeyctlArg5: "4",
+			},
 		},
 		{
 			// the sign of the target selects the scope of the signal
@@ -413,7 +551,7 @@ func TestParseRejectsInvalidRecords(t *testing.T) {
 	}
 	for _, typ := range AllTypes() {
 		err := (&Event{}).Parse(newRecord(typ, 0, 0).Decode(t), &ParamDecoder{}, ebpf.NewClock())
-		if typ == Exit || typ == ExitThread {
+		if typ == Exit || typ == ExitThread || typ == Setsid {
 			require.NoErrorf(t, err, "the header tells it all about %s", typ)
 			continue
 		}
@@ -512,6 +650,10 @@ func FuzzParse(f *testing.F) {
 	f.Add(newRecord(Connect, unix.SYS_CONNECT, 0, uint16(unix.AF_UNIX), "/run/x", int32(3)).Encode())
 	f.Add(newRecord(Accept, unix.SYS_ACCEPT, 4, uint16(unix.AF_INET), []byte{1, 2, 3, 4}, uint16(1), []byte{1, 2, 3, 4}, uint16(2), "", int32(3), uint32(0)).Encode())
 	f.Add(newRecord(Symlink, unix.SYS_SYMLINK, 0, "/tmp/sub/link", "../../etc/shadow", int32(4)).Encode())
+	f.Add(newRecord(Chown, unix.SYS_CHOWN, 0, "/tmp/x", uint32(0), uint32(math.MaxUint32)).Encode())
+	f.Add(newRecord(Mprotect, unix.SYS_MPROTECT, 0, "", uint64(4096), uint64(4096), uint32(5), int32(-1)).Encode())
+	f.Add(newRecord(Capset, unix.SYS_CAPSET, 0, uint64(1), uint64(math.MaxUint64), uint64(0)).Encode())
+	f.Add(newRecord(BPF, unix.SYS_BPF, 7, uint32(5), uint32(2), "prog", uint32(0), "").Encode())
 	clock := ebpf.NewClock()
 	f.Fuzz(func(_ *testing.T, b []byte) {
 		var rec ebpf.EventRecord

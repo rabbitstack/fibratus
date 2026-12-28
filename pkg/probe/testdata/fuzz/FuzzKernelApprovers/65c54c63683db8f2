@@ -1,5 +1,5 @@
 go test fuzz v1
-byte('\x02')
+uint16(42)
 byte('2')
 byte('W')
 string("443")

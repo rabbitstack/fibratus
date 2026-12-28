@@ -12,18 +12,18 @@ eventsource:
   # process state every other event is correlated against, so they cannot be
   # disabled.
 
-  # Collects openat, unlink, rename, mkdir, rmdir, symlink, mount, and dup. This is
-  # the highest-volume family by a wide margin on a busy host.
+  # Collects openat, unlink, rename, mkdir, rmdir, symlink, chmod, chown, chroot, mount,
+  # dup, and pipe. This is the highest-volume family by a wide margin on a busy host.
   enable-fileio: true
 
-  # Collects connect and accept.
+  # Collects connect, accept, and bind.
   enable-net: true
 
   # Collects dns, which reports the lookups of all processes along with the answers.
   # It requires the cgroup v2 hierarchy to be mounted.
   enable-dns: true
 
-  # Collects mmap, memfd_create, process_vm_read, and process_vm_write.
+  # Collects mmap, munmap, mprotect, memfd_create, process_vm_read, and process_vm_write.
   enable-mem: true
 
   # Drops events before they reach the aggregator, by event name or by the

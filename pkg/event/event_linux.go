@@ -70,6 +70,9 @@ func (e *Event) IsMapFile() bool {
 	return e.Type == Mmap && e.succeeded() && e.Params.Contains(params.FD)
 }
 
+// IsUnmap reports whether memory was unmapped.
+func (e *Event) IsUnmap() bool { return e.Type == Munmap && e.succeeded() }
+
 // succeeded reports whether the syscall did what it was asked to.
 func (e *Event) succeeded() bool { return e.Params.GetInt64ByName(params.Retval) >= 0 }
 
@@ -87,7 +90,7 @@ func (e *Event) IsDropped(_ bool) bool {
 // HasFile reports whether the event refers to a file. Files are mapped into
 // memory, and kernel modules are loaded from them.
 func (e *Event) HasFile() bool {
-	return e.Category() == File || e.Type == Mmap || e.Type == InitModule
+	return e.Category() == File || e.Type == Mmap || e.Type == Mprotect || e.Type == InitModule
 }
 
 // HasSocket reports whether the event may refer to a socket. The duplicated

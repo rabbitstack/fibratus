@@ -46,6 +46,18 @@ int BPF_PROG(security_path_unlink, const struct path *dir,
   return 0;
 }
 
+SEC("fentry/security_path_chmod")
+int BPF_PROG(security_path_chmod, const struct path *path)
+{
+  preempt__guard();
+  u32 nr = pending__syscall();
+
+  if (nr == NR_CHMOD || nr == NR_FCHMOD || nr == NR_FCHMODAT
+      || nr == NR_FCHMODAT2)
+    pending__keep_path(PENDING_PATH, path->mnt, path->dentry);
+  return 0;
+}
+
 SEC("fentry/security_path_rename")
 int BPF_PROG(security_path_rename, const struct path *old_dir,
              struct dentry *old_dentry, const struct path *new_dir,

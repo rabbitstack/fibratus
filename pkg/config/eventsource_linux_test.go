@@ -87,16 +87,18 @@ func TestEventSourceIsFieldEnabled(t *testing.T) {
 		// sources are the configurations with a single source that has the fields
 		sources []*EventSourceConfig
 	}{
-		{[]fields.Field{fields.PsName, fields.ModuleName, fields.ModuleParams, fields.FilePath, fields.FilePathStem, fields.FileName, fields.FileExtension},
+		{[]fields.Field{fields.PsName, fields.PsSetuidUID, fields.PsCapsetEffective, fields.PsSeccompFlags, fields.PsKeyctlOperation,
+			fields.ModuleName, fields.ModuleParams, fields.BPFCmd, fields.BPFProgName,
+			fields.FilePath, fields.FilePathStem, fields.FileName, fields.FileExtension},
 			[]*EventSourceConfig{none, fileIO, net, mem, dns}},
-		{[]fields.Field{fields.FilePathTarget, fields.FileDirFD, fields.FileFDTarget, fields.FileFlags, fields.FileMode, fields.MountTarget},
+		{[]fields.Field{fields.FilePathTarget, fields.FileDirFD, fields.FileFDTarget, fields.FileFlags, fields.FileMode, fields.FileUID, fields.FileGID, fields.MountTarget},
 			[]*EventSourceConfig{fileIO}},
 		{[]fields.Field{fields.FileFD}, []*EventSourceConfig{fileIO, mem}},
 		{[]fields.Field{fields.NetDIP, fields.NetDport, fields.NetSIP, fields.NetSport, fields.NetFamily},
 			[]*EventSourceConfig{fileIO, net, dns}},
 		{[]fields.Field{fields.NetFD}, []*EventSourceConfig{fileIO, net}},
 		{[]fields.Field{fields.NetUnixPath}, []*EventSourceConfig{net}},
-		{[]fields.Field{fields.MemBaseAddress, fields.MemMmapFD, fields.MemfdName}, []*EventSourceConfig{mem}},
+		{[]fields.Field{fields.MemBaseAddress, fields.MemProtectionOld, fields.MemMmapFD, fields.MemfdName}, []*EventSourceConfig{mem}},
 		{[]fields.Field{fields.DNSName, fields.DNSRcode}, []*EventSourceConfig{dns}},
 	}
 	for _, tt := range tests {

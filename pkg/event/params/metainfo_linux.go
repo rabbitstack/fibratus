@@ -36,6 +36,7 @@ const (
 	WireU64                          // unsigned 64-bit integer
 	WireI32                          // signed 32-bit integer
 	WireOptI32                       // signed 32-bit integer, negative if there is none
+	WireID                           // user or group identifier, which stays the same if all bits are set
 	WireString                       // NUL-terminated string, empty if there is none
 	WirePath                         // NUL-terminated path, empty if there is none
 	WireLinkTarget                   // NUL-terminated path, relative to the directory of the preceding path
@@ -205,6 +206,36 @@ var SymlinkDescriptor = slices.Concat(
 	},
 )
 
+var ChmodDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: FilePath, Type: Path, WireFormat: WirePath},
+		{Name: FileMode, Type: Flags32, WireFormat: WireOptI32, Format: formatFileMode},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+var ChownDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: FilePath, Type: Path, WireFormat: WirePath},
+		{Name: FileUID, Type: Int64, WireFormat: WireID},
+		{Name: FileGID, Type: Int64, WireFormat: WireID},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+var ChrootDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: FilePath, Type: Path, WireFormat: WirePath},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
 // MountDescriptor represents the parameters schema for mounts. The source and
 // the type are absent if an existing mount is altered.
 var MountDescriptor = slices.Concat(
@@ -234,6 +265,20 @@ var DupDescriptor = slices.Concat(
 		{Name: NetSIP, Type: IP, WireFormat: WireIP, Optional: true},
 		{Name: NetSport, Type: Port, WireFormat: WirePort, Optional: true},
 		{Name: NewFD, Type: Int64, FromRecord: newDescriptor},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+// PipeDescriptor represents the parameters schema for the creation of a pipe. The path
+// is the one its descriptors have in procfs. It is absent if there is no pipe.
+var PipeDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: FilePath, Type: Path, WireFormat: WirePath},
+		{Name: ReadFD, Type: Int64, WireFormat: WireOptI32},
+		{Name: WriteFD, Type: Int64, WireFormat: WireOptI32},
+		{Name: FileFlags, Type: Flags32, WireFormat: WireU32, Flags: OpenFlags, Optional: true},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},
@@ -290,6 +335,22 @@ var AcceptDescriptor = slices.Concat(
 	},
 )
 
+// BindDescriptor represents the parameters schema for the binding of a socket. The
+// source is the local endpoint. If the kernel is asked to pick the port, it is the one
+// that was picked.
+var BindDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: SockFamily, Type: Enum, WireFormat: WireFamily, Enum: SocketFamilies},
+		{Name: NetSIP, Type: IP, WireFormat: WireIP},
+		{Name: NetSport, Type: Port, WireFormat: WirePort},
+		{Name: SockPath, Type: Path, WireFormat: WireString},
+		{Name: FD, Type: Int64, WireFormat: WireOptI32},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
 // DNSDescriptor represents the parameters schema for DNS lookups. The destination is the
 // server. If it doesn't reply, there is no response code.
 var DNSDescriptor = slices.Concat(
@@ -321,6 +382,32 @@ var MmapDescriptor = slices.Concat(
 		{Name: MmapFlags, Type: Flags32, WireFormat: WireU32, Flags: MapFlags},
 		{Name: FD, Type: Int64, WireFormat: WireOptI32},
 		{Name: MmapOffset, Type: Uint64, WireFormat: WireU64},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+var MunmapDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: MemBaseAddress, Type: Address, WireFormat: WireU64},
+		{Name: MemRegionSize, Type: Uint64, WireFormat: WireU64},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+// MprotectDescriptor represents the parameters schema for changes of the memory
+// protection. The path is absent if no file is mapped there, and the old protection if
+// the kernel has rejected the arguments.
+var MprotectDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: FilePath, Type: Path, WireFormat: WirePath},
+		{Name: MemBaseAddress, Type: Address, WireFormat: WireU64},
+		{Name: MemRegionSize, Type: Uint64, WireFormat: WireU64},
+		{Name: MemProtect, Type: Flags32, WireFormat: WireU32, Flags: ProtectFlags},
+		{Name: OldProtect, Type: Flags32, WireFormat: WireOptI32, Flags: ProtectFlags},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},
@@ -368,6 +455,32 @@ var InitModuleDescriptor = slices.Concat(
 	},
 )
 
+var DeleteModuleDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: ModuleName, Type: String, WireFormat: WireString},
+		{Name: ModuleFlags, Type: Flags32, WireFormat: WireU32, Flags: OpenFlags, Optional: true},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+// BPFDescriptor represents the parameters schema for operations on eBPF objects. It
+// depends on the command whether they are about a program, a map or something else. A
+// link stands for the program it attaches.
+var BPFDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: BPFCmd, Type: Enum, WireFormat: WireU32, Enum: BPFCommands},
+		{Name: BPFProgType, Type: Enum, WireFormat: WireU32, Enum: BPFProgTypes, Optional: true},
+		{Name: BPFProgName, Type: String, WireFormat: WireString},
+		{Name: BPFMapType, Type: Enum, WireFormat: WireU32, Enum: BPFMapTypes, Optional: true},
+		{Name: BPFMapName, Type: String, WireFormat: WireString},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
 var KillDescriptor = slices.Concat(
 	SyscallCommonDescriptor,
 	[]ParamInfo{
@@ -398,6 +511,72 @@ var PrctlDescriptor = slices.Concat(
 		{Name: PrctlArg3, Type: Uint64, WireFormat: WireU64},
 		{Name: PrctlArg4, Type: Uint64, WireFormat: WireU64},
 		{Name: PrctlArg5, Type: Uint64, WireFormat: WireU64},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+var SetuidDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: NewUID, Type: Int64, WireFormat: WireID},
+		{Name: NewEUID, Type: Int64, WireFormat: WireID},
+		{Name: NewSUID, Type: Int64, WireFormat: WireID},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+var SetgidDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: NewGID, Type: Int64, WireFormat: WireID},
+		{Name: NewEGID, Type: Int64, WireFormat: WireID},
+		{Name: NewSGID, Type: Int64, WireFormat: WireID},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+// SetsidDescriptor represents the parameters schema for the start of a session. The
+// return value is its identifier.
+var SetsidDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+var CapsetDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: CapEffective, Type: Flags64, WireFormat: WireU64, Flags: Capabilities},
+		{Name: CapPermitted, Type: Flags64, WireFormat: WireU64, Flags: Capabilities},
+		{Name: CapInheritable, Type: Flags64, WireFormat: WireU64, Flags: Capabilities},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+var SeccompDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: SeccompOperation, Type: Enum, WireFormat: WireU32, Enum: SeccompOperations},
+		{Name: SeccompFlags, Type: Flags32, WireFormat: WireU32, Flags: SeccompFilterFlags, Optional: true},
+		{Name: Exe, Type: Path},
+		{Name: Cmdline, Type: String},
+	},
+)
+
+var KeyctlDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: KeyctlOperation, Type: Enum, WireFormat: WireI32, Enum: KeyctlOperations},
+		{Name: KeyctlArg2, Type: Uint64, WireFormat: WireU64},
+		{Name: KeyctlArg3, Type: Uint64, WireFormat: WireU64},
+		{Name: KeyctlArg4, Type: Uint64, WireFormat: WireU64},
+		{Name: KeyctlArg5, Type: Uint64, WireFormat: WireU64},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},

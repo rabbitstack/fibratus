@@ -22,6 +22,7 @@ package probe
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -98,6 +99,10 @@ func mapRecord(path string, prot, flags uint32) ebpftest.Record {
 	return syscallRecord(event.Mmap, 0x7f0000000000, path, uint64(0x7f0000000000), uint64(4096), prot, flags, int32(3), uint64(0))
 }
 
+func protectRecord(path string, prot uint32, old int32) ebpftest.Record {
+	return syscallRecord(event.Mprotect, 0, path, uint64(0x7f0000000000), uint64(4096), prot, old)
+}
+
 func signalRecord(signal int32) ebpftest.Record {
 	return syscallRecord(event.Kill, 0, int32(1), signal)
 }
@@ -108,6 +113,10 @@ func ptraceRecord(request int32) ebpftest.Record {
 
 func prctlRecord(option int32) ebpftest.Record {
 	return syscallRecord(event.Prctl, 0, option, uint64(0), uint64(0), uint64(0), uint64(0))
+}
+
+func bpfRecord(cmd uint32) ebpftest.Record {
+	return syscallRecord(event.BPF, 0, cmd, uint32(0), "", uint32(0), "")
 }
 
 // attributesOf returns the attributes that the programs check before they submit the
@@ -138,6 +147,8 @@ func attributesOf(r ebpftest.Record) approvertest.Event {
 	case event.Mmap:
 		evt[approver.FilePath] = r.Params[0]
 		evt[approver.MemProtection], evt[approver.MmapFlags] = uint64(r.Params[3].(uint32)), uint64(r.Params[4].(uint32))
+	case event.Mprotect:
+		evt[approver.FilePath], evt[approver.MemProtection] = r.Params[0], uint64(r.Params[3].(uint32))
 	case event.Connect, event.Accept:
 		family := r.Params[0].(uint16)
 		evt[approver.NetFamily] = int64(family)
@@ -154,6 +165,8 @@ func attributesOf(r ebpftest.Record) approvertest.Event {
 		evt[approver.PtraceRequest] = int64(r.Params[0].(int32))
 	case event.Prctl:
 		evt[approver.PrctlOption] = int64(r.Params[0].(int32))
+	case event.BPF:
+		evt[approver.BPFCmd] = int64(r.Params[0].(uint32))
 	}
 	return evt
 }
@@ -300,6 +313,12 @@ func TestKernelApprovers(t *testing.T) {
 		{"evt.name = 'mmap' and mem.mmap.flags in ('MAP_SHARED') and file.path endswith '.so'",
 			records{mapRecord("/a.so", 0, unix.MAP_SHARED|unix.MAP_FIXED)}, records{mapRecord("/a.so", 0, unix.MAP_PRIVATE), mapRecord("/a", 0, unix.MAP_SHARED)}},
 
+		{"evt.name = 'mprotect' and mem.protection in ('PROT_EXEC') and mem.protection.old in ('PROT_WRITE')",
+			records{protectRecord("", unix.PROT_READ|unix.PROT_EXEC, unix.PROT_READ|unix.PROT_WRITE)},
+			records{protectRecord("", unix.PROT_READ, unix.PROT_READ|unix.PROT_WRITE)}},
+		{"evt.name = 'mprotect' and file.name startswith 'libc'",
+			records{protectRecord("/lib/libc.so.6", unix.PROT_WRITE, unix.PROT_READ)}, records{protectRecord("", unix.PROT_WRITE, unix.PROT_READ)}},
+
 		{"evt.name = 'connect' and net.family in ('AF_INET', 'AF_INET6') and net.dport != 0",
 			records{connectRecord(unix.AF_INET, 443, 0, ""), connectRecord(unix.AF_INET6, 1, 0, "")},
 			records{connectRecord(unix.AF_INET, 0, 1, ""), connectRecord(unix.AF_UNIX, 0, 0, "/run/x")}},
@@ -314,6 +333,9 @@ func TestKernelApprovers(t *testing.T) {
 			records{ptraceRecord(unix.PTRACE_ATTACH), ptraceRecord(unix.PTRACE_SEIZE)}, records{ptraceRecord(unix.PTRACE_CONT), ptraceRecord(12345)}},
 		{"evt.name = 'prctl' and ps.prctl.option startswith 'PR_CAP'",
 			records{prctlRecord(unix.PR_CAPBSET_DROP), prctlRecord(unix.PR_CAP_AMBIENT)}, records{prctlRecord(unix.PR_SET_NAME)}},
+
+		{"evt.name = 'bpf' and bpf.cmd in ('BPF_PROG_LOAD', 'BPF_MAP_CREATE')",
+			records{bpfRecord(unix.BPF_PROG_LOAD), bpfRecord(unix.BPF_MAP_CREATE)}, records{bpfRecord(unix.BPF_MAP_LOOKUP_ELEM), bpfRecord(1000)}},
 
 		// all of the alternatives have to be reported, and a negation says nothing
 		{"evt.name = 'openat' and (file.path = '/a' or file.name = 'b')",
@@ -380,6 +402,44 @@ func TestApproverAttributes(t *testing.T) {
 			assert.True(t, p.Enum != nil || p.Flags != nil, "%s of %s has no names", attr.param, typ)
 		}
 	}
+}
+
+// The programs don't check an attribute without a table, so there have to be enough for
+// rules that make use of all attributes of all types.
+func TestApproverTablesSuffice(t *testing.T) {
+	caps := rules.DefaultApproverCaps().Events
+	var conditions []string
+	for typ, c := range caps {
+		cond := fmt.Sprintf("evt.name = '%s'", typ)
+		for _, key := range c.Keys[""] {
+			operand := "1"
+			if param := approverAttributes[key.Name].param; param != "" {
+				operand = firstName(paramOf(typ, param))
+			}
+			cond += " and " + comparison(key.Name, "=", operand)
+		}
+		conditions = append(conditions, cond)
+	}
+	table := newRuleTest(t, conditions...).table
+	for typ, c := range caps {
+		for _, key := range c.Keys[""] {
+			assert.NotZero(t, table.Filters[typ].Tables[approverAttributes[key.Name].Attribute], "%s of %s", key.Name, typ)
+		}
+	}
+}
+
+// paramOf returns the parameter from the schema of the event type.
+func paramOf(typ event.Type, name string) params.ParamInfo {
+	schema := event.GetTypeInfo(typ).Params
+	return schema[slices.IndexFunc(schema, func(p params.ParamInfo) bool { return p.Name == name })]
+}
+
+// firstName returns the name of the lowest value the parameter may have.
+func firstName(p params.ParamInfo) string {
+	if p.Flags != nil {
+		return p.Flags[0].Name
+	}
+	return p.Enum[slices.Min(slices.Collect(maps.Keys(p.Enum)))]
 }
 
 var (
@@ -493,8 +553,7 @@ func (g ruleGenerator) operand(typ event.Type, f fields.Field, op string) string
 		}
 		return g.text("*", "?", `\`)
 	}
-	schema := event.GetTypeInfo(typ).Params
-	name := g.nameOf(schema[slices.IndexFunc(schema, func(p params.ParamInfo) bool { return p.Name == param })])
+	name := g.nameOf(paramOf(typ, param))
 	if g.IntN(4) == 0 {
 		name = strings.ToLower(name)
 	}
@@ -531,10 +590,7 @@ func (g ruleGenerator) condition(typ event.Type) string {
 // record returns an event of the type.
 func (g ruleGenerator) record(typ event.Type) ebpftest.Record {
 	ret := pick[int64](g, 0, 1, 3, -2, -13)
-	param := func(name string) params.ParamInfo {
-		schema := event.GetTypeInfo(typ).Params
-		return schema[slices.IndexFunc(schema, func(p params.ParamInfo) bool { return p.Name == name })]
-	}
+	param := func(name string) params.ParamInfo { return paramOf(typ, name) }
 	family := func() uint16 {
 		return pick(g, unix.AF_INET, unix.AF_INET6, unix.AF_UNIX, 0, uint16(g.number(param(params.SockFamily))))
 	}
@@ -554,6 +610,8 @@ func (g ruleGenerator) record(typ event.Type) ebpftest.Record {
 		r = dupRecord(ret, g.path(0), family())
 	case event.Mmap:
 		r = mapRecord(g.path(0), g.number(param(params.MemProtect)), g.number(param(params.MmapFlags)))
+	case event.Mprotect:
+		r = protectRecord(g.path(0), g.number(param(params.MemProtect)), int32(g.number(param(params.OldProtect))))
 	case event.Connect:
 		r = connectRecord(family(), g.port(), g.port(), g.text())
 	case event.Accept:
@@ -564,6 +622,8 @@ func (g ruleGenerator) record(typ event.Type) ebpftest.Record {
 		r = ptraceRecord(int32(g.number(param(params.PtraceRequest))))
 	case event.Prctl:
 		r = prctlRecord(int32(g.number(param(params.PrctlOption))))
+	case event.BPF:
+		r = bpfRecord(g.number(param(params.BPFCmd)))
 	}
 	r.Header.Ret = ret
 	r.Header.Flags = 0
@@ -611,19 +671,23 @@ func TestKernelApproversKeepMatches(t *testing.T) {
 	assert.Greater(t, rejected, total/10)
 }
 
-// FuzzKernelApprovers checks a single comparison. The indexes choose the type of the
-// event, the field and the operator. All strings and numbers of the event are the same.
+// FuzzKernelApprovers checks a single comparison. The indexes choose the field and the
+// operator. All strings and numbers of the event are the same.
 func FuzzKernelApprovers(f *testing.F) {
-	f.Add(uint8(12), uint8(2), uint8(11), "/etc/*", "/etc/passwd", int64(0))
-	f.Add(uint8(5), uint8(4), uint8(12), "\u212a*\ns?", "/k\nS\xff", int64(3))
-	f.Add(uint8(12), uint8(1), uint8(5), "O_T", "/x", int64(0x410042))
-	f.Add(uint8(2), uint8(2), uint8(0), "443", "", int64(443))
-	f.Fuzz(func(t *testing.T, typ, field, op uint8, operand, text string, number int64) {
+	f.Add(uint16(event.Openat), uint8(2), uint8(11), "/etc/*", "/etc/passwd", int64(0))
+	f.Add(uint16(event.Rename), uint8(4), uint8(12), "\u212a*\ns?", "/k\nS\xff", int64(3))
+	f.Add(uint16(event.Openat), uint8(1), uint8(5), "O_T", "/x", int64(0x410042))
+	f.Add(uint16(event.Connect), uint8(2), uint8(0), "443", "", int64(443))
+	f.Add(uint16(event.Mprotect), uint8(1), uint8(3), "PROT_EXEC", "/x", int64(5))
+	f.Add(uint16(event.BPF), uint8(1), uint8(5), "BPF_PROG_", "", int64(5))
+	f.Fuzz(func(t *testing.T, typ uint16, field, op uint8, operand, text string, number int64) {
 		if strings.Contains(text, "\x00") || len(text) > 4096 || len(operand) > 200 {
 			t.Skip()
 		}
-		types := approverTypes()
-		evtType := types[int(typ)%len(types)]
+		evtType, types := event.Type(typ), approverTypes()
+		if !slices.Contains(types, evtType) {
+			evtType = types[int(typ)%len(types)]
+		}
 		keys := rules.DefaultApproverCaps().Events[evtType].Keys[""]
 		key := keys[int(field)%len(keys)].Name
 		operators := operatorsOf(key)

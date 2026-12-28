@@ -27,7 +27,7 @@ const (
 	numberTables = 32
 	numberRanges = 128
 
-	flagTables = 4
+	flagTables = 8
 
 	stringTables  = 16
 	stringSlots   = 2 // conditions an approver can put on the same string

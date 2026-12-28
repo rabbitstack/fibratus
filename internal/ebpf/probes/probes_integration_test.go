@@ -418,14 +418,46 @@ func BenchmarkSyscallOverhead(b *testing.B) {
 		{"rejected-by-path", approvers(path("*/passwd"))},
 		{"rejected-by-flags", map[uint16][]approver.Approver{unix.SYS_OPENAT: {{flags}}}},
 	} {
-		b.Run(bb.name, func(b *testing.B) {
-			handler := ebpf.RingBufferOptions{RecordHandler: func(*ebpf.EventRecord) error { return nil }}
-			m := startManager(b, handler)
-			require.NoError(b, Enable(m, bb.events))
-			run(b)
-			stats, err := m.Stats()
-			require.NoError(b, err)
-			assert.Zero(b, stats.Lost())
-		})
+		b.Run(bb.name, func(b *testing.B) { benchmarkAttached(b, bb.events, run) })
 	}
+}
+
+// The dynamic loader changes the protection of memory several times per execution, so
+// calls that no rule asks for have to be cheap.
+func BenchmarkMprotectOverhead(b *testing.B) {
+	page, err := unix.Mmap(-1, 0, unix.Getpagesize(), unix.PROT_READ, unix.MAP_PRIVATE|unix.MAP_ANON)
+	require.NoError(b, err)
+	b.Cleanup(func() { assert.NoError(b, unix.Munmap(page)) })
+	run := func(b *testing.B) {
+		for b.Loop() {
+			_, _, _ = syscall.RawSyscall(unix.SYS_MPROTECT, uintptr(unsafe.Pointer(&page[0])), uintptr(len(page)), unix.PROT_READ)
+		}
+	}
+	var executable approver.Flags
+	executable.Accept(0, unix.PROT_EXEC)
+	protection := approver.Condition{Attribute: approver.MemProtection, Values: executable}
+
+	b.Run("detached", run)
+	for _, bb := range []struct {
+		name   string
+		events map[uint16][]approver.Approver
+	}{
+		{"attached", withoutApprovers(unix.SYS_KILL)},
+		{"reported", withoutApprovers(unix.SYS_MPROTECT)},
+		{"rejected", map[uint16][]approver.Approver{unix.SYS_MPROTECT: {{protection}}}},
+	} {
+		b.Run(bb.name, func(b *testing.B) { benchmarkAttached(b, bb.events, run) })
+	}
+}
+
+// benchmarkAttached runs the benchmark while the given events are collected.
+func benchmarkAttached(b *testing.B, events map[uint16][]approver.Approver, run func(*testing.B)) {
+	b.Helper()
+	handler := ebpf.RingBufferOptions{RecordHandler: func(*ebpf.EventRecord) error { return nil }}
+	m := startManager(b, handler)
+	require.NoError(b, Enable(m, events))
+	run(b)
+	stats, err := m.Stats()
+	require.NoError(b, err)
+	assert.Zero(b, stats.Lost())
 }

@@ -60,9 +60,13 @@ const (
 	// event.
 	Unknown        Type = 0
 	Mmap           Type = unix.SYS_MMAP
+	Mprotect       Type = unix.SYS_MPROTECT
+	Munmap         Type = unix.SYS_MUNMAP
+	Pipe           Type = unix.SYS_PIPE
 	Connect        Type = unix.SYS_CONNECT
 	Accept         Type = unix.SYS_ACCEPT
 	Dup            Type = unix.SYS_DUP
+	Bind           Type = unix.SYS_BIND
 	Clone          Type = unix.SYS_CLONE
 	Execve         Type = unix.SYS_EXECVE
 	ExitThread     Type = unix.SYS_EXIT
@@ -73,15 +77,26 @@ const (
 	Rmdir          Type = unix.SYS_RMDIR
 	Unlink         Type = unix.SYS_UNLINK
 	Symlink        Type = unix.SYS_SYMLINK
+	Chmod          Type = unix.SYS_CHMOD
+	Chown          Type = unix.SYS_CHOWN
 	Ptrace         Type = unix.SYS_PTRACE
+	Setuid         Type = unix.SYS_SETUID
+	Setgid         Type = unix.SYS_SETGID
+	Setsid         Type = unix.SYS_SETSID
+	Capset         Type = unix.SYS_CAPSET
 	Prctl          Type = unix.SYS_PRCTL
+	Chroot         Type = unix.SYS_CHROOT
 	Mount          Type = unix.SYS_MOUNT
 	InitModule     Type = unix.SYS_INIT_MODULE
+	DeleteModule   Type = unix.SYS_DELETE_MODULE
 	Exit           Type = unix.SYS_EXIT_GROUP
+	Keyctl         Type = unix.SYS_KEYCTL
 	Openat         Type = unix.SYS_OPENAT
 	ProcessVMRead  Type = unix.SYS_PROCESS_VM_READV
 	ProcessVMWrite Type = unix.SYS_PROCESS_VM_WRITEV
+	Seccomp        Type = unix.SYS_SECCOMP
 	MemfdCreate    Type = unix.SYS_MEMFD_CREATE
+	BPF            Type = unix.SYS_BPF
 
 	// DNSLookup is not tied to a syscall, because there are many ways to send and
 	// receive the messages.

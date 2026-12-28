@@ -46,6 +46,10 @@ func TestLinuxApprovers(t *testing.T) {
 			"mkdir: (file.path = '/a'); rmdir: (file.path = '/a')"},
 		{"alternatives", []string{"evt.name = 'kill' and (ps.signal = 'SIGKILL' or ps.signal = 'SIGSTOP')"},
 			"kill: (ps.signal = 'SIGKILL') or (ps.signal = 'SIGSTOP')"},
+		{"protection of memory", []string{"evt.name = 'mprotect' and mem.protection in ('PROT_EXEC') and mem.protection.old in ('PROT_WRITE')"},
+			"mprotect: (mem.protection in ('PROT_EXEC'))"},
+		{"command", []string{"evt.name = 'bpf' and bpf.cmd = 'BPF_PROG_LOAD' and bpf.prog.type = 'BPF_PROG_TYPE_KPROBE'"},
+			"bpf: (bpf.cmd = 'BPF_PROG_LOAD')"},
 		{"several rules", []string{"evt.name = 'ptrace' and ps.ptrace.request = 'PTRACE_ATTACH'", "evt.name = 'ptrace' and ps.ptrace.request = 'PTRACE_SEIZE'"},
 			"ptrace: (ps.ptrace.request = 'PTRACE_ATTACH') or (ps.ptrace.request = 'PTRACE_SEIZE')"},
 		{"steps of a sequence", []string{"sequence maxspan 1m by ps.uuid |evt.name = 'symlink' and file.path.target = '/a'| |evt.name = 'dup' and file.fd.target = 0|"},
@@ -54,6 +58,7 @@ func TestLinuxApprovers(t *testing.T) {
 			"rename: (file.path = '/a')"},
 		{"nothing to check", []string{"evt.name = 'mmap' and mem.protection in ('PROT_EXEC')", "evt.name = 'mmap' and ps.exe = '/b'"}, "mmap: all"},
 		{"process events", []string{"evt.name in ('execve', 'clone', 'exit') and evt.retval = 0"}, ""},
+		{"rare events", []string{"evt.name in ('chmod', 'setuid', 'delete_module') and evt.retval = 0"}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

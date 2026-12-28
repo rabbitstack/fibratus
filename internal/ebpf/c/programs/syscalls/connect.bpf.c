@@ -18,19 +18,13 @@ static __always_inline void connect__addr(union sockaddr_any *addr, u64 ptr,
   u32 key                  = bpf_get_current_pid_tgid();
   union sockaddr_any *kept = bpf_map_lookup_elem(&pending_addrs, &key);
 
-  if (kept)
+  if (!kept)
   {
-    *addr = *kept;
-    bpf_map_delete_elem(&pending_addrs, &key);
+    sock__read_addr(addr, ptr, len);
     return;
   }
-
-  __builtin_memset(addr, 0, sizeof(*addr));
-  if (len > sizeof(*addr))
-    len = sizeof(*addr);
-  barrier_var(len);
-  if (ptr && len <= sizeof(*addr))
-    bpf_probe_read_user(addr, len, (const void *)ptr);
+  *addr = *kept;
+  bpf_map_delete_elem(&pending_addrs, &key);
 }
 
 /* int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) */
@@ -53,19 +47,8 @@ SYSCALL_EXIT(connect, NR_CONNECT)
 
   family = sk ? sock__endpoints(sk, &local, &remote) : addr.family;
   /* the socket has no peer after a failed attempt */
-  if (!remote.port && addr.family == family)
-  {
-    if (family == AF_INET)
-    {
-      remote.addr.in6_u.u6_addr32[0] = addr.in.sin_addr.s_addr;
-      remote.port                    = bpf_ntohs(addr.in.sin_port);
-    }
-    else if (family == AF_INET6)
-    {
-      remote.addr = addr.in6.sin6_addr;
-      remote.port = bpf_ntohs(addr.in6.sin6_port);
-    }
-  }
+  if (!remote.port)
+    sock__parse_addr(&addr, family, &remote);
   if (!approval__check_number(&approval, ATTR_NET_FAMILY, family)
       || !approval__check_number(&approval, ATTR_NET_DPORT, remote.port)
       || !approval__check_number(&approval, ATTR_NET_SPORT, local.port))

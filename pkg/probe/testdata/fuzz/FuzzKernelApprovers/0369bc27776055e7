@@ -1,5 +1,5 @@
 go test fuzz v1
-byte('9')
+uint16(82)
 byte('\n')
 byte('\v')
 string("*")

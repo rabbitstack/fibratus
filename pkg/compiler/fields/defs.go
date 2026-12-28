@@ -125,6 +125,30 @@ const (
 	PsPtraceRequest Field = "ps.ptrace.request"
 	// PsPrctlOption represents the prctl option
 	PsPrctlOption Field = "ps.prctl.option"
+	// PsSetuidUID represents the real user identifier set by setuid
+	PsSetuidUID Field = "ps.setuid.uid"
+	// PsSetuidEUID represents the effective user identifier set by setuid
+	PsSetuidEUID Field = "ps.setuid.euid"
+	// PsSetuidSUID represents the saved user identifier set by setuid
+	PsSetuidSUID Field = "ps.setuid.suid"
+	// PsSetgidGID represents the real group identifier set by setgid
+	PsSetgidGID Field = "ps.setgid.gid"
+	// PsSetgidEGID represents the effective group identifier set by setgid
+	PsSetgidEGID Field = "ps.setgid.egid"
+	// PsSetgidSGID represents the saved group identifier set by setgid
+	PsSetgidSGID Field = "ps.setgid.sgid"
+	// PsCapsetEffective represents the effective capabilities set by capset
+	PsCapsetEffective Field = "ps.capset.effective"
+	// PsCapsetPermitted represents the permitted capabilities set by capset
+	PsCapsetPermitted Field = "ps.capset.permitted"
+	// PsCapsetInheritable represents the inheritable capabilities set by capset
+	PsCapsetInheritable Field = "ps.capset.inheritable"
+	// PsSeccompOperation represents the seccomp operation
+	PsSeccompOperation Field = "ps.seccomp.operation"
+	// PsSeccompFlags represents the seccomp flags
+	PsSeccompFlags Field = "ps.seccomp.flags"
+	// PsKeyctlOperation represents the keyctl operation
+	PsKeyctlOperation Field = "ps.keyctl.operation"
 	// PsCloneFlags represents the clone flags
 	PsCloneFlags Field = "ps.clone_flags"
 	// PsTokenIntegrityLevel represents the field that indicates the current process integrity level
@@ -427,8 +451,12 @@ const (
 	FileFDTarget Field = "file.fd.target"
 	// FileFlags represents the flags of the file operation
 	FileFlags Field = "file.flags"
-	// FileMode represents the permissions of the file or directory to create
+	// FileMode represents the permissions that a file or directory gets
 	FileMode Field = "file.mode"
+	// FileUID represents the user who becomes the owner of the file
+	FileUID Field = "file.uid"
+	// FileGID represents the group that becomes the owner of the file
+	FileGID Field = "file.gid"
 	// FileOperation represents the file operation (e.g. create)
 	FileOperation Field = "file.operation"
 	// FileShareMask represents the file share mask
@@ -617,6 +645,17 @@ const (
 	// ModuleParams represents the parameters a kernel module is loaded with
 	ModuleParams Field = "module.params"
 
+	// BPFCmd represents the bpf command
+	BPFCmd Field = "bpf.cmd"
+	// BPFProgType represents the type of the eBPF program
+	BPFProgType Field = "bpf.prog.type"
+	// BPFProgName represents the name of the eBPF program
+	BPFProgName Field = "bpf.prog.name"
+	// BPFMapType represents the type of the eBPF map
+	BPFMapType Field = "bpf.map.type"
+	// BPFMapName represents the name of the eBPF map
+	BPFMapName Field = "bpf.map.name"
+
 	// MountSource represents the device, the directory or whatever else is mounted
 	MountSource Field = "mount.source"
 	// MountTarget represents the directory the source is mounted on
@@ -641,6 +680,8 @@ const (
 	MemProtection Field = "mem.protection"
 	// MemProtectionMask identifies the field that represents the memory protection in mask notation
 	MemProtectionMask Field = "mem.protection.mask"
+	// MemProtectionOld represents the memory protection before mprotect changed it
+	MemProtectionOld Field = "mem.protection.old"
 	// MemMmapFlags represents the mmap flags
 	MemMmapFlags Field = "mem.mmap.flags"
 	// MemMmapFD represents the file descriptor backing a mapping

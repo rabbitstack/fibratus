@@ -366,6 +366,40 @@ struct
   __type(value, struct pending_mount);
 } pending_mounts __weak SEC(".maps");
 
+#define MAX_PENDING_OWNERS 256
+
+/* The identifiers are the ones of the host. */
+struct pending_owner
+{
+  u32 uid;
+  u32 gid;
+};
+
+struct
+{
+  __uint(type, BPF_MAP_TYPE_HASH);
+  __uint(max_entries, MAX_PENDING_OWNERS);
+  __type(key, u32);
+  __type(value, struct pending_owner);
+} pending_owners __weak SEC(".maps");
+
+#define MAX_PENDING_REGIONS 1024
+
+struct pending_region
+{
+  u64 file;    /* where the kernel keeps the mapped file, or zero */
+  u32 protect; /* PROT_* */
+  u32 pad;
+};
+
+struct
+{
+  __uint(type, BPF_MAP_TYPE_HASH);
+  __uint(max_entries, MAX_PENDING_REGIONS);
+  __type(key, u32);
+  __type(value, struct pending_region);
+} pending_regions __weak SEC(".maps");
+
 /* == DNS lookups ======================================================== */
 
 /*

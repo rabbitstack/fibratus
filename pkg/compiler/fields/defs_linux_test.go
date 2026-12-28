@@ -57,6 +57,11 @@ func TestFields(t *testing.T) {
 	require.Equal(t, params.Slice, MemProtection.Type())
 	require.Equal(t, params.String, PsSignal.Type())
 	require.Equal(t, params.String, MountTarget.Type())
+	require.Equal(t, params.Int64, PsSetuidEUID.Type())
+	require.Equal(t, params.Int64, FileUID.Type())
+	require.Equal(t, params.Slice, PsCapsetEffective.Type())
+	require.Equal(t, params.Slice, MemProtectionOld.Type())
+	require.Equal(t, params.String, BPFCmd.Type())
 }
 
 func TestExcludesWindowsOnlyFields(t *testing.T) {

@@ -1,5 +1,5 @@
 go test fuzz v1
-byte('|')
+uint16(84)
 byte('\b')
 byte('&')
 string("?")

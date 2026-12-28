@@ -80,6 +80,7 @@ var approverAttributes = map[fields.Field]approverAttribute{
 	fields.PsSignal:        {approver.Signal, params.Signal},
 	fields.PsPtraceRequest: {approver.PtraceRequest, params.PtraceRequest},
 	fields.PsPrctlOption:   {approver.PrctlOption, params.PrctlOption},
+	fields.BPFCmd:          {approver.BPFCmd, params.BPFCmd},
 	fields.FileFlags:       {approver.FileFlags, params.FileFlags},
 	fields.MemProtection:   {approver.MemProtection, params.MemProtect},
 	fields.MemMmapFlags:    {approver.MmapFlags, params.MmapFlags},

@@ -22,6 +22,7 @@ package probe
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"math/rand/v2"
 	"path"
@@ -276,7 +277,10 @@ func TestEnabledTypes(t *testing.T) {
 		cfg.EventSource.ExcludedEvents = []string{"prctl", "execve"}
 		cfg.EventSource.Init()
 		p, _ := newTestProbe(t, cfg)
-		want := []event.Type{event.Exit, event.Clone, event.Kill, event.Ptrace, event.InitModule, event.DNSLookup}
+		want := []event.Type{
+			event.Exit, event.Clone, event.Kill, event.Ptrace, event.InitModule, event.DeleteModule, event.BPF, event.DNSLookup,
+			event.Setuid, event.Setgid, event.Setsid, event.Capset, event.Seccomp, event.Keyctl,
+		}
 		assert.ElementsMatch(t, want, enabled(p))
 	})
 
@@ -471,6 +475,29 @@ func TestIdentityFollowsMainThread(t *testing.T) {
 
 // A lookup is reported when the reply arrives. In the meantime, the process may have
 // executed another program, changed its credentials or exited.
+// It is the former user who changes to another one.
+func TestChangeOfUser(t *testing.T) {
+	p, f := newTestProbe(t, testConfig())
+	h := &recorder{}
+	p.AddEventHandler(h)
+	f.baseline = []ebpftest.Record{procRecord(testPID, 1, second, "su", "/bin/su", "/", "su")}
+
+	setgid := newRecord(event.Setgid, testPID, 1, second, "su", uint32(100), uint32(100), uint32(100))
+	setgid.Task.GID = 100
+	setuid := newRecord(event.Setuid, testPID, 1, second, "su", uint32(1000), uint32(1000), uint32(1000))
+	setuid.Task.UID, setuid.Task.GID = 1000, 100
+	kill := killRecord(testPID, second, "su")
+	kill.Task = setuid.Task
+
+	run(t, p, f, setgid, setuid, kill)
+
+	var got []string
+	for _, evt := range h.all() {
+		got = append(got, fmt.Sprintf("%s by %d:%d", evt.Type, evt.PS.UID, evt.PS.GID))
+	}
+	assert.Equal(t, []string{"setgid by 0:0", "setuid by 0:100", "kill by 1000:100"}, got)
+}
+
 func TestLateLookup(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	h := &recorder{}
@@ -522,6 +549,32 @@ func TestMmapState(t *testing.T) {
 	proc := find(t, p, testPID)
 	assert.Equal(t, []pstypes.Mmap{{BaseAddress: 0x1000, Size: 20, Protection: unix.PROT_READ, Type: "file", File: "/lib/c.so"}}, proc.Mmaps)
 	assert.Len(t, find(t, p, testPID+1).Mmaps, 1, "the child inherits the address space")
+}
+
+func TestMunmapState(t *testing.T) {
+	munmapRecord := func(ret int64, addr, size uint64) ebpftest.Record {
+		r := newRecord(event.Munmap, testPID, 1, second, "app", addr, size)
+		r.Header.Ret = ret
+		return r
+	}
+	p, f := newTestProbe(t, testConfig())
+	h := &recorder{}
+	p.AddEventHandler(h)
+	run(t, p, f,
+		forkRecord(testPID, 1, second, "app"),
+		mmapRecord(testPID, 0x1000, 0x1000, 3, unix.MAP_PRIVATE, "/lib/a.so"),
+		mmapRecord(testPID, 0x2000, 0x1000, 3, unix.MAP_PRIVATE, "/lib/b.so"),
+		forkRecord(testPID+1, testPID, 2*second, "app"),
+		munmapRecord(-int64(unix.EINVAL), 0x1000, 0x1000),
+		munmapRecord(0, 0x1000, 0x1000),
+	)
+
+	events := h.all()
+	require.Len(t, events, 6)
+	assert.Len(t, events[4].PS.Mmaps, 2)
+	assert.Len(t, events[5].PS.Mmaps, 1)
+	assert.Equal(t, "/lib/b.so", find(t, p, testPID).Mmaps[0].File)
+	assert.Len(t, find(t, p, testPID+1).Mmaps, 2, "the child has an address space of its own")
 }
 
 // Threads dying concurrently may both report the exit of their process.
@@ -766,6 +819,9 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 		return &done.proc, done.rec
 	}
 	proc.uid, proc.uidAt, proc.uidUnsure = uint32(k.rnd.IntN(3)), k.now, false
+	if k.rnd.IntN(2) == 0 {
+		return proc, k.record(proc, event.Setuid, proc.uid, proc.uid, proc.uid)
+	}
 	return proc, k.record(proc, event.Kill, int32(1), int32(0))
 }
 
@@ -962,7 +1018,7 @@ func TestStateConvergesAfterLoss(t *testing.T) {
 					return
 				}
 				require.Truef(t, proc.ran(evt.PS), "%s at %d blames %s", evt.Type, k.now, evt.PS.Exe)
-				if evt.Type != event.DNSLookup {
+				if evt.Type != event.DNSLookup && evt.Type != event.Setuid {
 					require.Emptyf(t, k.diff(proc, evt.PS), "%s at %d", evt.Type, k.now)
 				}
 				k.verify(t, p)

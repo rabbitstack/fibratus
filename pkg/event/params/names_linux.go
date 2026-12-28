@@ -45,10 +45,14 @@ const (
 	FileNewPath = "file_new_path"
 	// LinkTarget is the path a symbolic link points to.
 	LinkTarget = "link_target"
-	// FileFlags is the flags bitmask supplied to openat, renameat2 or dup3.
+	// FileFlags is the flags bitmask supplied to openat, renameat2, dup3 or pipe2.
 	FileFlags = "file_flags"
-	// FileMode holds the permissions of the file or directory to create.
+	// FileMode holds the permissions that a file or directory gets.
 	FileMode = "file_mode"
+	// FileUID is the user who owns the file, or -1 if the user stays the same.
+	FileUID = "file_uid"
+	// FileGID is the group that owns the file, or -1 if the group stays the same.
+	FileGID = "file_gid"
 	// MountSource is the device, the directory or whatever else is mounted.
 	MountSource = "mount_source"
 	// MountTarget is the directory the source is mounted on.
@@ -61,6 +65,10 @@ const (
 	FD = "fd"
 	// NewFD is the file descriptor returned by accept or dup.
 	NewFD = "new_fd"
+	// ReadFD is the file descriptor of the end of a pipe that is read from.
+	ReadFD = "read_fd"
+	// WriteFD is the file descriptor of the end of a pipe that is written to.
+	WriteFD = "write_fd"
 	// SockFamily is the socket address family (AF_INET, AF_INET6, AF_UNIX).
 	SockFamily = "sock_family"
 	// SockFlags is the flags bitmask supplied to accept4.
@@ -74,6 +82,9 @@ const (
 	MmapFlags = "mmap_flags"
 	// MmapOffset is the file offset of a memory mapping.
 	MmapOffset = "mmap_offset"
+	// OldProtect is the protection the memory had before mprotect. If the region spans
+	// several mappings, it has the rights of all of them.
+	OldProtect = "old_protect"
 	// MemfdName is the name of an anonymous file that lives in memory.
 	MemfdName = "memfd_name"
 	// MemfdFlags is the flags bitmask supplied to memfd_create.
@@ -82,8 +93,18 @@ const (
 	ModuleName = "module_name"
 	// ModuleParams holds the parameters a kernel module is loaded with.
 	ModuleParams = "module_params"
-	// ModuleFlags is the flags bitmask supplied to finit_module.
+	// ModuleFlags is the flags bitmask supplied to finit_module or delete_module.
 	ModuleFlags = "module_flags"
+	// BPFCmd is the command supplied to bpf.
+	BPFCmd = "bpf_cmd"
+	// BPFProgType is the type of an eBPF program.
+	BPFProgType = "bpf_prog_type"
+	// BPFProgName is the name of an eBPF program.
+	BPFProgName = "bpf_prog_name"
+	// BPFMapType is the type of an eBPF map.
+	BPFMapType = "bpf_map_type"
+	// BPFMapName is the name of an eBPF map.
+	BPFMapName = "bpf_map_name"
 	// Signal is a POSIX signal number.
 	Signal = "signal"
 	// PtraceRequest is the ptrace request code.
@@ -100,6 +121,33 @@ const (
 	PrctlArg3 = "prctl_arg3"
 	PrctlArg4 = "prctl_arg4"
 	PrctlArg5 = "prctl_arg5"
+	// NewUID, NewEUID and NewSUID are the real, effective and saved user identifiers
+	// that a process ends up with. If the syscall fails, they are the ones it asked
+	// for, or -1 for those it wanted to keep.
+	NewUID  = "new_uid"
+	NewEUID = "new_euid"
+	NewSUID = "new_suid"
+	// NewGID, NewEGID and NewSGID are the same for the group.
+	NewGID  = "new_gid"
+	NewEGID = "new_egid"
+	NewSGID = "new_sgid"
+	// CapEffective, CapPermitted and CapInheritable are the sets of capabilities that a
+	// thread ends up with, or the ones it asked for if capset fails.
+	CapEffective   = "cap_effective"
+	CapPermitted   = "cap_permitted"
+	CapInheritable = "cap_inheritable"
+	// SeccompOperation is the operation supplied to seccomp.
+	SeccompOperation = "seccomp_operation"
+	// SeccompFlags is the flags bitmask supplied to seccomp.
+	SeccompFlags = "seccomp_flags"
+	// KeyctlOperation is the operation supplied to keyctl.
+	KeyctlOperation = "keyctl_operation"
+	// KeyctlArg2 to KeyctlArg5 are the keyctl arguments. Their meaning depends on the
+	// operation.
+	KeyctlArg2 = "keyctl_arg2"
+	KeyctlArg3 = "keyctl_arg3"
+	KeyctlArg4 = "keyctl_arg4"
+	KeyctlArg5 = "keyctl_arg5"
 	// Truncated tells if some parameters are incomplete, either because they
 	// exceeded the size limit or because their memory was not readable.
 	Truncated = "truncated"

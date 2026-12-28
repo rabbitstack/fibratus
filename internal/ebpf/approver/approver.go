@@ -50,6 +50,7 @@ const (
 	Signal                         // signal sent to a process
 	PtraceRequest                  // request made through ptrace
 	PrctlOption                    // operation of prctl
+	BPFCmd                         // command of bpf
 
 	// These attributes take Flags.
 

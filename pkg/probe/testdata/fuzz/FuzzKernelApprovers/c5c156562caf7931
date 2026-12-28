@@ -1,5 +1,5 @@
 go test fuzz v1
-byte('>')
+uint16(101)
 byte('C')
 byte('\x06')
 string("P")

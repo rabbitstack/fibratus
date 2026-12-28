@@ -1,5 +1,5 @@
 go test fuzz v1
-byte('û')
+uint16(62)
 byte('\u008a')
 byte('<')
 string("0")

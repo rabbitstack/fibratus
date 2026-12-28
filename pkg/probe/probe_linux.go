@@ -227,13 +227,15 @@ func (p *Probe) enabledTypes(rs *rules.RuleSet) (enabled, missing []event.Type) 
 		var disabled bool
 		switch t {
 		case event.Openat, event.Unlink, event.Rename, event.Mkdir, event.Rmdir,
-			event.Symlink, event.Mount, event.Dup:
+			event.Symlink, event.Chmod, event.Chown, event.Chroot, event.Mount, event.Dup,
+			event.Pipe:
 			disabled = !cfg.EnableFileIOEvents
-		case event.Connect, event.Accept:
+		case event.Connect, event.Accept, event.Bind:
 			disabled = !cfg.EnableNetEvents
 		case event.DNSLookup:
 			disabled = p.dnsCgroup == ""
-		case event.Mmap, event.MemfdCreate, event.ProcessVMRead, event.ProcessVMWrite:
+		case event.Mmap, event.Munmap, event.Mprotect, event.MemfdCreate,
+			event.ProcessVMRead, event.ProcessVMWrite:
 			disabled = !cfg.EnableMemEvents
 		}
 		wanted := !cfg.HasDropType(t)
@@ -561,6 +563,9 @@ func (p *Probe) updateState(evt *event.Event) bool {
 		p.psnap.Put(evt.PS)
 	case evt.IsMapFile():
 		evt.PS = p.psnap.AddMmap(evt.PS, p.mapper.Mmap(evt))
+	case evt.IsUnmap():
+		addr, size := evt.GetParamAsUint64(params.MemBaseAddress), evt.GetParamAsUint64(params.MemRegionSize)
+		evt.PS = p.psnap.RemoveMmaps(evt.PS, addr, size)
 	}
 	return true
 }
@@ -589,9 +594,13 @@ func (p *Probe) findProcess(evt *event.Event) *pstypes.PS {
 	uid, gid := evt.Params.GetUint32ByName(params.UID), evt.Params.GetUint32ByName(params.GID)
 	// the credentials belong to threads, and the main one stands for the process
 	if evt.Tid == evt.PID && (proc.UID != uid || proc.GID != gid) {
-		proc = proc.Clone()
-		proc.SetUser(uid, gid)
-		p.psnap.Put(proc)
+		changed := proc.Clone()
+		changed.SetUser(uid, gid)
+		p.psnap.Put(changed)
+		// it is the former user who changes to another one
+		if evt.Type != event.Setuid && evt.Type != event.Setgid {
+			return changed
+		}
 	}
 	return proc
 }

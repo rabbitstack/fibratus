@@ -57,6 +57,10 @@ func TestFormatFlags(t *testing.T) {
 		{"mode", formatFileMode, 0o4755, "04755"},
 		{"no permissions", formatFileMode, 0, "0"},
 
+		{"no capabilities", Capabilities.Format, 0, "0"},
+		{"capabilities", Capabilities.Format, 1<<unix.CAP_CHOWN | 1<<unix.CAP_CHECKPOINT_RESTORE, "CAP_CHOWN|CAP_CHECKPOINT_RESTORE"},
+		{"unnamed capability", Capabilities.Format, 1 << 63, "0x8000000000000000"},
+
 		{"success", formatWaitStatus, 0, "0"},
 		{"exit code", formatWaitStatus, 255 << 8, "255"},
 		{"terminated by signal", formatWaitStatus, uint64(unix.SIGKILL), "SIGKILL"},
@@ -64,5 +68,27 @@ func TestFormatFlags(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) { assert.Equal(t, tt.want, tt.format(tt.value)) })
+	}
+}
+
+// The kernel numbers these one after the other, so a gap is a name that is missing.
+func TestNamesWithoutGaps(t *testing.T) {
+	tests := []struct {
+		names Enumeration
+		first uint32
+	}{
+		{SeccompOperations, 0},
+		{KeyctlOperations, 0},
+		{BPFCommands, 0},
+		{BPFProgTypes, 1},
+		{BPFMapTypes, 1},
+	}
+	for _, tt := range tests {
+		for i := range uint32(len(tt.names)) {
+			assert.Contains(t, tt.names, tt.first+i)
+		}
+	}
+	for i, capability := range Capabilities {
+		assert.Equal(t, uint64(1)<<i, capability.Value, capability.Name)
 	}
 }

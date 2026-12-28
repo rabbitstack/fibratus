@@ -435,23 +435,64 @@ func TestAddMmap(t *testing.T) {
 	three := s.AddMmap(replaced, mmapAt(3, "/lib/d.so"))
 	assert.Same(t, three, find(t, s, 10))
 
-	files := func(ps *pstypes.PS) []string {
-		var files []string
-		for _, m := range ps.Mmaps {
-			files = append(files, m.File)
-		}
-		return files
-	}
-	assert.Empty(t, files(proc))
-	assert.Equal(t, []string{"/lib/a.so"}, files(one))
-	assert.Equal(t, []string{"/lib/a.so", "/lib/b.so"}, files(two))
-	assert.Equal(t, []string{"/lib/c.so", "/lib/b.so"}, files(replaced))
-	assert.Equal(t, []string{"/lib/c.so", "/lib/b.so", "/lib/d.so"}, files(three))
+	assert.Empty(t, mappedFiles(proc))
+	assert.Equal(t, []string{"/lib/a.so"}, mappedFiles(one))
+	assert.Equal(t, []string{"/lib/a.so", "/lib/b.so"}, mappedFiles(two))
+	assert.Equal(t, []string{"/lib/c.so", "/lib/b.so"}, mappedFiles(replaced))
+	assert.Equal(t, []string{"/lib/c.so", "/lib/b.so", "/lib/d.so"}, mappedFiles(three))
 
 	for i := range uint64(maxMmaps) {
 		three = s.AddMmap(three, mmapAt(100+i, ""))
 	}
 	assert.Len(t, three.Mmaps, maxMmaps)
+}
+
+func TestRemoveMmaps(t *testing.T) {
+	const page = 0x1000
+	tests := []struct {
+		name       string
+		addr, size uint64
+		want       []string // the files that are still mapped
+	}{
+		{"one mapping", 2 * page, page, []string{"a", "c"}},
+		{"incomplete page", 2 * page, 1, []string{"a", "c"}},
+		{"several mappings", 0, 3 * page, []string{"c"}},
+		{"all mappings", 0, 100 * page, nil},
+		{"part of a mapping", 4 * page, page, []string{"a", "b", "c"}},
+		{"end of a mapping", 5 * page, page, []string{"a", "b", "c"}},
+		{"nothing", 50 * page, page, []string{"a", "b", "c"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewSnapshotter()
+			proc := newProc(10, 1, 1, 5, "/bin/app")
+			proc.Mmaps = []pstypes.Mmap{
+				{BaseAddress: page, Size: page, File: "a"},
+				{BaseAddress: 2 * page, Size: 100, File: "b"},
+				{BaseAddress: 4 * page, Size: 2 * page, File: "c"},
+			}
+			s.Put(proc)
+
+			got := s.RemoveMmaps(proc, tt.addr, tt.size)
+			assert.Same(t, got, find(t, s, 10))
+			assert.Equal(t, tt.want, mappedFiles(got))
+			assert.Equal(t, []string{"a", "b", "c"}, mappedFiles(proc), "a state that was handed out never changes")
+			assert.Equal(t, len(tt.want) == 3, got == proc, "there is a new state only if something has changed")
+
+			outdated := newProc(10, 1, 1, 5, "/bin/app")
+			outdated.Mmaps = proc.Mmaps
+			assert.Same(t, outdated, s.RemoveMmaps(outdated, tt.addr, tt.size))
+			assert.Same(t, got, find(t, s, 10))
+		})
+	}
+}
+
+func mappedFiles(proc *pstypes.PS) []string {
+	var files []string
+	for _, m := range proc.Mmaps {
+		files = append(files, m.File)
+	}
+	return files
 }
 
 func TestSetUser(t *testing.T) {
@@ -829,6 +870,7 @@ func TestConcurrentReads(t *testing.T) {
 		s.AddThread(proc, uint32(i), i)
 		proc = s.AddMmap(proc, mmapAt(i, "/lib/a.so"))
 		proc = s.AddMmap(proc, mmapAt(i+1, "/lib/b.so"))
+		proc = s.RemoveMmaps(proc, i, 4096)
 		proc = proc.Clone()
 		proc.SetCwd("/tmp", i+2)
 		proc.SetUser(uint32(i), 0)
@@ -872,6 +914,20 @@ func BenchmarkProcessLifecycle(b *testing.B) {
 		s.Fork(&pstypes.PS{PID: 10, Ppid: 1, ParentStartBootTime: 1, StartBootTime: start, ExecID: 1, Exe: "/bin/sh"})
 		s.Exec(&pstypes.PS{PID: 10, Ppid: 1, ParentStartBootTime: 1, StartBootTime: start, ExecID: 2, Exe: "/bin/ls"})
 		s.Exit(Identity{PID: 10, StartBootTime: start, ExecID: 2})
+	}
+}
+
+// Most of the memory that is unmapped has no file, so there is nothing to remove.
+func BenchmarkRemoveMmaps(b *testing.B) {
+	s := NewSnapshotter()
+	proc := newProc(10, 1, 1, 1, "/bin/app")
+	for i := range uint64(64) {
+		proc.Mmaps = append(proc.Mmaps, mmapAt(4096*i, "/lib/a.so"))
+	}
+	s.Put(proc)
+	b.ReportAllocs()
+	for b.Loop() {
+		s.RemoveMmaps(proc, 1<<30, 4096)
 	}
 }
 

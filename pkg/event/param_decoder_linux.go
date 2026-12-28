@@ -23,6 +23,7 @@ package event
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"path/filepath"
 	"strings"
@@ -257,6 +258,11 @@ func (d *ParamDecoder) read(format params.WireFormat) params.Value {
 		if v := c.I32(); v >= 0 {
 			return params.I64(int64(v))
 		}
+	case params.WireID:
+		if id := c.U32(); id != math.MaxUint32 {
+			return params.I64(int64(id))
+		}
+		return params.I64(-1)
 	case params.WireString:
 		if s := c.Str(); s != "" {
 			return params.Str(s)

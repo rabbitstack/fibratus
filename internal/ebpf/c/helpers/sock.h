@@ -51,6 +51,36 @@ static __always_inline void sock__remote(struct sock *sk, struct endpoint *ep)
   ep->port = bpf_ntohs(BPF_CORE_READ(sk, __sk_common.skc_dport));
 }
 
+/* Copies the address that the caller has passed to the syscall. */
+static __always_inline void sock__read_addr(union sockaddr_any *addr, u64 ptr,
+                                            u32 len)
+{
+  __builtin_memset(addr, 0, sizeof(*addr));
+  if (len > sizeof(*addr))
+    len = sizeof(*addr);
+  barrier_var(len);
+  if (ptr && len <= sizeof(*addr))
+    bpf_probe_read_user(addr, len, (const void *)ptr);
+}
+
+/* Fills in the endpoint unless the address belongs to another family. */
+static __always_inline void sock__parse_addr(const union sockaddr_any *addr,
+                                             u16 family, struct endpoint *ep)
+{
+  if (addr->family != family)
+    return;
+  if (family == AF_INET)
+  {
+    ep->addr.in6_u.u6_addr32[0] = addr->in.sin_addr.s_addr;
+    ep->port                    = bpf_ntohs(addr->in.sin_port);
+  }
+  else if (family == AF_INET6)
+  {
+    ep->addr = addr->in6.sin6_addr;
+    ep->port = bpf_ntohs(addr->in6.sin6_port);
+  }
+}
+
 /*
  * Fills in both endpoints and returns the family of the socket. Families other
  * than AF_INET and AF_INET6 have no endpoints.

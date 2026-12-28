@@ -34,9 +34,13 @@
 enum event_type
 {
   EVT_MMAP             = NR_MMAP,
+  EVT_MPROTECT         = NR_MPROTECT,
+  EVT_MUNMAP           = NR_MUNMAP,
+  EVT_PIPE             = NR_PIPE,
   EVT_DUP              = NR_DUP,
   EVT_CONNECT          = NR_CONNECT,
   EVT_ACCEPT           = NR_ACCEPT,
+  EVT_BIND             = NR_BIND,
   EVT_CLONE            = NR_CLONE,
   EVT_EXECVE           = NR_EXECVE,
   EVT_EXIT_THREAD      = NR_EXIT, /* its process lives on */
@@ -47,15 +51,26 @@ enum event_type
   EVT_RMDIR            = NR_RMDIR,
   EVT_UNLINK           = NR_UNLINK,
   EVT_SYMLINK          = NR_SYMLINK,
+  EVT_CHMOD            = NR_CHMOD,
+  EVT_CHOWN            = NR_CHOWN,
   EVT_PTRACE           = NR_PTRACE,
+  EVT_SETUID           = NR_SETUID,
+  EVT_SETGID           = NR_SETGID,
+  EVT_SETSID           = NR_SETSID,
+  EVT_CAPSET           = NR_CAPSET,
   EVT_PRCTL            = NR_PRCTL,
+  EVT_CHROOT           = NR_CHROOT,
   EVT_MOUNT            = NR_MOUNT,
   EVT_INIT_MODULE      = NR_INIT_MODULE,
+  EVT_DELETE_MODULE    = NR_DELETE_MODULE,
   EVT_EXIT             = NR_EXIT_GROUP,
+  EVT_KEYCTL           = NR_KEYCTL,
   EVT_OPENAT           = NR_OPENAT,
   EVT_PROCESS_VM_READ  = NR_PROCESS_VM_READV,
   EVT_PROCESS_VM_WRITE = NR_PROCESS_VM_WRITEV,
+  EVT_SECCOMP          = NR_SECCOMP,
   EVT_MEMFD_CREATE     = NR_MEMFD_CREATE,
+  EVT_BPF              = NR_BPF,
 
   EVT_DNS = 1024, /* DNS lookup, no matter which syscalls it takes */
 

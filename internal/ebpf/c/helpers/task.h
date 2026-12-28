@@ -13,12 +13,6 @@
  * for a helper call.
  */
 
-/* Kernel 6.3 turned kernel_cap_struct from u32[2] into u64. */
-struct kernel_cap_struct___old
-{
-  __u32 cap[2];
-};
-
 /*
  * Kernel threads and io_uring workers never run user code. They are left out
  * of the process state and none of their lifecycle events are reported.
@@ -132,23 +126,16 @@ static __always_inline s32 extract__target_pid(struct task_struct *task,
   return BPF_CORE_READ(target, tgid);
 }
 
-static __always_inline u64 extract__cap_effective(struct task_struct *task)
+/*
+ * Turns a set of capabilities into a bitmask. Kernel 6.3 replaced the two
+ * integers it was made of by a single one, but the bytes are still the same.
+ */
+static __always_inline u64 extract__caps(const void *set)
 {
-  const struct cred *cred = task->cred;
-  const struct kernel_cap_struct___old *old
-      = (const void *)&cred->cap_effective;
-  u64 v = 0;
+  u64 caps = 0;
 
-  if (bpf_core_field_exists(old->cap))
-  {
-    /* cap[0] holds the lower 32 bits */
-    u32 cap[2] = {};
-    bpf_core_read(&cap, sizeof(cap), &old->cap);
-    return ((u64)cap[1] << 32) | cap[0];
-  }
-
-  bpf_probe_read_kernel(&v, sizeof(v), old);
-  return v;
+  bpf_probe_read_kernel(&caps, sizeof(caps), set);
+  return caps;
 }
 
 /* The executable the kernel mapped, regardless of what argv[0] says. */

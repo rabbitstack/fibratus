@@ -1,5 +1,5 @@
 /*
- * module.bpf.c -- the kernel module that is being loaded
+ * module.bpf.c -- the kernel module that is being loaded or removed
  *
  * See helpers/pending.h for the purpose of the hooks.
  */
@@ -31,6 +31,16 @@ int BPF_PROG(module_load, struct module *mod)
   u32 nr = pending__syscall();
 
   if (nr == NR_INIT_MODULE || nr == NR_FINIT_MODULE)
+    pending__keep_str(PENDING_MODULE_NAME, mod->name);
+  return 0;
+}
+
+/* Runs when nobody uses the module anymore. */
+SEC("tp_btf/module_free")
+int BPF_PROG(module_free, struct module *mod)
+{
+  preempt__guard();
+  if (pending__syscall() == NR_DELETE_MODULE)
     pending__keep_str(PENDING_MODULE_NAME, mod->name);
   return 0;
 }

@@ -40,24 +40,26 @@ func fileCaps(names ...fields.Field) EventCaps {
 
 // DefaultApproverCaps returns the capabilities of the event source. The eBPF programs
 // evaluate the approvers, so the attributes have to match the checks they make. The
-// events the process state depends on are never narrowed down, and neither are the
-// ones that hardly ever occur.
+// events the process state depends on are never narrowed down. Neither are the ones that
+// hardly ever occur, nor munmap, which has nothing that tells one event from another.
 func DefaultApproverCaps() ApproverCaps {
 	return ApproverCaps{
 		Events: map[event.Type]EventCaps{
-			event.Openat:  fileCaps(fields.FileFlags),
-			event.Unlink:  fileCaps(),
-			event.Rmdir:   fileCaps(),
-			event.Mkdir:   fileCaps(),
-			event.Rename:  fileCaps(fields.FilePathTarget),
-			event.Symlink: fileCaps(fields.FilePathTarget),
-			event.Dup:     fileCaps(fields.FileFDTarget, fields.NetFamily),
-			event.Mmap:    fileCaps(fields.MemProtection, fields.MemMmapFlags),
-			event.Connect: syscallCaps(fields.NetFamily, fields.NetDport, fields.NetSport, fields.NetUnixPath),
-			event.Accept:  syscallCaps(fields.NetFamily, fields.NetDport, fields.NetSport, fields.NetUnixPath),
-			event.Kill:    syscallCaps(fields.PsSignal),
-			event.Ptrace:  syscallCaps(fields.PsPtraceRequest),
-			event.Prctl:   syscallCaps(fields.PsPrctlOption),
+			event.Openat:   fileCaps(fields.FileFlags),
+			event.Unlink:   fileCaps(),
+			event.Rmdir:    fileCaps(),
+			event.Mkdir:    fileCaps(),
+			event.Rename:   fileCaps(fields.FilePathTarget),
+			event.Symlink:  fileCaps(fields.FilePathTarget),
+			event.Dup:      fileCaps(fields.FileFDTarget, fields.NetFamily),
+			event.Mmap:     fileCaps(fields.MemProtection, fields.MemMmapFlags),
+			event.Mprotect: fileCaps(fields.MemProtection),
+			event.Connect:  syscallCaps(fields.NetFamily, fields.NetDport, fields.NetSport, fields.NetUnixPath),
+			event.Accept:   syscallCaps(fields.NetFamily, fields.NetDport, fields.NetSport, fields.NetUnixPath),
+			event.Kill:     syscallCaps(fields.PsSignal),
+			event.Ptrace:   syscallCaps(fields.PsPtraceRequest),
+			event.Prctl:    syscallCaps(fields.PsPrctlOption),
+			event.BPF:      syscallCaps(fields.BPFCmd),
 		},
 	}
 }

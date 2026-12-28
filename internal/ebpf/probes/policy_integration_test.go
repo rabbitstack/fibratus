@@ -81,6 +81,10 @@ func (g eventGenerator) option() int64 {
 
 func (g eventGenerator) flagByte() uint8 { return []uint8{0, 1, 2, 0x40}[g.IntN(4)] }
 
+func (g eventGenerator) flags() uint32 {
+	return binary.LittleEndian.Uint32([]byte{g.flagByte(), g.flagByte(), g.flagByte(), g.flagByte()})
+}
+
 func (g eventGenerator) values(attr approver.Attribute) approver.Values {
 	switch attr {
 	case approver.Retval:
@@ -92,7 +96,7 @@ func (g eventGenerator) values(attr approver.Attribute) approver.Values {
 			numbers = append(numbers, approver.Range{From: n, To: n + g.Int64N(3)})
 		}
 		return numbers
-	case approver.FileFlags:
+	case approver.FileFlags, approver.MemProtection:
 		var flags approver.Flags
 		for range 1 + g.IntN(3) {
 			flags.Accept(g.IntN(4), g.flagByte())
@@ -152,9 +156,15 @@ func TestApproversInKernel(t *testing.T) {
 		{unix.SYS_OPENAT, []approver.Attribute{approver.Retval, approver.FilePath, approver.FileFlags},
 			func(n int) approvertest.Event {
 				file := path.Join(missingDir, strconv.Itoa(n))
-				flags := binary.LittleEndian.Uint32([]byte{g.flagByte(), g.flagByte(), g.flagByte(), g.flagByte()})
+				flags := g.flags()
 				_, err := unix.Openat(unix.AT_FDCWD, file, int(flags), 0)
 				return approvertest.Event{approver.Retval: returnValue(err), approver.FilePath: file, approver.FileFlags: uint64(flags)}
+			}},
+		{unix.SYS_MPROTECT, []approver.Attribute{approver.Retval, approver.MemProtection},
+			func(n int) approvertest.Event {
+				protection, address := g.flags(), uintptr(n)<<1|1 // which must be aligned
+				_, _, errno := unix.RawSyscall(unix.SYS_MPROTECT, address, 1, uintptr(protection))
+				return approvertest.Event{approver.Retval: -int64(errno), approver.MemProtection: uint64(protection)}
 			}},
 		{unix.SYS_PRCTL, []approver.Attribute{approver.Retval, approver.PrctlOption},
 			func(n int) approvertest.Event {
@@ -165,8 +175,11 @@ func TestApproversInKernel(t *testing.T) {
 	}
 	// numberOf is the inverse of what the calls above do with the number
 	numberOf := func(rec record) (int, bool) {
-		if rec.Type == unix.SYS_PRCTL {
+		switch rec.Type {
+		case unix.SYS_PRCTL:
 			return int(binary.LittleEndian.Uint64(rec.params[28:])), true
+		case unix.SYS_MPROTECT:
+			return int(binary.LittleEndian.Uint64(rec.params[1:]) >> 1), rec.Ret < 0 // there is no path
 		}
 		file, _, _ := strings.Cut(string(rec.params), "\x00")
 		n, err := strconv.Atoi(strings.TrimPrefix(file, missingDir+"/"))
@@ -203,7 +216,7 @@ func TestApproversInKernel(t *testing.T) {
 		reported := make(map[int]bool)
 		c.await(t, "end of the round", func(rec record) bool {
 			switch rec.Type {
-			case unix.SYS_SYMLINK, unix.SYS_OPENAT, unix.SYS_PRCTL:
+			case unix.SYS_SYMLINK, unix.SYS_OPENAT, unix.SYS_MPROTECT, unix.SYS_PRCTL:
 				if n, ok := numberOf(rec); ok {
 					reported[n] = true
 				}

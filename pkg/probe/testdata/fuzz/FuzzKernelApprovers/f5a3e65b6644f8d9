@@ -1,5 +1,5 @@
 go test fuzz v1
-byte('\x16')
+uint16(88)
 byte('W')
 byte('<')
 string("0")

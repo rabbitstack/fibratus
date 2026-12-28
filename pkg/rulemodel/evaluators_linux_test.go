@@ -185,6 +185,52 @@ func TestProcessFieldEvaluatorsLinux(t *testing.T) {
 		{`ps.prctl.option = 'PR_SET_NAME'`, true},
 	})
 
+	runFieldTests(t, newEvent(event.Setuid, map[string]params.Value{
+		params.NewUID:  params.I64(1000),
+		params.NewEUID: params.I64(0),
+		params.NewSUID: params.I64(-1),
+	}), []fieldTest{
+		{`ps.setuid.uid = 1000 and ps.setuid.euid = 0`, true},
+		{`ps.setuid.suid < 0`, true},
+		// the absent identifiers are not the ones of root
+		{`ps.setgid.gid = 0 or ps.setgid.egid = 0 or ps.setgid.sgid = 0`, false},
+	})
+	runFieldTests(t, newEvent(event.Setgid, map[string]params.Value{
+		params.NewGID:  params.I64(1000),
+		params.NewEGID: params.I64(0),
+		params.NewSGID: params.I64(-1),
+	}), []fieldTest{
+		{`ps.setgid.gid = 1000 and ps.setgid.egid = 0`, true},
+		{`ps.setgid.sgid < 0`, true},
+		{`ps.setuid.uid = 0 or ps.setuid.euid = 0 or ps.setuid.suid = 0`, false},
+	})
+
+	runFieldTests(t, newEvent(event.Capset, map[string]params.Value{
+		params.CapEffective:   params.U64(1 << unix.CAP_SYS_ADMIN),
+		params.CapPermitted:   params.U64(1<<unix.CAP_SYS_ADMIN | 1<<unix.CAP_NET_RAW),
+		params.CapInheritable: params.U64(0),
+	}), []fieldTest{
+		{`ps.capset.effective in ('CAP_SYS_ADMIN', 'CAP_BPF')`, true},
+		{`ps.capset.effective in ('CAP_NET_RAW')`, false},
+		{`ps.capset.permitted intersects ('CAP_SYS_ADMIN', 'CAP_NET_RAW')`, true},
+		{`ps.capset.inheritable in ('CAP_SYS_ADMIN', 'CAP_NET_RAW')`, false},
+	})
+
+	runFieldTests(t, newEvent(event.Seccomp, map[string]params.Value{
+		params.SeccompOperation: params.U32(unix.SECCOMP_SET_MODE_FILTER),
+		params.SeccompFlags:     params.U32(unix.SECCOMP_FILTER_FLAG_NEW_LISTENER),
+	}), []fieldTest{
+		{`ps.seccomp.operation = 'SECCOMP_SET_MODE_FILTER'`, true},
+		{`ps.seccomp.flags in ('SECCOMP_FILTER_FLAG_NEW_LISTENER')`, true},
+		{`ps.seccomp.flags in ('SECCOMP_FILTER_FLAG_TSYNC')`, false},
+	})
+
+	runFieldTests(t, newEvent(event.Keyctl, map[string]params.Value{
+		params.KeyctlOperation: params.I32(unix.KEYCTL_READ),
+	}), []fieldTest{
+		{`ps.keyctl.operation in ('KEYCTL_READ', 'KEYCTL_SEARCH')`, true},
+	})
+
 	runFieldTests(t, newEvent(event.Clone, map[string]params.Value{
 		params.CloneFlags: params.U64(uint64(unix.CLONE_NEWUSER | unix.CLONE_NEWNS | int(unix.SIGCHLD))),
 	}), []fieldTest{
@@ -230,6 +276,23 @@ func TestFileFieldEvaluatorsLinux(t *testing.T) {
 	}), []fieldTest{
 		{`file.path.target = '/etc/shadow'`, true},
 		{`file.path = '/tmp/link'`, true},
+	})
+
+	runFieldTests(t, newEvent(event.Chmod, map[string]params.Value{
+		params.FilePath: params.Str("/tmp/sh"),
+		params.FileMode: params.I64(int64(0o4755)),
+	}), []fieldTest{
+		{`file.path = '/tmp/sh' and file.mode matches '04*'`, true},
+		{`file.uid = 0 or file.gid = 0`, false},
+	})
+
+	runFieldTests(t, newEvent(event.Chown, map[string]params.Value{
+		params.FilePath: params.Str("/tmp/sh"),
+		params.FileUID:  params.I64(0),
+		params.FileGID:  params.I64(-1),
+	}), []fieldTest{
+		{`file.path = '/tmp/sh' and file.uid = 0`, true},
+		{`file.gid < 0`, true},
 	})
 
 	runFieldTests(t, newEvent(event.Unlink, map[string]params.Value{
@@ -288,7 +351,37 @@ func TestModuleFieldEvaluatorsLinux(t *testing.T) {
 	})
 }
 
+func TestBPFFieldEvaluatorsLinux(t *testing.T) {
+	runFieldTests(t, newEvent(event.BPF, map[string]params.Value{
+		params.BPFCmd:      params.U32(unix.BPF_PROG_LOAD),
+		params.BPFProgType: params.U32(unix.BPF_PROG_TYPE_KPROBE),
+		params.BPFProgName: params.Str("hide_pid"),
+	}), []fieldTest{
+		{`evt.category = 'module' and bpf.cmd = 'BPF_PROG_LOAD'`, true},
+		{`bpf.prog.type in ('BPF_PROG_TYPE_KPROBE', 'BPF_PROG_TYPE_TRACING') and bpf.prog.name startswith 'hide_'`, true},
+		{`bpf.map.type = '' and bpf.map.name = ''`, true},
+	})
+	runFieldTests(t, newEvent(event.BPF, map[string]params.Value{
+		params.BPFCmd:     params.U32(unix.BPF_MAP_UPDATE_ELEM),
+		params.BPFMapType: params.U32(unix.BPF_MAP_TYPE_HASH),
+		params.BPFMapName: params.Str("policy"),
+	}), []fieldTest{
+		{`bpf.cmd = 'BPF_MAP_UPDATE_ELEM' and bpf.map.type = 'BPF_MAP_TYPE_HASH' and bpf.map.name = 'policy'`, true},
+		{`bpf.prog.type = '' and bpf.prog.name = ''`, true},
+	})
+}
+
 func TestNetFieldEvaluatorsLinux(t *testing.T) {
+	runFieldTests(t, newEvent(event.Bind, map[string]params.Value{
+		params.FD:         params.I64(int64(5)),
+		params.SockFamily: params.U16(uint16(unix.AF_INET)),
+		params.NetSIP:     params.IPAddr(net.IPv4zero.To4()),
+		params.NetSport:   params.U16(uint16(4444)),
+	}), []fieldTest{
+		{`net.sip = 0.0.0.0 and net.sport = 4444`, true},
+		{`net.dport = 4444`, false},
+	})
+
 	runFieldTests(t, newEvent(event.Connect, map[string]params.Value{
 		params.FD:         params.I64(int64(5)),
 		params.SockFamily: params.U16(uint16(unix.AF_INET)),
@@ -340,6 +433,22 @@ func TestMemFieldEvaluatorsLinux(t *testing.T) {
 		{`mem.mmap.fd = 3`, true},
 		{`mem.mmap.offset = 0`, true},
 		{`file.path = '/tmp/evil.so'`, true},
+	})
+
+	runFieldTests(t, newEvent(event.Mprotect, map[string]params.Value{
+		params.FilePath:   params.Str("/tmp/evil.so"),
+		params.MemProtect: params.U32(uint32(unix.PROT_READ | unix.PROT_EXEC)),
+		params.OldProtect: params.I64(int64(unix.PROT_READ | unix.PROT_WRITE)),
+	}), []fieldTest{
+		{`mem.protection in ('PROT_EXEC') and mem.protection.old in ('PROT_WRITE')`, true},
+		{`mem.protection in ('PROT_WRITE') or mem.protection.old in ('PROT_EXEC')`, false},
+		{`file.name = 'evil.so'`, true},
+	})
+	// the kernel tells nothing about memory that isn't there
+	runFieldTests(t, newEvent(event.Mprotect, map[string]params.Value{
+		params.MemProtect: params.U32(uint32(unix.PROT_EXEC)),
+	}), []fieldTest{
+		{`mem.protection.old in ('PROT_NONE')`, false},
 	})
 
 	runFieldTests(t, newEvent(event.ProcessVMRead, map[string]params.Value{
@@ -425,16 +534,31 @@ func TestEveryLinuxEventType(t *testing.T) {
 		event.Mkdir:          {map[string]params.Value{params.FileMode: params.I64(int64(0o777))}, `file.mode = '0777'`},
 		event.Rmdir:          {path, `file.path = '/tmp/x'`},
 		event.Symlink:        {str(params.LinkTarget, "/etc/passwd"), `file.path.target = '/etc/passwd'`},
+		event.Chmod:          {map[string]params.Value{params.FileMode: params.I64(int64(0o4755))}, `file.mode = '04755'`},
+		event.Chown:          {map[string]params.Value{params.FileUID: params.I64(0)}, `file.uid = 0`},
+		event.Chroot:         {path, `file.path = '/tmp/x'`},
 		event.Mount:          {str(params.MountType, "overlay"), `mount.type = 'overlay'`},
 		event.Dup:            {map[string]params.Value{params.NewFD: params.I64(int64(2))}, `file.fd.target = 2`},
+		event.Pipe:           {map[string]params.Value{params.FileFlags: params.U32(unix.O_CLOEXEC)}, `file.flags in ('O_CLOEXEC')`},
+		event.Bind:           {map[string]params.Value{params.NetSport: params.U16(uint16(4444))}, `net.sport = 4444`},
 		event.Connect:        {map[string]params.Value{params.NetDport: params.U16(uint16(443))}, `net.dport = 443`},
 		event.Accept:         {map[string]params.Value{params.NetSport: params.U16(uint16(80))}, `net.sport = 80`},
 		event.DNSLookup:      {str(params.DNSName, "example.org"), `dns.name = 'example.org'`},
 		event.Mmap:           {map[string]params.Value{params.MemRegionSize: params.U64(uint64(4096))}, `mem.size = 4096`},
+		event.Munmap:         {map[string]params.Value{params.MemBaseAddress: params.U64(uint64(4096))}, `mem.address = 4096`},
+		event.Mprotect:       {map[string]params.Value{params.MemProtect: params.U32(uint32(unix.PROT_EXEC))}, `mem.protection in ('PROT_EXEC')`},
 		event.MemfdCreate:    {str(params.MemfdName, "x"), `memfd.name = 'x'`},
 		event.ProcessVMRead:  {map[string]params.Value{params.TargetProcessID: params.I32(int32(9))}, `mem.target.pid = 9`},
 		event.ProcessVMWrite: {map[string]params.Value{params.TargetProcessID: params.I32(int32(8))}, `mem.target.pid = 8`},
 		event.InitModule:     {str(params.ModuleParams, "debug=1"), `module.params = 'debug=1'`},
+		event.DeleteModule:   {str(params.ModuleName, "dummy"), `module.name = 'dummy'`},
+		event.BPF:            {map[string]params.Value{params.BPFCmd: params.U32(unix.BPF_PROG_LOAD)}, `bpf.cmd = 'BPF_PROG_LOAD'`},
+		event.Setuid:         {map[string]params.Value{params.NewUID: params.I64(0)}, `ps.setuid.uid = 0`},
+		event.Setgid:         {map[string]params.Value{params.NewGID: params.I64(0)}, `ps.setgid.gid = 0`},
+		event.Setsid:         {map[string]params.Value{params.Retval: params.I64(int64(4242))}, `evt.name = 'setsid' and evt.retval = 4242`},
+		event.Capset:         {map[string]params.Value{params.CapEffective: params.U64(1 << unix.CAP_BPF)}, `ps.capset.effective in ('CAP_BPF')`},
+		event.Seccomp:        {map[string]params.Value{params.SeccompOperation: params.U32(unix.SECCOMP_SET_MODE_STRICT)}, `ps.seccomp.operation = 'SECCOMP_SET_MODE_STRICT'`},
+		event.Keyctl:         {map[string]params.Value{params.KeyctlOperation: params.I32(unix.KEYCTL_SEARCH)}, `ps.keyctl.operation = 'KEYCTL_SEARCH'`},
 		event.Kill:           {map[string]params.Value{params.Signal: params.I32(int32(unix.SIGTERM))}, `ps.signal = 'SIGTERM'`},
 		event.Ptrace:         {map[string]params.Value{params.PtraceRequest: params.I32(unix.PTRACE_ATTACH)}, `ps.ptrace.request = 'PTRACE_ATTACH'`},
 		event.Prctl:          {map[string]params.Value{params.PrctlOption: params.I32(unix.PR_SET_NAME)}, `ps.prctl.option = 'PR_SET_NAME'`},

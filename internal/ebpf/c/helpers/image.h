@@ -53,7 +53,7 @@ arena__store_image(struct arena *arena, struct task_struct *task,
   arena__store_cwd_param(arena, task);
 
   /* === Image 4: cap_effective ============================================ */
-  arena__store_u64_param(arena, extract__cap_effective(task));
+  arena__store_u64_param(arena, extract__caps(&task->cred->cap_effective));
 
   /* === Image 5: parent_start_boottime ==================================== */
   arena__store_u64_param(arena, extract__start_boottime(parent));

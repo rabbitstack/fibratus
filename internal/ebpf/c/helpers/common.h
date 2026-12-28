@@ -44,6 +44,9 @@
 #define O_CLOEXEC 02000000
 #define __O_TMPFILE 020000000
 
+/* VM_READ, VM_WRITE and VM_EXEC, which have the same values as PROT_* */
+#define VM_ACCESS_FLAGS 0x7
+
 #define F_DUPFD 0
 #define F_DUPFD_CLOEXEC 1030
 

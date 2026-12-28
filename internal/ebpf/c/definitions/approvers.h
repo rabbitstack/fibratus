@@ -17,7 +17,7 @@
 #define APPROVER_FILTERS 512        /* power of two */
 #define APPROVER_NUMBER_TABLES 32   /* power of two */
 #define APPROVER_NUMBER_RANGES 128  /* power of two */
-#define APPROVER_FLAG_TABLES 4      /* power of two */
+#define APPROVER_FLAG_TABLES 8      /* power of two */
 #define APPROVER_AUTOMATA 16        /* power of two */
 #define APPROVER_OUTPUTS 2048       /* power of two */
 #define APPROVER_CELLS (256 * 1024) /* power of two */
@@ -39,6 +39,7 @@ enum approver_attr
   ATTR_SIGNAL,
   ATTR_PTRACE_REQUEST,
   ATTR_PRCTL_OPTION,
+  ATTR_BPF_CMD,
   /* bitmasks */
   ATTR_FILE_FLAGS,
   ATTR_MEM_PROTECTION,

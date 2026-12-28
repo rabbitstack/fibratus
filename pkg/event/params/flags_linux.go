@@ -171,6 +171,62 @@ var ModuleInitFlags = Flags{
 	{Name: "MODULE_INIT_COMPRESSED_FILE", Value: unix.MODULE_INIT_COMPRESSED_FILE},
 }
 
+// Capabilities maps the sets of capabilities to their names.
+var Capabilities = Flags{
+	{Name: "CAP_CHOWN", Value: 1 << unix.CAP_CHOWN},
+	{Name: "CAP_DAC_OVERRIDE", Value: 1 << unix.CAP_DAC_OVERRIDE},
+	{Name: "CAP_DAC_READ_SEARCH", Value: 1 << unix.CAP_DAC_READ_SEARCH},
+	{Name: "CAP_FOWNER", Value: 1 << unix.CAP_FOWNER},
+	{Name: "CAP_FSETID", Value: 1 << unix.CAP_FSETID},
+	{Name: "CAP_KILL", Value: 1 << unix.CAP_KILL},
+	{Name: "CAP_SETGID", Value: 1 << unix.CAP_SETGID},
+	{Name: "CAP_SETUID", Value: 1 << unix.CAP_SETUID},
+	{Name: "CAP_SETPCAP", Value: 1 << unix.CAP_SETPCAP},
+	{Name: "CAP_LINUX_IMMUTABLE", Value: 1 << unix.CAP_LINUX_IMMUTABLE},
+	{Name: "CAP_NET_BIND_SERVICE", Value: 1 << unix.CAP_NET_BIND_SERVICE},
+	{Name: "CAP_NET_BROADCAST", Value: 1 << unix.CAP_NET_BROADCAST},
+	{Name: "CAP_NET_ADMIN", Value: 1 << unix.CAP_NET_ADMIN},
+	{Name: "CAP_NET_RAW", Value: 1 << unix.CAP_NET_RAW},
+	{Name: "CAP_IPC_LOCK", Value: 1 << unix.CAP_IPC_LOCK},
+	{Name: "CAP_IPC_OWNER", Value: 1 << unix.CAP_IPC_OWNER},
+	{Name: "CAP_SYS_MODULE", Value: 1 << unix.CAP_SYS_MODULE},
+	{Name: "CAP_SYS_RAWIO", Value: 1 << unix.CAP_SYS_RAWIO},
+	{Name: "CAP_SYS_CHROOT", Value: 1 << unix.CAP_SYS_CHROOT},
+	{Name: "CAP_SYS_PTRACE", Value: 1 << unix.CAP_SYS_PTRACE},
+	{Name: "CAP_SYS_PACCT", Value: 1 << unix.CAP_SYS_PACCT},
+	{Name: "CAP_SYS_ADMIN", Value: 1 << unix.CAP_SYS_ADMIN},
+	{Name: "CAP_SYS_BOOT", Value: 1 << unix.CAP_SYS_BOOT},
+	{Name: "CAP_SYS_NICE", Value: 1 << unix.CAP_SYS_NICE},
+	{Name: "CAP_SYS_RESOURCE", Value: 1 << unix.CAP_SYS_RESOURCE},
+	{Name: "CAP_SYS_TIME", Value: 1 << unix.CAP_SYS_TIME},
+	{Name: "CAP_SYS_TTY_CONFIG", Value: 1 << unix.CAP_SYS_TTY_CONFIG},
+	{Name: "CAP_MKNOD", Value: 1 << unix.CAP_MKNOD},
+	{Name: "CAP_LEASE", Value: 1 << unix.CAP_LEASE},
+	{Name: "CAP_AUDIT_WRITE", Value: 1 << unix.CAP_AUDIT_WRITE},
+	{Name: "CAP_AUDIT_CONTROL", Value: 1 << unix.CAP_AUDIT_CONTROL},
+	{Name: "CAP_SETFCAP", Value: 1 << unix.CAP_SETFCAP},
+	{Name: "CAP_MAC_OVERRIDE", Value: 1 << unix.CAP_MAC_OVERRIDE},
+	{Name: "CAP_MAC_ADMIN", Value: 1 << unix.CAP_MAC_ADMIN},
+	{Name: "CAP_SYSLOG", Value: 1 << unix.CAP_SYSLOG},
+	{Name: "CAP_WAKE_ALARM", Value: 1 << unix.CAP_WAKE_ALARM},
+	{Name: "CAP_BLOCK_SUSPEND", Value: 1 << unix.CAP_BLOCK_SUSPEND},
+	{Name: "CAP_AUDIT_READ", Value: 1 << unix.CAP_AUDIT_READ},
+	{Name: "CAP_PERFMON", Value: 1 << unix.CAP_PERFMON},
+	{Name: "CAP_BPF", Value: 1 << unix.CAP_BPF},
+	{Name: "CAP_CHECKPOINT_RESTORE", Value: 1 << unix.CAP_CHECKPOINT_RESTORE},
+}
+
+// SeccompFilterFlags maps the seccomp flags to their names.
+var SeccompFilterFlags = Flags{
+	{Name: "SECCOMP_FILTER_FLAG_TSYNC", Value: unix.SECCOMP_FILTER_FLAG_TSYNC},
+	{Name: "SECCOMP_FILTER_FLAG_LOG", Value: unix.SECCOMP_FILTER_FLAG_LOG},
+	{Name: "SECCOMP_FILTER_FLAG_SPEC_ALLOW", Value: unix.SECCOMP_FILTER_FLAG_SPEC_ALLOW},
+	{Name: "SECCOMP_FILTER_FLAG_NEW_LISTENER", Value: unix.SECCOMP_FILTER_FLAG_NEW_LISTENER},
+	{Name: "SECCOMP_FILTER_FLAG_TSYNC_ESRCH", Value: unix.SECCOMP_FILTER_FLAG_TSYNC_ESRCH},
+	{Name: "SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV", Value: unix.SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV},
+	{Name: "SECCOMP_FILTER_FLAG_RESTART_BEFORE_RECV", Value: 0x40},
+}
+
 // TruncatedFlags maps the reasons for incomplete parameters to their names.
 var TruncatedFlags = Flags{
 	{Name: "TRUNCATED", Value: 1 << 0},
