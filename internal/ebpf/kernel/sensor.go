@@ -30,9 +30,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// initialPIDNamespace is the inode number the kernel reserves for the PID
-// namespace it boots with.
-const initialPIDNamespace = 0xeffffffc
+// The inode numbers the kernel reserves for the namespaces it boots with.
+const (
+	initialPIDNamespace  = 0xeffffffc
+	initialUserNamespace = 0xeffffffd
+)
 
 // sensorPID is the identifier of the sensor in the initial PID namespace. It is zero
 // until the sensor was identified.
@@ -43,6 +45,13 @@ var sensorPID atomic.Uint32
 func InInitialPIDNamespace() bool {
 	var ns unix.Stat_t
 	return unix.Stat("/proc/self/ns/pid", &ns) == nil && ns.Ino == initialPIDNamespace
+}
+
+// InUserNamespace reports whether the sensor runs in another user namespace than the
+// initial one. In there, its capabilities don't count for the kernel as a whole.
+func InUserNamespace() bool {
+	var ns unix.Stat_t
+	return unix.Stat("/proc/self/ns/user", &ns) == nil && ns.Ino != initialUserNamespace
 }
 
 // SensorPID returns the PID of the sensor in the initial PID namespace, which is the

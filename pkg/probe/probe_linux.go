@@ -25,6 +25,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,11 +42,13 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/filter"
 	"github.com/rabbitstack/fibratus/pkg/health"
 	"github.com/rabbitstack/fibratus/pkg/pipeline"
+	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/rules"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/cpu"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -128,6 +132,9 @@ type Probe struct {
 // Init loads the programs into the kernel. They don't observe anything until the
 // probe is started.
 func (p *Probe) Init() error {
+	if err := verifyEnvironment(); err != nil {
+		return err
+	}
 	if err := kernel.CheckRequirements(); err != nil {
 		return err
 	}
@@ -159,9 +166,47 @@ func (p *Probe) Init() error {
 	return nil
 }
 
+// verifyEnvironment makes sure that the sensor may load the programs at all. Otherwise,
+// the errors of the kernel look as if it lacked the features.
+func verifyEnvironment() error {
+	var errs []error
+	if kernel.InUserNamespace() {
+		errs = append(errs, errors.New("the sensor doesn't run in the initial user namespace"))
+	}
+	missing := missingCapabilities(1<<unix.CAP_BPF | 1<<unix.CAP_PERFMON)
+	if missing != "" && missingCapabilities(1<<unix.CAP_SYS_ADMIN) != "" {
+		errs = append(errs, fmt.Errorf("the sensor lacks the capabilities %s", missing))
+	}
+	lockdown, _ := os.ReadFile("/sys/kernel/security/lockdown")
+	if bytes.Contains(lockdown, []byte("[confidentiality]")) {
+		errs = append(errs, errors.New("the kernel lockdown keeps programs from reading the memory of the kernel"))
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("eBPF programs can't be loaded: %w", errors.Join(errs...))
+	}
+	return nil
+}
+
+// missingCapabilities returns the names of the capabilities in the set that the sensor
+// doesn't have. It is empty if there are none.
+func missingCapabilities(required uint64) string {
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var sets [2]unix.CapUserData
+	if err := unix.Capget(&hdr, &sets[0]); err != nil {
+		log.Warnf("unable to determine the capabilities of the sensor: %v", err)
+		return ""
+	}
+	effective := uint64(sets[1].Effective)<<32 | uint64(sets[0].Effective)
+	return params.Capabilities.String(required &^ effective)
+}
+
 // findCgroup returns the control group the programs that see packets attach to, or an
 // empty path if there is none. The sensor works without it, but it can't observe lookups.
 func findCgroup() string {
+	if missing := missingCapabilities(1 << unix.CAP_NET_ADMIN); missing != "" {
+		log.Warnf("DNS lookups aren't reported: the sensor lacks %s", missing)
+		return ""
+	}
 	cgroup, err := kernel.TopCgroup()
 	if err != nil {
 		log.Warnf("DNS lookups aren't reported: %v", err)
@@ -183,7 +228,17 @@ func (p *Probe) ApplyRuleSet(rs *rules.RuleSet) error {
 		p.rs.Store(prev)
 		return errors.Join(err, p.enableEvents())
 	}
+	if missing := missingCapabilities(1 << unix.CAP_KILL); missing != "" && killsProcesses(rs) {
+		log.Warnf("rules can't kill the processes of other users: the sensor lacks %s", missing)
+	}
 	return nil
+}
+
+// killsProcesses reports whether any of the rules has the kill action.
+func killsProcesses(rs *rules.RuleSet) bool {
+	return slices.ContainsFunc(rs.GetRules(), func(r *rules.Rule) bool {
+		return slices.ContainsFunc(r.Action, func(a policy.ActionDefinition) bool { return a.Kill != nil })
+	})
 }
 
 // enableEvents tells the kernel which events are wanted. It drops the other ones, except

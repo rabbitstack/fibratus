@@ -352,6 +352,43 @@ func runPython(t *testing.T, script string, args ...string) int {
 	return cmd.Process.Pid
 }
 
+// The test runs itself with fewer privileges.
+func TestVerifyEnvironment(t *testing.T) {
+	const child = "FIBRATUS_TEST_ENVIRONMENT"
+	if os.Getenv(child) != "" {
+		fmt.Printf("result: %v\n", verifyEnvironment())
+		return
+	}
+	if os.Geteuid() != 0 {
+		t.Skip("requires root")
+	}
+	require.NoError(t, verifyEnvironment())
+
+	nobody := func(caps ...uintptr) *syscall.SysProcAttr {
+		return &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}, AmbientCaps: caps}
+	}
+	for _, tt := range []struct {
+		name string
+		attr *syscall.SysProcAttr
+		want string
+	}{
+		{"no capabilities", nobody(), "the sensor lacks the capabilities CAP_PERFMON|CAP_BPF"},
+		{"some capabilities", nobody(unix.CAP_BPF, unix.CAP_KILL), "the sensor lacks the capabilities CAP_PERFMON"},
+		{"required capabilities", nobody(unix.CAP_BPF, unix.CAP_PERFMON), "result: <nil>"},
+		{"capability that includes them", nobody(unix.CAP_SYS_ADMIN), "result: <nil>"},
+		{"user namespace", &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER}, "the initial user namespace"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := exec.Command("/proc/self/exe", "-test.run=^TestVerifyEnvironment$")
+			cmd.Env = append(os.Environ(), child+"=1")
+			cmd.SysProcAttr = tt.attr
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+			assert.Contains(t, string(out), tt.want+"\n")
+		})
+	}
+}
+
 func TestProbeAllEvents(t *testing.T) {
 	sleeper := exec.Command("sleep", "60")
 	require.NoError(t, sleeper.Start())
