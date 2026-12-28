@@ -22,6 +22,7 @@ package ps
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"os"
 	"strconv"
@@ -36,6 +37,12 @@ const (
 	userDatabase = "/etc/passwd"
 	// userRefreshInterval is how often the user database is checked for changes.
 	userRefreshInterval = 10 * time.Second
+	// unknownUserInterval takes its place when a user is unknown, because the account may
+	// have just been created.
+	unknownUserInterval = time.Second
+	// maxUserEntry is how much is read of an account. The comment and what follows it are
+	// of no interest.
+	maxUserEntry = 4096
 	// maxUsers bounds the number of accounts kept in memory.
 	maxUsers = 1 << 16
 )
@@ -58,14 +65,21 @@ func NewUserResolver() *UserResolver { return &UserResolver{path: userDatabase} 
 // GetUser returns the name of the account with the given identifier, or an empty
 // string if there is none.
 func (r *UserResolver) GetUser(uid uint32) string {
-	if now := time.Now(); now.Sub(r.refreshed) >= userRefreshInterval {
-		r.refreshed = now
-		err := r.refresh()
-		if err != nil && !r.failing {
-			log.Warnf("unable to read user accounts: %v", err)
-		}
-		r.failing = err != nil
+	name, ok := r.users[uid]
+	interval := userRefreshInterval
+	if !ok {
+		interval = unknownUserInterval
 	}
+	now := time.Now()
+	if now.Sub(r.refreshed) < interval {
+		return name
+	}
+	r.refreshed = now
+	err := r.refresh()
+	if err != nil && !r.failing {
+		log.Warnf("unable to read user accounts: %v", err)
+	}
+	r.failing = err != nil
 	return r.users[uid]
 }
 
@@ -96,9 +110,19 @@ func (r *UserResolver) refresh() error {
 // first one counts, just like for the C library.
 func parseUsers(r io.Reader) (map[uint32]string, error) {
 	users := make(map[uint32]string)
-	s := bufio.NewScanner(r)
-	for s.Scan() && len(users) < maxUsers {
-		fields := strings.SplitN(s.Text(), ":", 4)
+	br := bufio.NewReaderSize(r, maxUserEntry)
+	for len(users) < maxUsers {
+		line, cut, err := br.ReadLine()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		fields := strings.SplitN(string(line), ":", 4)
+		for cut {
+			_, cut, _ = br.ReadLine() // an error shows up again at the next entry
+		}
 		if len(fields) < 4 || fields[0] == "" {
 			continue
 		}
@@ -110,5 +134,5 @@ func parseUsers(r io.Reader) (map[uint32]string, error) {
 			users[uint32(uid)] = fields[0]
 		}
 	}
-	return users, s.Err()
+	return users, nil
 }
