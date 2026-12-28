@@ -135,7 +135,7 @@ func TestProcessStateFieldEvaluatorsLinux(t *testing.T) {
 	ps.PGID, ps.SessionID, ps.TTY = 4200, 4100, "pts/3"
 	ps.LoginUID, ps.LoginShellID = 1000, 4101
 	ps.ExecTime = executed
-	ps.ExeInode = pstypes.Inode{Ino: 131074, Ctime: executed.Add(-90 * time.Second), Mtime: executed.Add(-time.Hour)}
+	ps.ExeInode = pstypes.Inode{Ino: 131074, Ctime: executed.Add(-90 * time.Second), Mtime: executed.Add(-time.Hour), FSType: "fuse.sshfs", Device: "user@host:/srv"}
 	ps.IsExeWritable = true
 	ps.Stdin = pstypes.StreamInfo{Mode: unix.S_IFSOCK | 0777, Path: "socket:[4711]", Socket: &pstypes.SocketInfo{
 		Family: unix.AF_INET, Remote: netip.MustParseAddrPort("203.0.113.7:4444"),
@@ -166,6 +166,8 @@ func TestProcessStateFieldEvaluatorsLinux(t *testing.T) {
 		{`ps.exe.mtime < ps.exe.ctime`, true},
 		{`ps.exe.age = 90 and ps.exe.age in (60, 90)`, true},
 		{`ps.exe.age < 60`, false},
+		{`ps.exe.fstype in ('tmpfs', 'fuse.sshfs') and ps.exe.device startswith 'user@'`, true},
+		{`ps.exe.fstype = 'fuse'`, false},
 		{`ps.is_exe_writable and ps.is_exe_memfd = false`, true},
 		{`ps.stdin.type = 'socket' and ps.stdin.path = 'socket:[4711]'`, true},
 		{`ps.stdin.ip = 203.0.113.7 and ps.stdin.port = 4444`, true},
@@ -199,6 +201,7 @@ func TestProcessStateFieldEvaluatorsLinux(t *testing.T) {
 		{`ps.exe.ino = 0`, true},
 		{`ps.exe.ctime >= 0 or ps.exe.mtime >= 0 or ps.exe.age >= 0`, false},
 		{`ps.is_exe_writable or ps.is_exe_memfd`, false},
+		{`ps.exe.fstype = '' and ps.exe.device = ''`, true},
 		{`ps.stdin.type = '' and ps.stdin.path = ''`, true},
 		{`ps.stdout.type = '' and ps.stdout.path = ''`, true},
 		{`ps.stderr.type = '' and ps.stderr.path = ''`, true},

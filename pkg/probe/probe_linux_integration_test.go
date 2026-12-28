@@ -1545,6 +1545,8 @@ os.chdir(sys.argv[1])
 for d in ("upper", "lower", "root"): os.mkdir(d)
 os.close(os.open("lower/mapped", os.O_CREAT))
 os.truncate("lower/mapped", 4096)
+with open("/proc/self/exe", "rb") as src, open("lower/program", "wb") as dst: dst.write(src.read())
+os.chmod("lower/program", 0o700)
 assert libc.unshare(0x20000) == 0                       # CLONE_NEWNS
 def mount(type, target, flags, data):
     return libc.mount(b"none", target, type, ctypes.c_ulong(flags), data)
@@ -1553,6 +1555,7 @@ assert mount(b"overlay", b"root", 0, b"lowerdir=upper:lower") == 0
 libc.mmap.restype = ctypes.c_void_p
 addr = libc.mmap(None, 4096, 1, 2, os.open("root/mapped", os.O_RDONLY), 0)
 assert syscall(10, addr, 4096, 5) == 0                  # mprotect
+os.execv("root/program", ["program", "-c", ""])
 `, dir)
 
 	var got []string
@@ -1562,6 +1565,12 @@ assert syscall(10, addr, 4096, 5) == 0                  # mprotect
 		}
 	}
 	assert.Equal(t, []string{"mmap/root/mapped", "mprotect/root/mapped"}, got)
+
+	executions := eventsOf(t, c, pid, event.Execve)
+	proc := executions[len(executions)-1].PS
+	assert.Equal(t, dir+"/root/program", proc.Exe)
+	assert.Equal(t, "overlay", proc.ExeInode.FSType)
+	assert.Equal(t, "none", proc.ExeInode.Device)
 }
 
 // The arguments don't tell what the process ends up with. The process state belongs to
@@ -1710,9 +1719,23 @@ assert os.waitpid(child, 0)[1] >> 8 == 1
 
 func inodeOf(t *testing.T, path string) pstypes.Inode {
 	t.Helper()
-	var st unix.Stat_t
-	require.NoError(t, unix.Stat(path, &st))
-	return pstypes.Inode{Ino: st.Ino, Dev: uint32(st.Dev), Ctime: time.Unix(st.Ctim.Unix()), Mtime: time.Unix(st.Mtim.Unix())}
+	var st unix.Statx_t
+	require.NoError(t, unix.Statx(unix.AT_FDCWD, path, 0, unix.STATX_BASIC_STATS|unix.STATX_MNT_ID, &st))
+	inode := pstypes.Inode{
+		Ino: st.Ino, Dev: uint32(unix.Mkdev(st.Dev_major, st.Dev_minor)),
+		Ctime: time.Unix(st.Ctime.Sec, int64(st.Ctime.Nsec)), Mtime: time.Unix(st.Mtime.Sec, int64(st.Mtime.Nsec)),
+	}
+	mounts, err := os.ReadFile("/proc/self/mountinfo")
+	require.NoError(t, err)
+	for line := range strings.Lines(string(mounts)) {
+		if col := strings.Fields(line); col[0] == strconv.FormatUint(st.Mnt_id, 10) {
+			// the type and the device follow the separator
+			i := slices.Index(col, "-")
+			inode.FSType, inode.Device = col[i+1], col[i+2]
+		}
+	}
+	require.NotEmpty(t, inode.FSType)
+	return inode
 }
 
 // The state tells about the file as it was when the program was executed. The children run

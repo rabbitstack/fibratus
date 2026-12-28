@@ -59,6 +59,7 @@ func TestFields(t *testing.T) {
 	require.Equal(t, params.String, PsSignal.Type())
 	require.Equal(t, params.Int64, PsLoginUID.Type())
 	require.Equal(t, params.Int64, PsExeAge.Type())
+	require.Equal(t, params.String, PsExeFSType.Type())
 	require.Equal(t, params.Bool, PsIsExeMemfd.Type())
 	require.Equal(t, params.IP, PsStdinIP.Type())
 	require.Equal(t, params.String, MountTarget.Type())

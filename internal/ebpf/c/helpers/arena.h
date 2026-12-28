@@ -216,13 +216,21 @@ static __always_inline void arena__store_kernel_str_param(struct arena *arena,
                     PATH_BUF_LEN + 1);
 }
 
-/* Same as above, but cuts the string if it exceeds the size, including NUL. */
+/*
+ * Same as above, but cuts the string if it exceeds the size, including NUL.
+ * The string may be absent.
+ */
 static __always_inline void arena__store_kernel_strn_param(struct arena *arena,
                                                            const void *str,
                                                            const u32 cap)
 {
   u32 pos = arena__pos(arena);
 
+  if (!str)
+  {
+    arena__store_empty_param(arena);
+    return;
+  }
   arena__commit_str(arena,
                     pos,
                     bpf_probe_read_kernel_str(&arena->data[pos], cap, str),

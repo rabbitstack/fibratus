@@ -189,6 +189,11 @@ type Inode struct {
 	Ctime time.Time `json:"ctime"`
 	// Mtime is when the content of the file has last changed.
 	Mtime time.Time `json:"mtime"`
+	// FSType is the type of the file system, such as ext4 or fuse.sshfs.
+	FSType string `json:"fstype"`
+	// Device is what the file system has been mounted from, such as /dev/sda1. It is merely
+	// a name if there is no device.
+	Device string `json:"device"`
 }
 
 // StreamInfo is what a standard stream is connected to. The zero value stands for a

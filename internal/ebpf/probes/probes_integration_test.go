@@ -291,19 +291,20 @@ func TestProcessLifecycle(t *testing.T) {
 }
 
 // newFileSystem mounts an empty file system that belongs to the test, so the outcome
-// doesn't depend on the options that the one of the temporary directory is mounted with.
-func newFileSystem(t *testing.T) string {
+// doesn't depend on the options that the one of the temporary directory is mounted with. The
+// device doesn't have to exist.
+func newFileSystem(t *testing.T, device string) string {
 	t.Helper()
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(filepath.Dir(dir), 0o755))
-	require.NoError(t, unix.Mount("tmpfs", dir, "tmpfs", 0, "mode=755"))
+	require.NoError(t, unix.Mount(device, dir, "tmpfs", 0, "mode=755"))
 	t.Cleanup(func() { assert.NoError(t, unix.Unmount(dir, unix.MNT_DETACH)) })
 	return dir
 }
 
 func TestExecutable(t *testing.T) {
 	c := startCapture(t)
-	dir := newFileSystem(t)
+	dir := newFileSystem(t, "disk")
 	program, err := exec.LookPath("true")
 	require.NoError(t, err)
 	code, err := os.ReadFile(program)
@@ -338,6 +339,8 @@ func TestExecutable(t *testing.T) {
 		assert.Equal(t, file.Ctim.Nano(), int64(info.ExeCtime))
 		assert.Equal(t, file.Mtim.Nano(), int64(info.ExeMtime))
 		assert.Equal(t, flags, info.ExeFlags)
+		assert.Equal(t, "tmpfs", info.ExeFSType)
+		assert.Empty(t, info.ExeSubtype)
 		return rec
 	}
 
@@ -376,6 +379,7 @@ func TestExecutable(t *testing.T) {
 			path, fd := create(t, strings.ReplaceAll(tt.name, " ", "-"), tt.uid, tt.gid, tt.mode)
 			rec := check(t, path, fd, tt.attr, tt.flags)
 			assert.Equal(t, path, rec.taskInfo.Exe)
+			assert.Equal(t, "disk", rec.taskInfo.ExeDevice)
 		})
 	}
 
@@ -434,7 +438,28 @@ func TestExecutable(t *testing.T) {
 		require.NoError(t, err)
 		rec := check(t, fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), fd), fd, nil, ebpf.ExeFlagWritable|ebpf.ExeFlagMemfd)
 		assert.Equal(t, "/memfd:payload", rec.taskInfo.Exe)
+		assert.Equal(t, "tmpfs", rec.taskInfo.ExeDevice)
 	})
+	for name, tt := range map[string]struct{ mounted, device string }{
+		"file system of a named device": {"USB disk", "USB disk"},
+		"file system without a name":    {"", ""},
+		"file system with a long name":  {strings.Repeat("s", 300), strings.Repeat("s", 255)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mnt := newFileSystem(t, tt.mounted)
+			path := filepath.Join(mnt, "program")
+			require.NoError(t, os.WriteFile(path, code, 0o700))
+			fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+			require.NoError(t, err)
+			defer unix.Close(fd)
+			// nobody can look it up anymore, but it exists as long as somebody uses it
+			require.NoError(t, unix.Unmount(mnt, unix.MNT_DETACH))
+			require.NoError(t, unix.Mount(mnt, mnt, "", unix.MS_BIND, "")) // for the cleanup
+			rec := check(t, fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), fd), fd, nil, ebpf.ExeFlagWritable)
+			assert.Equal(t, tt.device, rec.taskInfo.ExeDevice)
+			assert.Equal(t, tt.device != tt.mounted, rec.Flags&ebpf.FlagTruncated != 0)
+		})
+	}
 	t.Run("file named like one in memory", func(t *testing.T) {
 		path, fd := create(t, "memfd:payload", 0, 0, 0o755)
 		check(t, path, fd, nil, ebpf.ExeFlagWritable)
@@ -468,7 +493,7 @@ func TestExecutable(t *testing.T) {
 
 func TestStandardStreams(t *testing.T) {
 	c := startCapture(t)
-	dir := newFileSystem(t)
+	dir := newFileSystem(t, "disk")
 	sockaddr := func(ip string, port int) unix.Sockaddr {
 		addr := netip.MustParseAddr(ip)
 		if addr.Is4() {
@@ -686,7 +711,7 @@ func TestLargestTaskInfo(t *testing.T) {
 	}
 
 	// no syscall accepts a path of this length, so it takes several to get there
-	cwd := newFileSystem(t)
+	cwd := newFileSystem(t, strings.Repeat("s", 300))
 	dir := open(unix.AT_FDCWD, cwd, unix.O_DIRECTORY)
 	const maxLen = 4095
 	for maxLen-len(cwd) > 256 {
@@ -716,6 +741,7 @@ func TestLargestTaskInfo(t *testing.T) {
 	})
 	info := rec.taskInfo
 	assert.Equal(t, cwd+"/"+name, info.Exe)
+	assert.Equal(t, strings.Repeat("s", 255), info.ExeDevice)
 	assert.Equal(t, cwd, info.Cwd)
 	assert.Len(t, strings.Join(info.Args, "\x00"), 8192)
 	assert.Len(t, strings.Join(info.Envs, "\x00"), 8192)

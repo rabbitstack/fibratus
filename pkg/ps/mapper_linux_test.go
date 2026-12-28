@@ -65,6 +65,8 @@ func taskRecord(typ uint16, pars ...any) ebpftest.Record {
 			ExeDev:              8<<20 | 257,
 			ExeCtime:            uint64(2 * time.Second),
 			ExeMtime:            uint64(time.Second),
+			ExeFSType:           "ext4",
+			ExeDevice:           "/dev/sda1",
 			ExeFlags:            ebpf.ExeFlagWritable | ebpf.ExeFlagMemfd,
 			Container:           4711,
 			Streams: [3]ebpftest.Stream{
@@ -105,7 +107,7 @@ func TestMapperProc(t *testing.T) {
 				SessionID:     8,
 				TTY:           "pts/12",
 				LoginUID:      1000,
-				ExeInode:      pstypes.Inode{Ino: 4711, Dev: 0x100801, Ctime: time.Unix(2, 0), Mtime: time.Unix(1, 0)},
+				ExeInode:      pstypes.Inode{Ino: 4711, Dev: 0x100801, Ctime: time.Unix(2, 0), Mtime: time.Unix(1, 0), FSType: "ext4", Device: "/dev/sda1"},
 				IsExeWritable: true,
 				IsExeMemfd:    true,
 				InContainer:   true,
@@ -157,6 +159,10 @@ func TestMapperExecutable(t *testing.T) {
 	mtime := proc(ebpftest.TaskInfo{ExeIno: 1, ExeMtime: uint64(before1970.UnixNano())}).ExeInode.Mtime
 	assert.True(t, before1970.Equal(mtime), mtime)
 	assert.Equal(t, int64(0), proc(ebpftest.TaskInfo{ExeIno: 1}).ExeInode.Mtime.Unix())
+
+	remote := proc(ebpftest.TaskInfo{ExeIno: 1, ExeFSType: "fuse", ExeSubtype: "sshfs", ExeDevice: "user@host:/"}).ExeInode
+	assert.Equal(t, "fuse.sshfs", remote.FSType)
+	assert.Equal(t, "user@host:/", remote.Device)
 }
 
 func TestMapperStreams(t *testing.T) {

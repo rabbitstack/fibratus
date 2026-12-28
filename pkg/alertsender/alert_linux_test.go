@@ -46,6 +46,7 @@ func TestAlertProcess(t *testing.T) {
 				ExeInode: pstypes.Inode{
 					Ino: 131074, Dev: 2049,
 					Ctime: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Mtime: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
+					FSType: "ext4", Device: "/dev/sda1",
 				},
 				IsExeWritable: true, IsExeMemfd: true,
 				Stdin: pstypes.StreamInfo{Mode: unix.S_IFSOCK | 0o777, Ino: 8, Path: "socket:[8]", Socket: &pstypes.SocketInfo{
@@ -61,7 +62,8 @@ func TestAlertProcess(t *testing.T) {
 			"uid": 1000, "euid": 0, "suid": 1001, "gid": 2000, "egid": 2001, "sgid": 2002, "cap_effective": "0x2000",
 			"username": "alice",
 			"pgid": 4200, "session_id": 4100, "tty": "pts/3", "login_uid": 1000, "login_shell_id": 4100,
-			"exe_inode": {"ino": 131074, "dev": 2049, "ctime": "2026-01-01T00:00:00Z", "mtime": "2025-01-01T00:00:00Z"},
+			"exe_inode": {"ino": 131074, "dev": 2049, "ctime": "2026-01-01T00:00:00Z", "mtime": "2025-01-01T00:00:00Z",
+				"fstype": "ext4", "device": "/dev/sda1"},
 			"is_exe_writable": true, "is_exe_memfd": true,
 			"stdin": {"type": "socket", "mode": "0777", "flags": "O_RDONLY", "ino": 8, "path": "socket:[8]", "socket": {
 				"family": "AF_INET", "protocol": 6, "local": "10.0.0.5:48220", "remote": "203.0.113.7:4444"}},

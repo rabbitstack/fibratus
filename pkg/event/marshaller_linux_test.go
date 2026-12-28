@@ -86,6 +86,7 @@ func shellProcess() *pstypes.PS {
 		ExeInode: pstypes.Inode{
 			Ino: 131074, Dev: 2049,
 			Ctime: time.Date(2026, 1, 1, 0, 0, 0, 5000, time.UTC), Mtime: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
+			FSType: "ext4", Device: "/dev/sda1",
 		},
 		IsExeWritable: true,
 		Stdin:         socket, Stdout: socket,
@@ -105,7 +106,8 @@ func TestMarshalJSONProcess(t *testing.T) {
 			`{"pid": 4242, "ppid": 4241, "name": "sh", "exe": "/usr/bin/dash", "cmdline": "sh -i", "cwd": "/tmp",
 			"uid": 1000, "euid": 0, "suid": 1001, "gid": 2000, "egid": 2001, "sgid": 2002, "cap_effective": "0x1ffffffffff",
 			"pgid": 4200, "sessionid": 4100, "tty": "pts/3", "loginuid": 1000, "loginshellid": 4100,
-			"exe_inode": {"ino": 131074, "dev": 2049, "ctime": "2026-01-01T00:00:00.000005Z", "mtime": "2025-01-01T00:00:00Z"},
+			"exe_inode": {"ino": 131074, "dev": 2049, "ctime": "2026-01-01T00:00:00.000005Z", "mtime": "2025-01-01T00:00:00Z",
+				"fstype": "ext4", "device": "/dev/sda1"},
 			"is_exe_writable": true, "is_exe_memfd": false, "stdin": ` + socket + `, "stdout": ` + socket + `,
 			"stderr": {"type": "chardev", "mode": "0666", "flags": "O_WRONLY", "ino": 5, "path": "/dev/null"}}`,
 		},

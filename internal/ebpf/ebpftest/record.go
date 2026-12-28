@@ -57,7 +57,12 @@ type TaskInfo struct {
 	// ExeCtime and ExeMtime are in nanoseconds since the epoch.
 	ExeCtime uint64
 	ExeMtime uint64
-	ExeFlags uint32
+	// ExeFSType is the type of the file system, and ExeSubtype tells apart the ones that
+	// are implemented in user space.
+	ExeFSType, ExeSubtype string
+	// ExeDevice is what the file system has been mounted from.
+	ExeDevice string
+	ExeFlags  uint32
 	// Container is the inode number of the PID namespace if the process runs in a
 	// container.
 	Container uint32
@@ -150,9 +155,12 @@ func DecodeTaskInfo(r *ebpf.EventRecord) TaskInfo {
 	info.ExeDev = r.ReadUint32(off + 8)
 	info.ExeCtime = r.ReadUint64(off + 12)
 	info.ExeMtime = r.ReadUint64(off + 20)
-	info.ExeFlags = r.ReadUint32(off + 28)
-	info.Container = r.ReadUint32(off + 32)
-	off += 36
+	info.ExeFSType, off = r.ReadString(off + 28)
+	info.ExeSubtype, off = r.ReadString(off)
+	info.ExeDevice, off = r.ReadString(off)
+	info.ExeFlags = r.ReadUint32(off)
+	info.Container = r.ReadUint32(off + 4)
+	off += 8
 	for i := range info.Streams {
 		info.Streams[i], off = decodeStream(r, off)
 	}
@@ -206,7 +214,8 @@ func (r Record) Encode() []byte {
 	if info := r.TaskInfo; info != nil {
 		le.PutUint16(b[30:], uint16(len(b)))
 		b = appendParams(b, info.Exe, Strs(info.Args), info.Cwd, info.ParentStartBootTime, info.TTY, info.LoginUID,
-			Strs(info.Envs), info.ExeIno, info.ExeDev, info.ExeCtime, info.ExeMtime, info.ExeFlags, info.Container)
+			Strs(info.Envs), info.ExeIno, info.ExeDev, info.ExeCtime, info.ExeMtime, info.ExeFSType, info.ExeSubtype,
+			info.ExeDevice, info.ExeFlags, info.Container)
 		for _, s := range info.Streams {
 			b = appendParams(b, s.params()...)
 		}

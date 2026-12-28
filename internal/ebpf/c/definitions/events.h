@@ -23,6 +23,8 @@
 #define PATH_BUF_LEN 4096 /* longest path, including NUL. Power of two */
 #define ARGS_LEN 8192     /* bytes captured from the argument area */
 #define ENVS_LEN 8192     /* bytes captured from the environment area */
+#define FSTYPE_LEN 128    /* longest type of a file system, including NUL */
+#define DEVICE_LEN 256    /* longest name of a mounted device, including NUL */
 #define COMM_LEN 16
 
 /*

@@ -143,6 +143,10 @@ const (
 	PsExeMtime Field = "ps.exe.mtime"
 	// PsExeAge represents the time between the last change of the executable and its execution
 	PsExeAge Field = "ps.exe.age"
+	// PsExeFSType represents the type of the file system the executable is on
+	PsExeFSType Field = "ps.exe.fstype"
+	// PsExeDevice represents the device whose file system the executable is on
+	PsExeDevice Field = "ps.exe.device"
 	// PsIsExeWritable represents the field that indicates if the real user can alter the executable
 	PsIsExeWritable Field = "ps.is_exe_writable"
 	// PsIsExeMemfd represents the field that indicates if the executable only exists in memory

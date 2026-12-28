@@ -80,6 +80,7 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 	proc.LoginUID = cur.U32()
 	proc.Envs = envs(cur.Strs())
 	proc.ExeInode = inode(cur.U64(), cur.U32(), cur.U64(), cur.U64())
+	proc.ExeInode.FSType, proc.ExeInode.Device = fsType(cur.Str(), cur.Str()), cur.Str()
 	flags := cur.U32()
 	proc.IsExeWritable = flags&ebpf.ExeFlagWritable != 0
 	proc.IsExeMemfd = flags&ebpf.ExeFlagMemfd != 0
@@ -188,6 +189,15 @@ func inode(ino uint64, dev uint32, ctime, mtime uint64) pstypes.Inode {
 		Ctime: time.Unix(0, int64(ctime)),
 		Mtime: time.Unix(0, int64(mtime)),
 	}
+}
+
+// fsType renders the type of a file system like /proc/self/mountinfo does. The ones that are
+// implemented in user space have a subtype.
+func fsType(name, subtype string) string {
+	if subtype == "" {
+		return name
+	}
+	return name + "." + subtype
 }
 
 // openLargeFile is O_LARGEFILE, which the kernel adds to whatever a 64-bit program opens.

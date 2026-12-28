@@ -213,6 +213,26 @@ func init() {
 		Field: fields.PsExeAge,
 	})
 
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.ExeInode.FSType
+			}
+			return ""
+		},
+		Field: fields.PsExeFSType,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.ExeInode.Device
+			}
+			return ""
+		},
+		Field: fields.PsExeDevice,
+	})
+
 	RegisterEvaluator(&eval.BoolEvaluator{
 		Get: func(ctx *eval.Context) bool {
 			if ps := ctx.Evt.PS; ps != nil {

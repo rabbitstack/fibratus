@@ -171,17 +171,27 @@ struct exe
   s64 mtime;
   u32 dev;
   u32 flags; /* enum exe_flags */
+  /* the file system, such as fuse with the subtype sshfs, and what has been
+   * mounted, such as /dev/sda1 */
+  const char *fstype;
+  const char *subtype;
+  const char *device;
 };
 
 static __always_inline void exe__read(struct exe *exe, struct file *file,
                                       const struct cred *cred)
 {
-  struct inode *inode = BPF_CORE_READ(file, f_inode);
+  struct inode *inode    = BPF_CORE_READ(file, f_inode);
+  struct super_block *sb = BPF_CORE_READ(inode, i_sb);
+  struct mount *mount    = mount__of(BPF_CORE_READ(file, f_path.mnt));
 
-  exe->ino   = BPF_CORE_READ(inode, i_ino);
-  exe->dev   = BPF_CORE_READ(inode, i_sb, s_dev);
-  exe->ctime = extract__ctime(inode);
-  exe->mtime = extract__mtime(inode);
+  exe->ino     = BPF_CORE_READ(inode, i_ino);
+  exe->dev     = BPF_CORE_READ(sb, s_dev);
+  exe->ctime   = extract__ctime(inode);
+  exe->mtime   = extract__mtime(inode);
+  exe->fstype  = BPF_CORE_READ(sb, s_type, name);
+  exe->subtype = BPF_CORE_READ(sb, s_subtype);
+  exe->device  = BPF_CORE_READ(mount, mnt_devname);
   if (cred__can_write(cred, file))
     exe->flags |= EXE_FLAG_WRITABLE;
   if (memfd__name(file))
@@ -286,13 +296,22 @@ arena__store_task_info(struct arena *arena, struct task_struct *task,
   /* === Info 11: exe_mtime =============================================== */
   arena__store_u64_param(arena, exe.mtime);
 
-  /* === Info 12: exe_flags =============================================== */
+  /* === Info 12: exe_fstype ============================================== */
+  arena__store_kernel_strn_param(arena, exe.fstype, FSTYPE_LEN);
+
+  /* === Info 13: exe_subtype ============================================= */
+  arena__store_kernel_strn_param(arena, exe.subtype, FSTYPE_LEN);
+
+  /* === Info 14: exe_device ============================================== */
+  arena__store_kernel_strn_param(arena, exe.device, DEVICE_LEN);
+
+  /* === Info 15: exe_flags =============================================== */
   arena__store_u32_param(arena, exe.flags);
 
-  /* === Info 13: container =============================================== */
+  /* === Info 16: container =============================================== */
   arena__store_u32_param(arena, extract__container(task));
 
-  /* === Infos 14 to 16: stdin, stdout, stderr ============================ */
+  /* === Infos 17 to 19: stdin, stdout, stderr ============================ */
   for (fd = 0; fd < 3; fd++)
   {
     struct file *file = with_inherited ? extract__file(task, fd) : NULL;
