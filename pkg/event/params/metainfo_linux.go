@@ -186,8 +186,8 @@ var OpenatDescriptor = slices.Concat(
 	[]ParamInfo{
 		{Name: FilePath, Type: Path, WireFormat: WirePath},
 		{Name: DirFD, Type: Enum, WireFormat: WireI32, Enum: DirFDs},
-		{Name: FileFlags, Type: Flags64, WireFormat: WireU64, Flags: OpenFlags, Format: formatOpenFlags},
-		{Name: FileMode, Type: Flags32, WireFormat: WireOptI32, Format: formatFileMode},
+		{Name: FileFlags, Type: Flags64, WireFormat: WireU64, Flags: OpenFlags, Format: FormatOpenFlags},
+		{Name: FileMode, Type: Flags32, WireFormat: WireOptI32, Format: FormatFileMode},
 		{Name: FD, Type: Int64, FromRecord: newDescriptor},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
@@ -211,7 +211,7 @@ var MkdirDescriptor = slices.Concat(
 	[]ParamInfo{
 		{Name: FilePath, Type: Path, WireFormat: WirePath},
 		{Name: DirFD, Type: Enum, WireFormat: WireI32, Enum: DirFDs},
-		{Name: FileMode, Type: Flags32, WireFormat: WireOptI32, Format: formatFileMode},
+		{Name: FileMode, Type: Flags32, WireFormat: WireOptI32, Format: FormatFileMode},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},
@@ -234,7 +234,7 @@ var ChmodDescriptor = slices.Concat(
 	SyscallCommonDescriptor,
 	[]ParamInfo{
 		{Name: FilePath, Type: Path, WireFormat: WirePath},
-		{Name: FileMode, Type: Flags32, WireFormat: WireOptI32, Format: formatFileMode},
+		{Name: FileMode, Type: Flags32, WireFormat: WireOptI32, Format: FormatFileMode},
 		{Name: Exe, Type: Path},
 		{Name: Cmdline, Type: String},
 	},

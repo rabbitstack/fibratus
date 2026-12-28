@@ -43,19 +43,19 @@ func TestFormatFlags(t *testing.T) {
 		{"composite", MapFlags.Format, unix.MAP_SHARED_VALIDATE | unix.MAP_SYNC, "MAP_SHARED_VALIDATE|MAP_SYNC"},
 		{"part of composite", MapFlags.Format, unix.MAP_SHARED, "MAP_SHARED"},
 
-		{"read only", formatOpenFlags, 0, "O_RDONLY"},
-		{"access mode", formatOpenFlags, unix.O_RDWR | unix.O_TRUNC, "O_RDWR|O_TRUNC"},
-		{"sync implies dsync", formatOpenFlags, unix.O_WRONLY | unix.O_SYNC, "O_WRONLY|O_SYNC"},
-		{"dsync", formatOpenFlags, unix.O_DSYNC, "O_RDONLY|O_DSYNC"},
-		{"tmpfile implies directory", formatOpenFlags, unix.O_TMPFILE | unix.O_RDWR, "O_RDWR|O_TMPFILE"},
+		{"read only", FormatOpenFlags, 0, "O_RDONLY"},
+		{"access mode", FormatOpenFlags, unix.O_RDWR | unix.O_TRUNC, "O_RDWR|O_TRUNC"},
+		{"sync implies dsync", FormatOpenFlags, unix.O_WRONLY | unix.O_SYNC, "O_WRONLY|O_SYNC"},
+		{"dsync", FormatOpenFlags, unix.O_DSYNC, "O_RDONLY|O_DSYNC"},
+		{"tmpfile implies directory", FormatOpenFlags, unix.O_TMPFILE | unix.O_RDWR, "O_RDWR|O_TMPFILE"},
 
 		{"fork", formatCloneFlags, uint64(unix.SIGCHLD), "SIGCHLD"},
 		{"no flags", formatCloneFlags, 0, "0"},
 		{"time namespace", formatCloneFlags, unix.CLONE_NEWTIME | uint64(unix.SIGCHLD), "CLONE_NEWTIME|SIGCHLD"},
 		{"real-time exit signal", formatCloneFlags, unix.CLONE_VM | 40, "CLONE_VM|40"},
 
-		{"mode", formatFileMode, 0o4755, "04755"},
-		{"no permissions", formatFileMode, 0, "0"},
+		{"mode", FormatFileMode, 0o4755, "04755"},
+		{"no permissions", FormatFileMode, 0, "0"},
 
 		{"no capabilities", Capabilities.Format, 0, "0"},
 		{"capabilities", Capabilities.Format, 1<<unix.CAP_CHOWN | 1<<unix.CAP_CHECKPOINT_RESTORE, "CAP_CHOWN|CAP_CHECKPOINT_RESTORE"},

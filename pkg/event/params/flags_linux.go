@@ -265,8 +265,8 @@ func formatBits(v uint64) string {
 	return "0x" + strconv.FormatUint(v, 16)
 }
 
-// formatOpenFlags renders the access mode followed by the flags.
-func formatOpenFlags(v uint64) string {
+// FormatOpenFlags renders the access mode followed by the flags.
+func FormatOpenFlags(v uint64) string {
 	var mode string
 	switch v & unix.O_ACCMODE {
 	case unix.O_RDONLY:
@@ -318,8 +318,8 @@ func formatWaitStatus(v uint64) string {
 	return strconv.Itoa(status.ExitStatus())
 }
 
-// formatFileMode renders the permission bits in the octal notation.
-func formatFileMode(v uint64) string {
+// FormatFileMode renders the permission bits in the octal notation.
+func FormatFileMode(v uint64) string {
 	if v == 0 {
 		return "0"
 	}

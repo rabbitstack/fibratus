@@ -27,6 +27,7 @@ import (
 
 	capver "github.com/rabbitstack/fibratus/pkg/cap/version"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/util/hostname"
 )
 
@@ -102,7 +103,13 @@ func (e *Event) MarshalJSON() []byte {
 	if e.PS != nil {
 		payload.PS = &processSummary{
 			PID: e.PS.PID, Ppid: e.PS.Ppid, Name: e.PS.Name, Exe: e.PS.Exe,
-			Cmdline: e.PS.Cmdline, Cwd: e.PS.Cwd, UID: e.PS.Credentials.RealUID, GID: e.PS.Credentials.RealGID,
+			Cmdline: e.PS.Cmdline, Cwd: e.PS.Cwd, Credentials: e.PS.Credentials,
+			PGID: e.PS.PGID, SessionID: e.PS.SessionID, TTY: e.PS.TTY, LoginShellID: e.PS.LoginShellID,
+			ExeInode: e.PS.ExeInode, IsExeWritable: e.PS.IsExeWritable, IsExeMemfd: e.PS.IsExeMemfd,
+			Stdin: e.PS.Stdin, Stdout: e.PS.Stdout, Stderr: e.PS.Stderr,
+		}
+		if e.PS.LoginUID != pstypes.NoLoginUID {
+			payload.PS.LoginUID = &e.PS.LoginUID
 		}
 	}
 
@@ -113,7 +120,8 @@ func (e *Event) MarshalJSON() []byte {
 	return b
 }
 
-// processSummary is the process state included in the JSON payload.
+// processSummary is the process state included in the JSON payload. What the process
+// doesn't have, such as a terminal, and what is unknown is left out.
 type processSummary struct {
 	PID     uint32 `json:"pid"`
 	Ppid    uint32 `json:"ppid"`
@@ -121,8 +129,18 @@ type processSummary struct {
 	Exe     string `json:"exe"`
 	Cmdline string `json:"cmdline"`
 	Cwd     string `json:"cwd"`
-	UID     uint32 `json:"uid"`
-	GID     uint32 `json:"gid"`
+	pstypes.Credentials
+	PGID          uint32             `json:"pgid"`
+	SessionID     uint32             `json:"sessionid"`
+	TTY           string             `json:"tty,omitempty"`
+	LoginUID      *uint32            `json:"loginuid,omitempty"`
+	LoginShellID  uint32             `json:"loginshellid,omitempty"`
+	ExeInode      pstypes.Inode      `json:"exe_inode,omitzero"`
+	IsExeWritable bool               `json:"is_exe_writable"`
+	IsExeMemfd    bool               `json:"is_exe_memfd"`
+	Stdin         pstypes.StreamInfo `json:"stdin,omitzero"`
+	Stdout        pstypes.StreamInfo `json:"stdout,omitzero"`
+	Stderr        pstypes.StreamInfo `json:"stderr,omitzero"`
 }
 
 // UnmarshalRaw recovers an event from a capture buffer.

@@ -22,11 +22,14 @@ package event
 
 import (
 	"encoding/json"
+	"net/netip"
 	"testing"
+	"time"
 
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func TestMarshalJSON(t *testing.T) {
@@ -65,4 +68,67 @@ func TestMarshalJSONParamsAndState(t *testing.T) {
 
 	var nilEvent *Event
 	assert.Empty(t, nilEvent.MarshalJSON())
+}
+
+// shellProcess returns the state of a shell that someone controls through a socket.
+func shellProcess() *pstypes.PS {
+	socket := pstypes.StreamInfo{Mode: unix.S_IFSOCK | 0o777, Flags: unix.O_RDWR, Ino: 8, Path: "socket:[8]", Socket: &pstypes.SocketInfo{
+		Family: unix.AF_INET, Protocol: unix.IPPROTO_TCP,
+		Local: netip.MustParseAddrPort("10.0.0.5:48220"), Remote: netip.MustParseAddrPort("203.0.113.7:4444"),
+	}}
+	return &pstypes.PS{
+		PID: 4242, Ppid: 4241, Name: "sh", Exe: "/usr/bin/dash", Cmdline: "sh -i", Cwd: "/tmp",
+		Credentials: pstypes.Credentials{RealUID: 1000, SavedUID: 1001, RealGID: 2000, EffectiveGID: 2001, SavedGID: 2002},
+		PGID:        4200, SessionID: 4100, TTY: "pts/3", LoginUID: 1000, LoginShellID: 4100,
+		ExeInode: pstypes.Inode{
+			Ino: 131074, Dev: 2049,
+			Ctime: time.Date(2026, 1, 1, 0, 0, 0, 5000, time.UTC), Mtime: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
+		},
+		IsExeWritable: true,
+		Stdin:         socket, Stdout: socket,
+		Stderr: pstypes.StreamInfo{Mode: unix.S_IFCHR | 0o666, Flags: unix.O_WRONLY, Ino: 5, Path: "/dev/null"},
+	}
+}
+
+func TestMarshalJSONProcess(t *testing.T) {
+	socket := `{"type": "socket", "mode": "0777", "flags": "O_RDWR", "ino": 8, "path": "socket:[8]", "socket": {
+		"family": "AF_INET", "protocol": 6, "local": "10.0.0.5:48220", "remote": "203.0.113.7:4444"}}`
+	tests := map[string]struct {
+		ps   *pstypes.PS
+		want string
+	}{
+		"complete": {
+			shellProcess(),
+			`{"pid": 4242, "ppid": 4241, "name": "sh", "exe": "/usr/bin/dash", "cmdline": "sh -i", "cwd": "/tmp",
+			"uid": 1000, "euid": 0, "suid": 1001, "gid": 2000, "egid": 2001, "sgid": 2002,
+			"pgid": 4200, "sessionid": 4100, "tty": "pts/3", "loginuid": 1000, "loginshellid": 4100,
+			"exe_inode": {"ino": 131074, "dev": 2049, "ctime": "2026-01-01T00:00:00.000005Z", "mtime": "2025-01-01T00:00:00Z"},
+			"is_exe_writable": true, "is_exe_memfd": false, "stdin": ` + socket + `, "stdout": ` + socket + `,
+			"stderr": {"type": "chardev", "mode": "0666", "flags": "O_WRONLY", "ino": 5, "path": "/dev/null"}}`,
+		},
+		"unknown program": {
+			&pstypes.PS{PID: 7, Ppid: 1, Name: "daemon", PGID: 7, SessionID: 7, LoginUID: pstypes.NoLoginUID},
+			`{"pid": 7, "ppid": 1, "name": "daemon", "exe": "", "cmdline": "", "cwd": "",
+			"uid": 0, "euid": 0, "suid": 0, "gid": 0, "egid": 0, "sgid": 0, "pgid": 7, "sessionid": 7,
+			"is_exe_writable": false, "is_exe_memfd": false}`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var decoded struct {
+				PS json.RawMessage `json:"ps"`
+			}
+			require.NoError(t, json.Unmarshal((&Event{Type: Execve, PS: tt.ps}).MarshalJSON(), &decoded))
+			assert.JSONEq(t, tt.want, string(decoded.PS))
+		})
+	}
+}
+
+func BenchmarkMarshalJSON(b *testing.B) {
+	evt := parse(b, openatRecord())
+	evt.PS = shellProcess()
+	b.ReportAllocs()
+	for b.Loop() {
+		evt.MarshalJSON()
+	}
 }

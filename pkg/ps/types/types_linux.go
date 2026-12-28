@@ -22,15 +22,18 @@ package types
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"math"
 	"net/netip"
 	"path"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
+	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"golang.org/x/sys/unix"
 )
@@ -199,7 +202,7 @@ type StreamInfo struct {
 	// the same way as in /proc, such as pipe:[4711]. Long paths are cut.
 	Path string `json:"path"`
 	// Socket is nil unless the stream is a socket.
-	Socket *SocketInfo `json:"socket"`
+	Socket *SocketInfo `json:"socket,omitempty"`
 }
 
 // SocketInfo describes the ends of a socket.
@@ -210,10 +213,10 @@ type SocketInfo struct {
 	Protocol uint16 `json:"protocol"`
 	// Local and Remote are the addresses of an IP socket. The remote one is the zero value
 	// if the socket isn't connected.
-	Local  netip.AddrPort `json:"local"`
-	Remote netip.AddrPort `json:"remote"`
+	Local  netip.AddrPort `json:"local,omitzero"`
+	Remote netip.AddrPort `json:"remote,omitzero"`
 	// Path is the name of a UNIX socket, or the one of its peer if it has none itself.
-	Path string `json:"path"`
+	Path string `json:"path,omitempty"`
 }
 
 // Type returns the kind of file the stream is connected to. It is empty if the stream is
@@ -246,6 +249,33 @@ func (s StreamInfo) Remote() netip.AddrPort {
 		return netip.AddrPort{}
 	}
 	return s.Socket.Remote
+}
+
+// MarshalJSON renders the mode and the flags in the same way as the parameters of the
+// events. The kind of file is told by name instead of being a part of the mode.
+func (s StreamInfo) MarshalJSON() ([]byte, error) {
+	type info StreamInfo
+	return json.Marshal(struct {
+		Type  string `json:"type"`
+		Mode  string `json:"mode"`
+		Flags string `json:"flags"`
+		info
+	}{
+		s.Type(), params.FormatFileMode(uint64(s.Mode &^ unix.S_IFMT)), params.FormatOpenFlags(uint64(s.Flags)), info(s),
+	})
+}
+
+// MarshalJSON renders the family in the same way as the parameters of the events.
+func (s SocketInfo) MarshalJSON() ([]byte, error) {
+	type info SocketInfo
+	family, ok := params.SocketFamilies[uint32(s.Family)]
+	if !ok {
+		family = strconv.Itoa(int(s.Family))
+	}
+	return json.Marshal(struct {
+		Family string `json:"family"`
+		info
+	}{family, info(s)})
 }
 
 // Credentials are the user and group identifiers of a process. The real ones tell who

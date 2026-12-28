@@ -21,6 +21,8 @@
 package types
 
 import (
+	"encoding/json"
+	"net/netip"
 	"sync"
 	"testing"
 
@@ -135,6 +137,32 @@ func TestStreamType(t *testing.T) {
 		0o600:                 "anon_inode",
 	} {
 		assert.Equal(t, want, StreamInfo{Mode: mode}.Type())
+	}
+}
+
+func TestMarshalStream(t *testing.T) {
+	for want, stream := range map[string]StreamInfo{
+		`{"type":"file","mode":"0644","flags":"O_WRONLY|O_APPEND","ino":7,"path":"/var/log/app"}`: {
+			Mode: unix.S_IFREG | 0o644, Flags: unix.O_WRONLY | unix.O_APPEND, Ino: 7, Path: "/var/log/app",
+		},
+		`{"type":"socket","mode":"0777","flags":"O_RDWR","ino":8,"path":"socket:[8]",
+			"socket":{"family":"AF_INET","protocol":6,"local":"10.0.0.5:48220","remote":"203.0.113.7:4444"}}`: {
+			Mode: unix.S_IFSOCK | 0o777, Flags: unix.O_RDWR, Ino: 8, Path: "socket:[8]", Socket: &SocketInfo{
+				Family: unix.AF_INET, Protocol: unix.IPPROTO_TCP,
+				Local: netip.MustParseAddrPort("10.0.0.5:48220"), Remote: netip.MustParseAddrPort("203.0.113.7:4444"),
+			},
+		},
+		`{"type":"socket","mode":"0","flags":"O_RDONLY","ino":9,"path":"socket:[9]",
+			"socket":{"family":"AF_UNIX","protocol":0,"path":"/run/systemd/journal/stdout"}}`: {
+			Mode: unix.S_IFSOCK, Ino: 9, Path: "socket:[9]", Socket: &SocketInfo{Family: unix.AF_UNIX, Path: "/run/systemd/journal/stdout"},
+		},
+		`{"type":"socket","mode":"0777","flags":"O_RDWR","ino":10,"path":"socket:[10]","socket":{"family":"250","protocol":0}}`: {
+			Mode: unix.S_IFSOCK | 0o777, Flags: unix.O_RDWR, Ino: 10, Path: "socket:[10]", Socket: &SocketInfo{Family: 250},
+		},
+	} {
+		b, err := json.Marshal(stream)
+		require.NoError(t, err)
+		assert.JSONEq(t, want, string(b))
 	}
 }
 
