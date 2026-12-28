@@ -503,7 +503,7 @@ func (p *Probe) Handle(evt *event.Event) {
 		log.Infof("process state resynchronized: added=%d updated=%d removed=%d", added, updated, removed)
 	}
 
-	if !p.updateState(evt) || !p.enabledEventTypes.Load()[evt.Type] {
+	if !p.handleEvent(evt) || !p.enabledEventTypes.Load()[evt.Type] {
 		return
 	}
 	p.stats.EventsProcessed.Add(1)
@@ -532,66 +532,86 @@ func (p *Probe) report(err error) {
 	}
 }
 
-// updateState applies the event to the process state and attaches the state to the
-// event. It reports false if the event is a duplicate.
-func (p *Probe) updateState(evt *event.Event) bool {
-	switch {
-	case evt.Type == event.Execve && evt.PS != nil:
-		p.psnap.Exec(evt.PS)
-		return true
-	case evt.Type == event.Clone && evt.PS != nil:
-		p.psnap.Fork(evt.PS)
-		return true
-	case evt.Type == event.Exit:
+// handleEvent applies the event to the process state, and attaches the state of the
+// process to the event. It reports false if the event is a duplicate.
+func (p *Probe) handleEvent(evt *event.Event) bool {
+	switch evt.Type {
+	case event.Clone:
+		if evt.PS != nil {
+			p.psnap.Fork(evt.PS)
+			return true
+		}
+		evt.PS = p.currentProcess(evt)
+		if evt.IsCreateThread() {
+			p.psnap.AddThread(evt.PS, evt.Tid, p.clock.BootTime(evt.Timestamp))
+		}
+	case event.Execve:
+		if evt.PS != nil {
+			p.psnap.Exec(evt.PS)
+			return true
+		}
+		// the program couldn't be started, so the process still runs the former one
+		evt.PS = p.currentProcess(evt)
+	case event.Exit:
 		proc, ok := p.psnap.Exit(ps.IdentityOf(evt))
 		if proc == nil {
 			proc = p.mapper.PartialProc(evt)
 		}
 		evt.PS = proc
 		return ok
-	}
-
-	evt.PS = p.findProcess(evt)
-	switch {
-	case evt.IsCreateThread():
-		p.psnap.AddThread(evt.PS, evt.Tid, p.clock.BootTime(evt.Timestamp))
-	case evt.Type == event.ExitThread:
+	case event.ExitThread:
+		evt.PS = p.currentProcess(evt)
 		p.psnap.RemoveThread(evt.PS, evt.Tid, p.clock.BootTime(evt.Timestamp))
-	case evt.Type == event.Chdir:
-		evt.PS = evt.PS.Clone()
+	case event.Setuid, event.Setgid, event.Setsid:
+		// these are about what the process was when it asked for the change
+		evt.PS = p.findProcess(evt)
+		p.refreshProcess(evt.PS, evt)
+	case event.Chdir:
+		evt.PS = p.currentProcess(evt).Clone()
 		evt.PS.SetCwd(evt.GetParamAsString(params.FilePath), p.clock.BootTime(evt.Timestamp))
 		p.psnap.Put(evt.PS)
-	case evt.IsMapFile():
-		evt.PS = p.psnap.AddMmap(evt.PS, p.mapper.Mmap(evt))
-	case evt.IsUnmap():
-		addr, size := evt.GetParamAsUint64(params.MemBaseAddress), evt.GetParamAsUint64(params.MemRegionSize)
-		evt.PS = p.psnap.RemoveMmaps(evt.PS, addr, size)
+	case event.Mmap:
+		evt.PS = p.currentProcess(evt)
+		if evt.IsMapFile() {
+			evt.PS = p.psnap.AddMmap(evt.PS, p.mapper.Mmap(evt))
+		}
+	case event.Munmap:
+		evt.PS = p.currentProcess(evt)
+		if evt.IsUnmap() {
+			addr, size := evt.GetParamAsUint64(params.MemBaseAddress), evt.GetParamAsUint64(params.MemRegionSize)
+			evt.PS = p.psnap.RemoveMmaps(evt.PS, addr, size)
+		}
+	case event.DNSLookup:
+		// A lookup is reported after the fact, so it tells nothing about the present. The
+		// process may have exited or changed its credentials in the meantime.
+		if proc, ok := p.psnap.FindInstance(ps.IdentityOf(evt)); ok {
+			evt.PS = proc
+		}
+	default:
+		evt.PS = p.currentProcess(evt)
 	}
 	return true
+}
+
+// currentProcess returns the state of the process that generated the event, brought up to
+// date with what the event tells about it.
+func (p *Probe) currentProcess(evt *event.Event) *pstypes.PS {
+	return p.refreshProcess(p.findProcess(evt), evt)
 }
 
 // findProcess returns the state of the process that generated the event. If the
 // process is unknown, because an event was lost, the state is made up of what this one
 // tells about it. The next scan completes the rest.
 func (p *Probe) findProcess(evt *event.Event) *pstypes.PS {
-	proc, ok := p.psnap.FindInstance(ps.IdentityOf(evt))
-	// A lookup is reported after the fact, so it tells nothing about the present. The
-	// process may have exited or changed its credentials in the meantime.
-	if evt.Type == event.DNSLookup {
-		if !ok {
-			return evt.PS
-		}
+	if proc, ok := p.psnap.FindInstance(ps.IdentityOf(evt)); ok {
 		return proc
 	}
-	if !ok {
-		proc = p.mapper.PartialProc(evt)
-		if p.psnap.Put(proc) {
-			p.stats.ProcessesMissed.Add(1)
-			p.missed.Store(true)
-		}
-		return proc
+	proc := p.mapper.PartialProc(evt)
+	if p.psnap.Put(proc) {
+		p.stats.ProcessesMissed.Add(1)
+		p.missed.Store(true)
 	}
-	return p.refreshProcess(proc, evt)
+	return proc
 }
 
 // refreshProcess brings the state up to date with what the event tells about the
@@ -607,16 +627,11 @@ func (p *Probe) refreshProcess(proc *pstypes.PS, evt *event.Event) *pstypes.PS {
 	if proc.Credentials == creds && proc.PGID == pgid && proc.SessionID == sid {
 		return proc
 	}
-	refreshed := proc.Clone()
-	refreshed.SetCredentials(creds)
-	refreshed.SetSession(pgid, sid)
-	p.psnap.Put(refreshed)
-	switch evt.Type {
-	case event.Setuid, event.Setgid, event.Setsid:
-		// these are about what the process was when it asked for the change
-		return proc
-	}
-	return refreshed
+	proc = proc.Clone()
+	proc.SetCredentials(creds)
+	proc.SetSession(pgid, sid)
+	p.psnap.Put(proc)
+	return proc
 }
 
 // setExecveParams completes the executable path and command line parameters
