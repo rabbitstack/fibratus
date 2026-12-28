@@ -51,6 +51,7 @@
 #define NR_SETRESUID 117
 #define NR_SETRESGID 119
 #define NR_CAPSET 126
+#define NR_PIVOT_ROOT 155
 #define NR_PRCTL 157
 #define NR_CHROOT 161
 #define NR_MOUNT 165
@@ -70,6 +71,7 @@
 #define NR_ACCEPT4 288
 #define NR_DUP3 292
 #define NR_PIPE2 293
+#define NR_SETNS 308
 #define NR_PROCESS_VM_READV 310
 #define NR_PROCESS_VM_WRITEV 311
 #define NR_FINIT_MODULE 313

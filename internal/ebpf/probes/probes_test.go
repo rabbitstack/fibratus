@@ -104,6 +104,7 @@ func TestSelectors(t *testing.T) {
 	lifecycle := pairs()
 	assert.ElementsMatch(t, []ebpf.ProbeIdentificationPair{
 		TaskIterator, SelfTest, pair("sys_exit_dispatch"), pair("sys_chdir"), pair("sys_fchdir"),
+		pair("sys_setns"), pair("sys_pivot_root"),
 		pair("sched_process_fork"), pair("sched_process_exec"), pair("sched_process_exit"),
 	}, lifecycle)
 	assert.Equal(t, append(lifecycle, pair("sys_unlink"), pair("sys_unlinkat"), pair("security_path_unlink")),

@@ -421,6 +421,7 @@ func TestProbeAllEvents(t *testing.T) {
 		{"main thread exits first", testMainThreadExitsFirst},
 		{"io_uring worker exits last", testWorkerExitsLast},
 		{"working directory of a thread", testWorkingDirectoryOfThread},
+		{"working directory in another mount namespace", testWorkingDirectoryInMountNamespace},
 		{"credentials of a thread", testCredentialsOfThread},
 		{"files", testFileEvents},
 		{"path resolution", testResolvesPaths},
@@ -2298,6 +2299,38 @@ os.close(os.open("/etc/hostname", os.O_RDONLY))
 	assert.Equal(t, []string{"/tmp", "/tmp", "/etc"}, cwds)
 }
 
+// The working directory can change without anybody asking for another one.
+func testWorkingDirectoryInMountNamespace(t *testing.T, _ *Probe, c *eventCollector) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	pid := runPython(t, `
+def unshare():
+    assert libc.unshare(0x20000) == 0                                          # CLONE_NEWNS
+    assert libc.mount(None, b"/", None, ctypes.c_ulong(0x44000), None) == 0    # MS_REC | MS_PRIVATE
+def check(want):
+    assert os.getcwd() == want, os.getcwd()
+    os.kill(os.getpid(), 0)
+
+namespace = os.open("/proc/self/ns/mnt", os.O_RDONLY)
+os.chdir("/etc")
+unshare(); check("/etc")
+assert syscall(308, namespace, 0) == 0; check("/")                             # setns
+
+unshare()
+assert libc.mount(b"none", sys.argv[1].encode(), b"tmpfs", ctypes.c_ulong(0), None) == 0
+os.chdir(sys.argv[1])
+os.mkdir("old"); os.mkdir("dir")
+os.chdir("dir"); check(sys.argv[1] + "/dir")
+assert syscall(155, b"..", b"../old") == 0; check("/dir")                      # pivot_root
+`, dir)
+
+	var cwds []string
+	for _, e := range eventsOf(t, c, pid, event.Kill) {
+		cwds = append(cwds, e.PS.Cwd)
+	}
+	assert.Equal(t, []string{"/etc", "/", dir + "/dir", "/dir"}, cwds)
+}
+
 // A server may have a thread act on behalf of a client, which leaves the other threads
 // alone. It takes the C library to change them all.
 func testCredentialsOfThread(t *testing.T, p *Probe, c *eventCollector) {
@@ -2600,6 +2633,10 @@ func test32BitProgram(t *testing.T, _ *Probe, c *eventCollector) {
 		// capset of another process, and setsid
 		{185, args{p.words(0x20080522, 1), p.words(1, 3, 0, 1<<7, 1<<7, 0)}, event.Capset, "126", want{params.CapEffective: "CAP_CHOWN|CAP_BPF", params.CapPermitted: "CAP_CHOWN|CAP_DAC_OVERRIDE|CAP_BPF", params.CapInheritable: "0", params.Retval: "-1"}},
 		{66, nil, event.Setsid, "112", nil},
+		// chdir, open and setns
+		{12, args{p.str("/proc")}, 0, "", nil},
+		{5, args{p.str("/proc/self/ns/mnt"), 0}, event.Openat, "2", want{params.FD: "13"}},
+		{346, args{13, 0}, 0, "", nil},
 	}
 	for _, c := range calls {
 		p.syscall(c.nr, c.args...)
@@ -2632,6 +2669,7 @@ func test32BitProgram(t *testing.T, _ *Probe, c *eventCollector) {
 			events = append(events, evt)
 		}
 	}
+	last := events[len(events)-1]
 	for _, c := range calls {
 		if c.typ == event.Unknown {
 			continue
@@ -2652,6 +2690,8 @@ func test32BitProgram(t *testing.T, _ *Probe, c *eventCollector) {
 	})
 	assert.Equal(t, "57", fork.GetParamAsString(params.SyscallID))
 	assert.Equal(t, execve.PID, fork.PS.Ppid)
+	assert.Equal(t, "/", fork.PS.Cwd)
+	assert.Equal(t, "/proc", last.PS.Cwd)
 	// The program doesn't tell whether it needs an executable stack. The kernel makes all of
 	// the memory it can read executable then, including the first two mappings.
 	files := mapsOf(fork.PS)

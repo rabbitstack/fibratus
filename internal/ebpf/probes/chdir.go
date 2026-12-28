@@ -29,9 +29,11 @@ func chdirProbes() []*ebpf.Probe {
 	return []*ebpf.Probe{
 		onSyscallExit("chdir", unix.SYS_CHDIR),
 		onSyscallExit("fchdir", unix.SYS_FCHDIR),
+		onSyscallExit("setns", unix.SYS_SETNS),
+		onSyscallExit("pivot_root", unix.SYS_PIVOT_ROOT),
 	}
 }
 
 func chdirSelectors() []ebpf.ProbesSelector {
-	return []ebpf.ProbesSelector{allOf("sys_chdir", "sys_fchdir")}
+	return []ebpf.ProbesSelector{allOf("sys_chdir", "sys_fchdir", "sys_setns", "sys_pivot_root")}
 }
