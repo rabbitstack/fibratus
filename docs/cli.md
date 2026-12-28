@@ -2,7 +2,7 @@
 
 ### `run`
 
-Bootstraps the probe and streams events to the console or other [output](telemetry/outputs/outputs.md) sinks, or executes a filament. It also accepts an optional filter expression. The rule engine doesn't run in this mode. Detection is the job of the sensor service. Examples:
+Bootstraps the probe and streams events to the console or other [output](telemetry/outputs.md) sinks, or executes a filament. It also accepts an optional filter expression. The rule engine doesn't run in this mode. Detection is the job of the sensor service. Examples:
 
 1. Collect all events
 

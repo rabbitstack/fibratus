@@ -578,7 +578,7 @@ researchers to identify and classify malware samples. With YARA you can create d
 
 ##### Return
 
-> `return` Boolean If any rule the function returns true or false othwerise
+> `return` Boolean If any rule the function returns true or false otherwise
 
 ##### Usage
 
