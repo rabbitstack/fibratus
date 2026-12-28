@@ -20,6 +20,7 @@ package eval
 
 import (
 	"fmt"
+	"net"
 	"regexp"
 	"strconv"
 	"strings"
@@ -33,6 +34,8 @@ var modifierRegexp = regexp.MustCompile(`%([1-9]?)\.?([a-z0-9A-Z\[\]._]+)`)
 
 // modifier is the field modifier found in the text.
 type modifier struct {
+	// start and end are the position of the modifier in the text
+	start, end int
 	// ordinal selects the event of the sequence, counted from one
 	ordinal string
 	// field is the field as written, e.g. ps.name, or evt.arg[name]
@@ -45,13 +48,15 @@ type modifier struct {
 // sentence, e.g. in `started by %ps.name.`, is not part of the field name.
 func modifiers(s string) []modifier {
 	var mods []modifier
-	for _, m := range modifierRegexp.FindAllStringSubmatch(s, -1) {
-		field := strings.TrimRight(m[2], ".")
+	for _, m := range modifierRegexp.FindAllStringSubmatchIndex(s, -1) {
+		field := strings.TrimRight(s[m[4]:m[5]], ".")
 		name, arg := field, ""
 		if n, k := strings.Index(field, "["), strings.Index(field, "]"); n >= 0 && k > n {
 			name, arg = field[:n], field[n+1:k]
 		}
-		mods = append(mods, modifier{ordinal: m[1], field: field, name: fields.Field(name), arg: arg})
+		mods = append(mods, modifier{
+			start: m[0], end: m[4] + len(field), ordinal: s[m[2]:m[3]], field: field, name: fields.Field(name), arg: arg,
+		})
 	}
 	return mods
 }
@@ -86,7 +91,10 @@ func (p *Program) InterpolateFields(evts []*event.Event) string {
 		return ""
 	}
 	s := p.interpolation.text
-	r := s
+	// Every modifier is replaced where it was found. The name of a field may begin like
+	// the one of another field, and a value may look like a modifier.
+	var b strings.Builder
+	var pos int
 	for _, m := range modifiers(s) {
 		i := 1
 		if m.ordinal != "" {
@@ -102,18 +110,16 @@ func (p *Program) InterpolateFields(evts []*event.Event) string {
 		if f := p.interpolation.fields.LookupByExpr(m.field); f != nil {
 			val = p.valueOf(*f, evts[i-1])
 		}
-		old := "%" + m.ordinal
-		if m.ordinal != "" {
-			old += "."
-		}
-		old += m.field
+		b.WriteString(s[pos:m.start])
 		if !isEmpty(val) {
-			r = strings.ReplaceAll(r, old, fmt.Sprintf("%v", val))
+			fmt.Fprintf(&b, "%v", val)
 		} else {
-			r = strings.ReplaceAll(r, old, "N/A")
+			b.WriteString("N/A")
 		}
+		pos = m.end
 	}
-	return r
+	b.WriteString(s[pos:])
+	return b.String()
 }
 
 // valueOf reads the field from the event. It returns nil if there is
@@ -137,7 +143,7 @@ func (p *Program) valueOf(f Field, evt *event.Event) any {
 
 // isEmpty tells if the value stands for the absence of the value. The field that
 // the event can't serve evaluates to the default value of its type, so the empty
-// string and the empty slice are treated the same as no value.
+// string, slice and address are treated the same as no value.
 func isEmpty(val any) bool {
 	switch v := val.(type) {
 	case nil:
@@ -145,6 +151,8 @@ func isEmpty(val any) bool {
 	case string:
 		return v == ""
 	case []string:
+		return len(v) == 0
+	case net.IP:
 		return len(v) == 0
 	}
 	return false
