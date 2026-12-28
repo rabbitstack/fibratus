@@ -125,6 +125,15 @@ func runScenarios(t *testing.T, p *Probe, c *eventCollector, scenarios []scenari
 	}
 }
 
+// writeProgram creates an executable. Nobody may fork while the file is open, because the
+// kernel refuses to run it as long as a child of another scenario has it open too.
+func writeProgram(t *testing.T, path string, code []byte) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	require.NoError(t, os.WriteFile(path, code, 0o755))
+}
+
 func testConfig() *config.Config {
 	cfg := &config.Config{}
 	cfg.EventSource.EnableFileIOEvents = true
@@ -1909,7 +1918,7 @@ func test32BitProgram(t *testing.T, _ *Probe, c *eventCollector) {
 	p.syscall(1, 7) // exit
 
 	path := filepath.Join(dir, "elf32")
-	require.NoError(t, os.WriteFile(path, p.elf(), 0o755))
+	writeProgram(t, path, p.elf())
 	cmd := exec.Command(path, "arg")
 	cmd.Dir = dir
 	err = cmd.Run()
