@@ -704,6 +704,7 @@ type modelProc struct {
 	sid                     uint32
 	start, execID           uint64
 	exe, cwd, tty           string
+	ino                     uint64 // every execution runs another file
 	creatorStart            uint64
 	creatorExe              string
 	threads                 []uint32
@@ -723,7 +724,7 @@ const modelIDs = 48
 
 func newKernelModel(seed uint64) *kernelModel {
 	k := &kernelModel{rnd: rand.New(rand.NewPCG(seed, 0)), now: second, nested: seed%2 != 0, exits: make(map[uint32]uint64)}
-	k.procs = map[uint32]*modelProc{testPID: {pid: testPID, start: 1, execID: 1, exe: "/sbin/init", cwd: "/"}}
+	k.procs = map[uint32]*modelProc{testPID: {pid: testPID, start: 1, execID: 1, exe: "/sbin/init", ino: 1, cwd: "/"}}
 	return k
 }
 
@@ -746,6 +747,9 @@ func (k *kernelModel) record(proc *modelProc, typ event.Type, pars ...any) ebpft
 func (k *kernelModel) recordTaskInfo(proc *modelProc, typ event.Type, pars ...any) ebpftest.Record {
 	rec := k.record(proc, typ, pars...)
 	rec.TaskInfo = &ebpftest.TaskInfo{Exe: proc.exe, Args: []string{proc.exe}, Cwd: proc.cwd, TTY: proc.tty}
+	if typ != event.Clone {
+		rec.TaskInfo.ExeIno = proc.ino
+	}
 	if parent := k.procs[proc.ppid]; parent != nil {
 		rec.TaskInfo.ParentStartBootTime = parent.start
 	}
@@ -791,7 +795,7 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 		return &child, rec
 	case 2:
 		proc.execID++
-		proc.exe = "/bin/" + strconv.Itoa(k.rnd.IntN(3))
+		proc.exe, proc.ino = "/bin/"+strconv.Itoa(k.rnd.IntN(3)), k.now
 		proc.tty = []string{"", "tty1", proc.tty}[k.rnd.IntN(3)]
 		proc.threads, proc.idsAt, proc.idsUnsure = nil, 0, false
 		return proc, k.recordTaskInfo(proc, event.Execve)
@@ -855,6 +859,8 @@ func (k *kernelModel) diff(want *modelProc, got *pstypes.PS) string {
 		return "another process"
 	case got.ExecID != want.execID || got.Exe != want.exe:
 		return "another program"
+	case got.ExeInode.Ino != 0 && got.ExeInode.Ino != want.ino:
+		return "another executable"
 	case got.Cwd != want.cwd:
 		return "another working directory"
 	case !want.idsUnsure && got.Credentials.RealUID != want.uid:

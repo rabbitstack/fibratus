@@ -8,24 +8,6 @@
 #include <helpers/syscall.h>
 #include <maps/maps.h>
 
-#define MEMFD_PREFIX "memfd:"
-#define MEMFD_PREFIX_LEN (sizeof(MEMFD_PREFIX) - 1)
-
-/*
- * The name that the kernel has given to the file, without the prefix that it
- * puts in front. The result is NULL if the file is something else.
- */
-static __always_inline const char *memfd__name(struct file *file)
-{
-  const unsigned char *name = BPF_CORE_READ(file, f_path.dentry, d_name.name);
-  char prefix[MEMFD_PREFIX_LEN] = {};
-
-  bpf_probe_read_kernel(prefix, sizeof(prefix), name);
-  if (bpf_strncmp(prefix, sizeof(prefix), MEMFD_PREFIX))
-    return NULL;
-  return (const char *)name + MEMFD_PREFIX_LEN;
-}
-
 /* int memfd_create(const char *name, unsigned int flags) */
 SYSCALL_EXIT(memfd_create, NR_MEMFD_CREATE)
 {

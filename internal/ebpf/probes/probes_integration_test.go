@@ -26,6 +26,8 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -165,6 +167,8 @@ func TestTaskIterator(t *testing.T) {
 	require.NoError(t, err)
 	exe, err := os.Executable()
 	require.NoError(t, err)
+	var file unix.Stat_t
+	require.NoError(t, unix.Stat(exe, &file))
 	loginUID := uint64(math.MaxUint32)
 	if b, err := os.ReadFile("/proc/self/loginuid"); err == nil {
 		loginUID, err = strconv.ParseUint(string(b), 10, 32)
@@ -205,6 +209,7 @@ func TestTaskIterator(t *testing.T) {
 		assert.NotZero(t, self.ParentStartBootTime)
 		assert.LessOrEqual(t, self.ParentStartBootTime, task.StartBootTime)
 		assert.Equal(t, uint32(loginUID), self.LoginUID)
+		assert.Equal(t, file.Ino, self.ExeIno)
 	}
 }
 
@@ -240,6 +245,8 @@ func TestProcessLifecycle(t *testing.T) {
 	assert.Equal(t, fork.taskInfo.ParentStartBootTime, execve.taskInfo.ParentStartBootTime)
 	assert.Less(t, fork.taskInfo.ParentStartBootTime, fork.task.StartBootTime)
 	assert.Empty(t, fork.taskInfo.Envs, "the environment is inherited")
+	assert.Zero(t, fork.taskInfo.ExeIno, "the executable is inherited")
+	assert.NotZero(t, execve.taskInfo.ExeIno)
 	assert.Equal(t, cmd.Environ(), execve.taskInfo.Envs)
 	assert.Equal(t, uint16(unix.SYS_EXECVE), execve.Syscall)
 	assert.Equal(t, uint16(unix.SYS_EXIT_GROUP), exit.Syscall)
@@ -250,6 +257,182 @@ func TestProcessLifecycle(t *testing.T) {
 	assert.Equal(t, execve.task.StartBootTime, exit.task.StartBootTime)
 	assert.LessOrEqual(t, fork.Timestamp, execve.Timestamp)
 	assert.LessOrEqual(t, execve.Timestamp, exit.Timestamp)
+}
+
+// newFileSystem mounts an empty file system that belongs to the test, so the outcome
+// doesn't depend on the options that the one of the temporary directory is mounted with.
+func newFileSystem(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(filepath.Dir(dir), 0o755))
+	require.NoError(t, unix.Mount("tmpfs", dir, "tmpfs", 0, "mode=755"))
+	t.Cleanup(func() { assert.NoError(t, unix.Unmount(dir, unix.MNT_DETACH)) })
+	return dir
+}
+
+func TestExecutable(t *testing.T) {
+	c := startCapture(t)
+	dir := newFileSystem(t)
+	program, err := exec.LookPath("true")
+	require.NoError(t, err)
+	code, err := os.ReadFile(program)
+	require.NoError(t, err)
+
+	// create returns the path of a new executable and a descriptor that outlives it
+	create := func(t *testing.T, name string, uid, gid int, mode uint32) (string, int) {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, code, 0o700))
+		require.NoError(t, os.Chown(path, uid, gid))
+		require.NoError(t, unix.Chmod(path, mode))
+		// tells the two timestamps apart, and covers the years before 1970
+		require.NoError(t, os.Chtimes(path, time.Time{}, time.Date(1969, 7, 20, 20, 17, 40, 123456789, time.UTC)))
+		fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, unix.Close(fd)) })
+		return path, fd
+	}
+	// check runs the executable and compares the record with the file
+	check := func(t *testing.T, path string, fd int, attr *syscall.SysProcAttr, flags uint32) record {
+		t.Helper()
+		marker := newMarker()
+		cmd := exec.Command(path, marker)
+		cmd.SysProcAttr = attr
+		require.NoError(t, cmd.Run())
+		rec := c.await(t, "exec", executes(marker))
+		var file unix.Stat_t
+		require.NoError(t, unix.Fstat(fd, &file))
+		info := rec.taskInfo
+		assert.Equal(t, file.Ino, info.ExeIno)
+		assert.Equal(t, file.Dev, unix.Mkdev(info.ExeDev>>20, info.ExeDev&0xfffff))
+		assert.Equal(t, file.Ctim.Nano(), int64(info.ExeCtime))
+		assert.Equal(t, file.Mtim.Nano(), int64(info.ExeMtime))
+		assert.Equal(t, flags, info.ExeFlags)
+		return rec
+	}
+
+	const user, group = 1000, 77
+	groups := []uint32{5, 6, group, 900, 901}
+	as := func(uid, gid uint32, groups ...uint32) *syscall.SysProcAttr {
+		return &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: gid, Groups: groups}}
+	}
+	withCap := func(cap uintptr) *syscall.SysProcAttr {
+		attr := as(user, user)
+		attr.AmbientCaps = []uintptr{cap}
+		return attr
+	}
+
+	for _, tt := range []struct {
+		name     string
+		uid, gid int
+		mode     uint32
+		attr     *syscall.SysProcAttr
+		flags    uint32
+	}{
+		{"root runs a file of root", 0, 0, 0o500, nil, ebpf.ExeFlagWritable},
+		{"root runs a file of the user", user, user, 0o555, nil, ebpf.ExeFlagWritable},
+		{"user runs a file of root", 0, 0, 0o775, as(user, user, groups...), 0},
+		{"user runs a file of the user", user, user, 0o500, as(user, user), ebpf.ExeFlagWritable},
+		{"user runs a file that everybody may write", 0, 0, 0o757, as(user, user, groups...), ebpf.ExeFlagWritable},
+		{"group may write", 0, user, 0o775, as(user, user), ebpf.ExeFlagWritable},
+		{"supplementary group may write", 0, group, 0o775, as(user, user, groups...), ebpf.ExeFlagWritable},
+		{"only group may write", 0, group, 0o775, as(user, user, 5, 6, 900), 0},
+		{"everybody except for the group may write", 0, group, 0o757, as(user, user, groups...), 0},
+		{"user with the capability to ignore permissions", 0, 0, 0o755, withCap(unix.CAP_DAC_OVERRIDE), ebpf.ExeFlagWritable},
+		{"user with the capability to change permissions", 0, 0, 0o755, withCap(unix.CAP_FOWNER), ebpf.ExeFlagWritable},
+		{"user with another capability", 0, 0, 0o755, withCap(unix.CAP_NET_RAW), 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path, fd := create(t, strings.ReplaceAll(tt.name, " ", "-"), tt.uid, tt.gid, tt.mode)
+			rec := check(t, path, fd, tt.attr, tt.flags)
+			assert.Equal(t, path, rec.taskInfo.Exe)
+		})
+	}
+
+	t.Run("setuid program of root", func(t *testing.T) {
+		path, fd := create(t, "setuid", 0, 0, 0o4755)
+		rec := check(t, path, fd, as(user, user), 0)
+		assert.Equal(t, uint32(user), rec.task.UID)
+		assert.Zero(t, rec.task.EUID)
+		assert.NotZero(t, rec.taskInfo.CapEffective)
+	})
+	t.Run("every position in the list of groups", func(t *testing.T) {
+		path, fd := create(t, "groups", 0, group, 0o775)
+		for n := range 5 {
+			for i := range n + 1 {
+				list := make([]uint32, n+1)
+				for j := range list {
+					list[j] = uint32(group + j - i)
+				}
+				check(t, path, fd, as(user, user, list...), ebpf.ExeFlagWritable)
+				list[i] = user
+				check(t, path, fd, as(user, user, list...), 0)
+			}
+		}
+	})
+	t.Run("root without capabilities", func(t *testing.T) {
+		path, fd := create(t, "restricted", user, user, 0o755)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runtime.LockOSThread() // the thread ends with the goroutine
+			for _, c := range []uintptr{unix.CAP_DAC_OVERRIDE, unix.CAP_FOWNER} {
+				assert.NoError(t, unix.Prctl(unix.PR_CAPBSET_DROP, c, 0, 0, 0))
+			}
+			check(t, path, fd, nil, 0)
+		}()
+		<-done
+	})
+	t.Run("symbolic links", func(t *testing.T) {
+		path, fd := create(t, "target", 0, 0, 0o755)
+		link := filepath.Join(dir, "link")
+		require.NoError(t, os.Symlink("target", link))
+		rec := check(t, link, fd, nil, ebpf.ExeFlagWritable)
+		assert.Equal(t, path, rec.taskInfo.Exe)
+		assert.Equal(t, link, rec.taskInfo.Args[0])
+	})
+	t.Run("deleted file", func(t *testing.T) {
+		path, fd := create(t, "deleted", 0, 0, 0o755)
+		require.NoError(t, os.Remove(path))
+		check(t, fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), fd), fd, nil, ebpf.ExeFlagWritable)
+	})
+	t.Run("file in memory", func(t *testing.T) {
+		fd, err := unix.MemfdCreate("payload", unix.MFD_CLOEXEC)
+		require.NoError(t, err)
+		defer unix.Close(fd)
+		_, err = unix.Write(fd, code)
+		require.NoError(t, err)
+		rec := check(t, fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), fd), fd, nil, ebpf.ExeFlagWritable|ebpf.ExeFlagMemfd)
+		assert.Equal(t, "/memfd:payload", rec.taskInfo.Exe)
+	})
+	t.Run("file named like one in memory", func(t *testing.T) {
+		path, fd := create(t, "memfd:payload", 0, 0, 0o755)
+		check(t, path, fd, nil, ebpf.ExeFlagWritable)
+	})
+	t.Run("immutable file", func(t *testing.T) {
+		const immutable = 0x10 // FS_IMMUTABLE_FL
+		path, fd := create(t, "immutable", 0, 0, 0o755)
+		if err := unix.IoctlSetPointerInt(fd, unix.FS_IOC_SETFLAGS, immutable); err != nil {
+			t.Skipf("the file system doesn't support it: %v", err)
+		}
+		check(t, path, fd, nil, 0)
+	})
+	t.Run("read-only mount", func(t *testing.T) {
+		_, fd := create(t, "bound", 0, 0, 0o755)
+		mnt := t.TempDir()
+		require.NoError(t, unix.Mount(dir, mnt, "", unix.MS_BIND, ""))
+		defer func() { assert.NoError(t, unix.Unmount(mnt, unix.MNT_DETACH)) }()
+		require.NoError(t, unix.Mount("", mnt, "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY, ""))
+		path := filepath.Join(mnt, "bound")
+		rec := check(t, path, fd, nil, 0)
+		assert.Equal(t, path, rec.taskInfo.Exe)
+	})
+	t.Run("read-only file system", func(t *testing.T) {
+		path, fd := create(t, "protected", 0, 0, 0o755)
+		require.NoError(t, unix.Mount("", dir, "", unix.MS_REMOUNT|unix.MS_RDONLY, ""))
+		// the mount itself may be written to, so it is up to the file system
+		require.NoError(t, unix.Mount("", dir, "", unix.MS_REMOUNT|unix.MS_BIND, ""))
+		check(t, path, fd, nil, 0)
+	})
 }
 
 func TestOnlySelectedSyscallsAreObserved(t *testing.T) {

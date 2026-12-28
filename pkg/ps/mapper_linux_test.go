@@ -60,6 +60,11 @@ func taskRecord(typ uint16, pars ...any) ebpftest.Record {
 			TTY:                 "pts12",
 			LoginUID:            1000,
 			Envs:                []string{"HOME=/root", "EMPTY=", "bogus", "HOME=/evil", "A=b=c"},
+			ExeIno:              4711,
+			ExeDev:              8<<20 | 257,
+			ExeCtime:            uint64(2 * time.Second),
+			ExeMtime:            uint64(time.Second),
+			ExeFlags:            ebpf.ExeFlagWritable | ebpf.ExeFlagMemfd,
 		},
 	}
 }
@@ -77,6 +82,10 @@ func TestMapperProc(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			proc, err := m.Proc(rec.Decode(t))
 			require.NoError(t, err)
+			var executed time.Time
+			if name == "exec" {
+				executed = clock.Time(99)
+			}
 			assert.Equal(t, &pstypes.PS{
 				PID: 10, Ppid: 1, Name: "ls", Exe: "/bin/ls", Cwd: "/root", Cmdline: "ls -l a b",
 				Args:                []string{"ls", "-l", "a b"},
@@ -87,6 +96,10 @@ func TestMapperProc(t *testing.T) {
 				TTY:                 "pts/12",
 				LoginUID:            1000,
 				CapEffective:        1 << 21,
+				ExeInode:            pstypes.Inode{Ino: 4711, Dev: 0x100801, Ctime: time.Unix(2, 0), Mtime: time.Unix(1, 0)},
+				IsExeWritable:       true,
+				IsExeMemfd:          true,
+				ExecTime:            executed,
 				ExecID:              5,
 				ParentStartBootTime: 3,
 				StartBootTime:       uint64(time.Second),
@@ -95,6 +108,28 @@ func TestMapperProc(t *testing.T) {
 			}, proc)
 		})
 	}
+}
+
+func TestMapperExecutable(t *testing.T) {
+	m := NewMapper(ebpf.NewClock())
+	proc := func(info ebpftest.TaskInfo) *pstypes.PS {
+		rec := taskRecord(uint16(event.Execve))
+		rec.TaskInfo = &info
+		proc, err := m.Proc(rec.Decode(t))
+		require.NoError(t, err)
+		return proc
+	}
+
+	assert.True(t, proc(ebpftest.TaskInfo{ExeFlags: ebpf.ExeFlagWritable}).IsExeWritable)
+	assert.False(t, proc(ebpftest.TaskInfo{ExeFlags: ebpf.ExeFlagWritable}).IsExeMemfd)
+	assert.True(t, proc(ebpftest.TaskInfo{ExeFlags: ebpf.ExeFlagMemfd}).IsExeMemfd)
+	assert.False(t, proc(ebpftest.TaskInfo{ExeFlags: ebpf.ExeFlagMemfd}).IsExeWritable)
+
+	assert.Zero(t, proc(ebpftest.TaskInfo{}).ExeInode, "the file is unknown")
+	before1970 := time.Date(1969, 7, 20, 20, 17, 40, 123456789, time.UTC)
+	mtime := proc(ebpftest.TaskInfo{ExeIno: 1, ExeMtime: uint64(before1970.UnixNano())}).ExeInode.Mtime
+	assert.True(t, before1970.Equal(mtime), mtime)
+	assert.Equal(t, int64(0), proc(ebpftest.TaskInfo{ExeIno: 1}).ExeInode.Mtime.Unix())
 }
 
 func TestTTYName(t *testing.T) {

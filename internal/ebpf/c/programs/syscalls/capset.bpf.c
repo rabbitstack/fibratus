@@ -3,9 +3,9 @@
  */
 
 #include <helpers/common.h>
+#include <helpers/cred.h>
 #include <helpers/ring.h>
 #include <helpers/syscall.h>
-#include <helpers/task.h>
 #include <maps/maps.h>
 
 /* The first version of the interface, whose sets have 32 bits. */

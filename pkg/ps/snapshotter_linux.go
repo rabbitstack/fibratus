@@ -156,7 +156,7 @@ func (s *snapshotter) Fork(child *pstypes.PS) {
 	// The child runs the program of its parent. A program can overwrite its name,
 	// arguments and environment, so the ones from the time of the execution count.
 	child.Name, child.Args, child.Cmdline = parent.Name, parent.Args, parent.Cmdline
-	child.Envs = parent.Envs
+	keepProgram(child, parent)
 	child.Mmaps = slices.Clip(parent.Mmaps)
 	child.SetParent(parent)
 	s.store(child)
@@ -317,6 +317,9 @@ func reconcile(known, found *pstypes.PS) *pstypes.PS {
 		proc.SetCredentials(found.Credentials)
 		proc.SetSession(found.PGID, found.SessionID)
 		proc.TTY, proc.LoginUID = found.TTY, found.LoginUID
+		if known.ExeInode.Ino == 0 {
+			keepProgram(proc, found) // the execution was missed
+		}
 	default:
 		// an execution was missed
 		proc = found.Clone()
@@ -349,6 +352,14 @@ func (s *snapshotter) removeMissing(scan *Scan) int {
 func keepParent(proc, known *pstypes.PS) {
 	proc.Ppid, proc.ParentStartBootTime = known.Ppid, known.ParentStartBootTime
 	proc.SetParent(known.Parent)
+}
+
+// keepProgram adopts what the other state tells about the program that both have in common.
+// These are the attributes that the event of a fork leaves out.
+func keepProgram(proc, known *pstypes.PS) {
+	proc.Envs = known.Envs
+	proc.ExecTime, proc.ExeInode = known.ExecTime, known.ExeInode
+	proc.IsExeWritable, proc.IsExeMemfd = known.IsExeWritable, known.IsExeMemfd
 }
 
 // link connects the process with its parent, unless it already is.

@@ -48,6 +48,14 @@ const (
 	FlagUserPath
 )
 
+// Flags of the executable in the task info.
+const (
+	// ExeFlagWritable is set when the user who runs the program is able to alter the file.
+	ExeFlagWritable uint32 = 1 << iota
+	// ExeFlagMemfd is set when the file was created by memfd_create.
+	ExeFlagMemfd
+)
+
 const (
 	headerSize = 40
 	taskSize   = 64

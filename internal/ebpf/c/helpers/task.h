@@ -3,6 +3,8 @@
 
 #include <helpers/arena.h>
 #include <helpers/common.h>
+#include <helpers/cred.h>
+#include <helpers/inode.h>
 #include <helpers/path.h>
 
 /*
@@ -113,18 +115,6 @@ static __always_inline s32 extract__target_pid(struct task_struct *task,
   return BPF_CORE_READ(target, tgid);
 }
 
-/*
- * Turns a set of capabilities into a bitmask. Kernel 6.3 replaced the two
- * integers it was made of by a single one, but the bytes are still the same.
- */
-static __always_inline u64 extract__caps(const void *set)
-{
-  u64 caps = 0;
-
-  bpf_probe_read_kernel(&caps, sizeof(caps), set);
-  return caps;
-}
-
 /* The executable the kernel mapped, regardless of what argv[0] says. */
 static __always_inline struct file *extract__exe_file(struct task_struct *task)
 {
@@ -142,6 +132,31 @@ static __always_inline u32 extract__loginuid(struct task_struct *task)
   if (!bpf_core_field_exists(task->loginuid))
     return INVALID_UID;
   return task->loginuid.val;
+}
+
+/* What the task info tells about the executable apart from its path. */
+struct exe
+{
+  u64 ino;
+  s64 ctime;
+  s64 mtime;
+  u32 dev;
+  u32 flags; /* enum exe_flags */
+};
+
+static __always_inline void exe__read(struct exe *exe, struct file *file,
+                                      const struct cred *cred)
+{
+  struct inode *inode = BPF_CORE_READ(file, f_inode);
+
+  exe->ino   = BPF_CORE_READ(inode, i_ino);
+  exe->dev   = BPF_CORE_READ(inode, i_sb, s_dev);
+  exe->ctime = extract__ctime(inode);
+  exe->mtime = extract__mtime(inode);
+  if (cred__can_write(cred, file))
+    exe->flags |= EXE_FLAG_WRITABLE;
+  if (memfd__name(file))
+    exe->flags |= EXE_FLAG_MEMFD;
 }
 
 /* == parameters ========================================================= */
@@ -169,32 +184,37 @@ static __always_inline void arena__store_tty_param(struct arena *arena,
  * The address space is read from `owner`. It differs from the task on fork,
  * where the memory of the parent is still the current one. Set `remote` if the
  * owner is not the current task. `parent` is the process that the ppid in the
- * header refers to.
+ * header refers to. The fields that a child takes over from its parent are
+ * empty unless `with_inherited` is set.
  */
 static __always_inline void
 arena__store_task_info(struct arena *arena, struct task_struct *task,
                        struct task_struct *owner, struct task_struct *parent,
-                       const bool with_envs, const bool remote)
+                       const bool with_inherited, const bool remote)
 {
-  struct mm_struct *mm = owner->mm;
-  u64 args[2]          = {};
-  u64 envs[2]          = {};
+  struct mm_struct *mm  = owner->mm;
+  struct file *exe_file = extract__exe_file(owner);
+  struct exe exe        = {};
+  u64 args[2]           = {};
+  u64 envs[2]           = {};
 
   if (mm)
   {
     args[0] = mm->arg_start;
     args[1] = mm->arg_end;
-    if (with_envs)
+    if (with_inherited)
     {
       envs[0] = mm->env_start;
       envs[1] = mm->env_end;
     }
   }
+  if (with_inherited && exe_file)
+    exe__read(&exe, exe_file, task->cred);
 
   arena->task_info = arena->pos;
 
   /* === Info 1: exe ====================================================== */
-  arena__store_file_param(arena, extract__exe_file(owner));
+  arena__store_file_param(arena, exe_file);
 
   /* === Info 2: args ===================================================== */
   arena__store_user_range_param(arena,
@@ -226,6 +246,21 @@ arena__store_task_info(struct arena *arena, struct task_struct *task,
                                 envs[1],
                                 ENVS_LEN,
                                 remote);
+
+  /* === Info 9: exe_ino ================================================== */
+  arena__store_u64_param(arena, exe.ino);
+
+  /* === Info 10: exe_dev ================================================= */
+  arena__store_u32_param(arena, exe.dev);
+
+  /* === Info 11: exe_ctime =============================================== */
+  arena__store_u64_param(arena, exe.ctime);
+
+  /* === Info 12: exe_mtime =============================================== */
+  arena__store_u64_param(arena, exe.mtime);
+
+  /* === Info 13: exe_flags =============================================== */
+  arena__store_u32_param(arena, exe.flags);
 }
 
 #endif /* TASK_H */

@@ -52,6 +52,12 @@ type TaskInfo struct {
 	TTY                 string
 	LoginUID            uint32
 	Envs                []string
+	ExeIno              uint64
+	ExeDev              uint32
+	// ExeCtime and ExeMtime are in nanoseconds since the epoch.
+	ExeCtime uint64
+	ExeMtime uint64
+	ExeFlags uint32
 }
 
 // DecodeTaskInfo reads the task info the record carries. It is the inverse of
@@ -66,7 +72,12 @@ func DecodeTaskInfo(r *ebpf.EventRecord) TaskInfo {
 	info.ParentStartBootTime = r.ReadUint64(off + 8)
 	info.TTY, off = r.ReadString(off + 16)
 	info.LoginUID = r.ReadUint32(off)
-	info.Envs, _ = r.ReadStrings(off + 4)
+	info.Envs, off = r.ReadStrings(off + 4)
+	info.ExeIno = r.ReadUint64(off)
+	info.ExeDev = r.ReadUint32(off + 8)
+	info.ExeCtime = r.ReadUint64(off + 12)
+	info.ExeMtime = r.ReadUint64(off + 20)
+	info.ExeFlags = r.ReadUint32(off + 28)
 	return info
 }
 
@@ -116,7 +127,7 @@ func (r Record) Encode() []byte {
 	if info := r.TaskInfo; info != nil {
 		le.PutUint16(b[30:], uint16(len(b)))
 		b = appendParams(b, info.Exe, Strs(info.Args), info.Cwd, info.CapEffective, info.ParentStartBootTime,
-			info.TTY, info.LoginUID, Strs(info.Envs))
+			info.TTY, info.LoginUID, Strs(info.Envs), info.ExeIno, info.ExeDev, info.ExeCtime, info.ExeMtime, info.ExeFlags)
 	}
 
 	le.PutUint16(b[28:], uint16(len(b)))

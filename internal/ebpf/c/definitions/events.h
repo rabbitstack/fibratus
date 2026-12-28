@@ -138,4 +138,13 @@ struct task_ctx
 
 _Static_assert(sizeof(struct task_ctx) == 64, "task_ctx size");
 
+/* What the task info tells about the executable. */
+enum exe_flags
+{
+  /* the user who runs the program is able to alter the file */
+  EXE_FLAG_WRITABLE = 1 << 0,
+  /* the file was created by memfd_create, so it only exists in memory */
+  EXE_FLAG_MEMFD = 1 << 1,
+};
+
 #endif /* EVENT_DEFINITIONS */

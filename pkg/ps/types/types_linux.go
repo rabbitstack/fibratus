@@ -80,8 +80,25 @@ type PS struct {
 	// Args contains the process command-line arguments.
 	Args []string `json:"args"`
 
+	// ExeInode identifies the file of the executable, even if it was renamed or deleted
+	// since. It is only known if the execution of the program was observed, or if a scan
+	// has found the process.
+	ExeInode Inode `json:"exe_inode"`
+
+	// IsExeWritable reports whether the real user was able to alter the executable when
+	// the program was executed. Access control lists are not taken into account.
+	IsExeWritable bool `json:"is_exe_writable"`
+
+	// IsExeMemfd reports whether the executable only exists in memory, because it was
+	// created by memfd_create.
+	IsExeMemfd bool `json:"is_exe_memfd"`
+
 	// StartTime is the wall-clock time when the process started.
 	StartTime time.Time `json:"started"`
+
+	// ExecTime is the wall-clock time when the program was executed, either by the process
+	// or by the ancestor it was forked from. It is zero if the execution was not observed.
+	ExecTime time.Time `json:"executed"`
 
 	// StartBootTime is the process start time measured from system boot. Together
 	// with the PID, it identifies the process even if the PID gets reused.
@@ -145,6 +162,20 @@ type PS struct {
 
 	// ancestors is the length of the parent chain
 	ancestors int
+}
+
+// Inode is a file, no matter where it is.
+type Inode struct {
+	// Ino is the inode number, or zero if the file is unknown.
+	Ino uint64 `json:"ino"`
+	// Dev is the device of the file system, as listed in /proc/self/mountinfo. An inode
+	// number is only unique per device.
+	Dev uint32 `json:"dev"`
+	// Ctime is when the content or the attributes of the file, such as its name, owner or
+	// permissions, have last changed. In contrast to the other time, nobody can set it.
+	Ctime time.Time `json:"ctime"`
+	// Mtime is when the content of the file has last changed.
+	Mtime time.Time `json:"mtime"`
 }
 
 // Credentials are the user and group identifiers of a process. The real ones tell who

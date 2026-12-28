@@ -47,6 +47,15 @@ func childOf(parent *pstypes.PS, pid uint32, start, execID uint64, exe string) *
 	return proc
 }
 
+// observed adds what an execution tells about the program and a fork doesn't.
+func observed(proc *pstypes.PS) *pstypes.PS {
+	proc.Envs = map[string]string{"HOME": "/root"}
+	proc.ExecTime = time.Unix(30, 0)
+	proc.ExeInode = pstypes.Inode{Ino: 4711, Dev: 0x801, Ctime: time.Unix(20, 0), Mtime: time.Unix(10, 0)}
+	proc.IsExeWritable, proc.IsExeMemfd = true, true
+	return proc
+}
+
 func find(t *testing.T, s Snapshotter, pid uint32) *pstypes.PS {
 	t.Helper()
 	proc, ok := s.Find(pid)
@@ -72,7 +81,7 @@ func TestForkInheritsProgram(t *testing.T) {
 	s := NewSnapshotter()
 	parent := newProc(10, 1, 1, 5, "/bin/bash")
 	parent.Args, parent.Cmdline = []string{"bash", "-l"}, "bash -l"
-	parent.Envs = map[string]string{"HOME": "/root"}
+	observed(parent)
 	s.Put(parent)
 	s.AddThread(parent, 11, 6)
 	parent = s.AddMmap(parent, mmapAt(1, "/lib/a.so"))
@@ -87,8 +96,10 @@ func TestForkInheritsProgram(t *testing.T) {
 	assert.Equal(t, "bash", child.Name)
 	assert.Equal(t, []string{"bash", "-l"}, child.Args)
 	assert.Equal(t, "bash -l", child.Cmdline)
-	assert.Equal(t, map[string]string{"HOME": "/root"}, child.Envs)
 	assert.Equal(t, parent.Mmaps, child.Mmaps)
+	want := newProc(20, 10, 2, 5, "/bin/bash")
+	keepProgram(want, child)
+	assert.Equal(t, observed(newProc(20, 10, 2, 5, "/bin/bash")), want)
 	assert.Equal(t, "/tmp", child.Cwd)
 	assert.Equal(t, "pts/0", child.TTY)
 	assert.Equal(t, uint32(1000), child.LoginUID)
@@ -113,8 +124,7 @@ func TestForkOfUnknownProgram(t *testing.T) {
 			if exe == "" {
 				known.ExecID = 0
 			}
-			known.Envs = map[string]string{"HOME": "/root"}
-			s.Put(known)
+			s.Put(observed(known))
 			known = s.AddMmap(known, mmapAt(1, "/lib/a.so"))
 			s.Fork(childOf(known, 20, 3, 6, "/bin/nc"))
 
@@ -122,6 +132,7 @@ func TestForkOfUnknownProgram(t *testing.T) {
 			assert.Equal(t, "nc", child.Name)
 			assert.Equal(t, "/bin/nc", child.Cmdline)
 			assert.Empty(t, child.Envs)
+			assert.Empty(t, child.ExeInode)
 			assert.Empty(t, child.Mmaps)
 
 			parent := child.Parent
@@ -640,6 +651,21 @@ func TestMerge(t *testing.T) {
 				return proc
 			}(),
 			want: newProc(10, 1, 5, 3, "/bin/app"),
+		},
+		"program changed the environment and the file": {
+			known: observed(newProc(10, 1, 5, 3, "/bin/app")),
+			found: func() *pstypes.PS {
+				proc := newProc(10, 1, 5, 3, "/bin/app")
+				proc.Envs = map[string]string{"HOME": "/innocent"}
+				proc.ExeInode = pstypes.Inode{Ino: 4711, Dev: 0x801, Ctime: time.Unix(40, 0), Mtime: time.Unix(40, 0)}
+				return proc
+			}(),
+			want: observed(newProc(10, 1, 5, 3, "/bin/app")),
+		},
+		"only its child tells about the execution": {
+			known: newProc(10, 1, 5, 3, "/bin/app"),
+			found: observed(newProc(10, 1, 5, 3, "/bin/app")),
+			want:  observed(newProc(10, 1, 5, 3, "/bin/app")),
 		},
 		"missed execution": {
 			known: newProc(10, 1, 5, 3, "/bin/app"),

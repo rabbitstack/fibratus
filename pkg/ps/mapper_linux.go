@@ -23,12 +23,14 @@ package ps
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
+	"golang.org/x/sys/unix"
 )
 
 // Mapper turns eBPF records and events into the process state types that are
@@ -75,11 +77,18 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 	proc.TTY = ttyName(cur.Str())
 	proc.LoginUID = cur.U32()
 	proc.Envs = envs(cur.Strs())
+	proc.ExeInode = inode(cur.U64(), cur.U32(), cur.U64(), cur.U64())
+	flags := cur.U32()
+	proc.IsExeWritable = flags&ebpf.ExeFlagWritable != 0
+	proc.IsExeMemfd = flags&ebpf.ExeFlagMemfd != 0
 	if err := cur.Err(); err != nil {
 		return nil, fmt.Errorf("decoding task info of process %d: %w", r.Header.PID, err)
 	}
 
 	proc.Cmdline = strings.Join(proc.Args, " ")
+	if r.Header.Type == uint16(event.Execve) {
+		proc.ExecTime = m.clock.Time(r.Header.Timestamp)
+	}
 
 	return proc, nil
 }
@@ -142,6 +151,23 @@ func ttyName(name string) string {
 		return "pts/" + n
 	}
 	return name
+}
+
+// devMinorBits is the number of bits that the minor number takes up in a device number of
+// the kernel. The ones that userspace gets to see have another format.
+const devMinorBits = 20
+
+// inode describes the file. The times are in nanoseconds since the epoch.
+func inode(ino uint64, dev uint32, ctime, mtime uint64) pstypes.Inode {
+	if ino == 0 {
+		return pstypes.Inode{}
+	}
+	return pstypes.Inode{
+		Ino:   ino,
+		Dev:   uint32(unix.Mkdev(dev>>devMinorBits, dev&(1<<devMinorBits-1))),
+		Ctime: time.Unix(0, int64(ctime)),
+		Mtime: time.Unix(0, int64(mtime)),
+	}
 }
 
 // envs indexes the environment variables by name. The first definition wins if

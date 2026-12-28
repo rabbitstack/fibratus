@@ -392,6 +392,7 @@ func TestProbeAllEvents(t *testing.T) {
 		{"users and groups", testUsersAndGroups},
 		{"process groups and sessions", testSessions},
 		{"terminals and logins", testLogin},
+		{"executable files", testExecutable},
 		{"identifiers of a user namespace", testUserNamespace},
 		{"capabilities", testCapabilities},
 		{"seccomp and keyctl", testSeccompAndKeyctl},
@@ -420,6 +421,10 @@ func testRunningProcess(t *testing.T, p *Probe, pid int) {
 	require.NoError(t, err)
 	assert.Equal(t, wd, proc.Cwd)
 	assert.True(t, strings.HasSuffix(proc.Exe, "/sleep"), proc.Exe)
+	exe := inodeOf(t, proc.Exe)
+	exe.Dev = proc.ExeInode.Dev // stat makes up another one for the files of an overlay
+	assert.Equal(t, exe, proc.ExeInode)
+	assert.Zero(t, proc.ExecTime)
 	assert.Equal(t, "root", proc.Username)
 	assert.WithinDuration(t, time.Now(), proc.StartTime, time.Hour)
 	require.NotNil(t, proc.Parent, "parent is not linked")
@@ -1422,6 +1427,64 @@ assert os.waitpid(child, 0)[1] >> 8 == 1
 	assert.Equal(t, detached.PID, detached.SessionID)
 	assert.Equal(t, loginUID, detached.LoginUID)
 	assert.Equal(t, loginShellID, detached.LoginShellID)
+}
+
+func inodeOf(t *testing.T, path string) pstypes.Inode {
+	t.Helper()
+	var st unix.Stat_t
+	require.NoError(t, unix.Stat(path, &st))
+	return pstypes.Inode{Ino: st.Ino, Dev: uint32(st.Dev), Ctime: time.Unix(st.Ctim.Unix()), Mtime: time.Unix(st.Mtim.Unix())}
+}
+
+// The state tells about the file as it was when the program was executed. The children run
+// the same program, and there is no other source for the processes a scan has found.
+func testExecutable(t *testing.T, p *Probe, c *eventCollector) {
+	sh, err := exec.LookPath("sh")
+	require.NoError(t, err)
+	code, err := os.ReadFile(sh)
+	require.NoError(t, err)
+	program := filepath.Join(t.TempDir(), "program")
+	writeProgram(t, program, code)
+	executed, before := inodeOf(t, program), time.Now()
+
+	// the subshell is created after the file has changed
+	cmd := exec.Command(program, "-c", `chmod 700 "$0"; (exit 0); read line`, program)
+	in, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	defer func() { _ = in.Close(); _ = cmd.Wait() }()
+
+	parent := await(t, c, "execution", of(event.Execve, cmd.Process.Pid)).PS
+	assert.Equal(t, program, parent.Exe)
+	assert.Equal(t, executed, parent.ExeInode)
+	assert.True(t, parent.IsExeWritable)
+	assert.False(t, parent.IsExeMemfd)
+	assert.WithinDuration(t, before, parent.ExecTime, 5*time.Second)
+
+	child := await(t, c, "subshell", func(evt *event.Event) bool {
+		return evt.Type == event.Exit && evt.PS.Ppid == parent.PID && evt.PS.ExecID == parent.ExecID
+	}).PS
+	assert.Equal(t, executed, child.ExeInode)
+	assert.Equal(t, parent.ExecTime, child.ExecTime)
+	assert.True(t, child.IsExeWritable)
+
+	running := scanFor(t, p, cmd.Process.Pid)
+	assert.Equal(t, inodeOf(t, program), running.ExeInode)
+	assert.NotEqual(t, executed, running.ExeInode)
+	assert.True(t, running.IsExeWritable)
+	assert.Zero(t, running.ExecTime)
+
+	pid := runPython(t, `
+fd = os.memfd_create("payload")
+with open("/proc/self/exe", "rb") as f: os.write(fd, f.read())
+os.chmod(fd, 0o500)
+os.execve(fd, ["payload", "-c", ""], {})
+`)
+	events := eventsOf(t, c, pid, event.Execve)
+	proc := events[len(events)-1].PS
+	assert.Equal(t, "/memfd:payload", proc.Exe)
+	assert.True(t, proc.IsExeMemfd)
+	assert.True(t, proc.IsExeWritable, "the owner is free to change the permissions")
 }
 
 // Root in a container is somebody else on the host. If the kernel can't translate an

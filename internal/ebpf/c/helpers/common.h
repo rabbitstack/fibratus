@@ -55,6 +55,12 @@
 #define S_IFMT 0170000
 #define S_IFSOCK 0140000
 #define S_IALLUGO 07777
+#define S_IWGRP 00020
+#define S_IWOTH 00002
+
+/* flags of a superblock and of an inode */
+#define SB_RDONLY (1 << 0)
+#define S_IMMUTABLE (1 << 3)
 
 #define PIPEFS_MAGIC 0x50495045
 #define SOCKFS_MAGIC 0x534f434b
@@ -80,6 +86,9 @@
 
 /* stands for no user at all */
 #define INVALID_UID 0xffffffff
+
+#define CAP_DAC_OVERRIDE 1
+#define CAP_FOWNER 3
 
 #define PF_EXITING 0x00000004
 #define PF_IO_WORKER 0x00000010

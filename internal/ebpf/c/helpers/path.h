@@ -46,6 +46,28 @@ static __always_inline struct file *extract__file(struct task_struct *task,
   return file;
 }
 
+#define MEMFD_PREFIX "memfd:"
+#define MEMFD_PREFIX_LEN (sizeof(MEMFD_PREFIX) - 1)
+
+/*
+ * The name that was passed to memfd_create, which the kernel has put a prefix
+ * in front of. The result is NULL if the file is something else.
+ */
+static __always_inline const char *memfd__name(struct file *file)
+{
+  struct dentry *dentry         = BPF_CORE_READ(file, f_path.dentry);
+  const unsigned char *name     = BPF_CORE_READ(dentry, d_name.name);
+  char prefix[MEMFD_PREFIX_LEN] = {};
+
+  /* a file in a directory may go by any name */
+  if (dentry != BPF_CORE_READ(dentry, d_parent))
+    return NULL;
+  bpf_probe_read_kernel(prefix, sizeof(prefix), name);
+  if (bpf_strncmp(prefix, sizeof(prefix), MEMFD_PREFIX))
+    return NULL;
+  return (const char *)name + MEMFD_PREFIX_LEN;
+}
+
 /* The mount that embeds the structure most of the kernel refers to. */
 static __always_inline struct mount *mount__of(struct vfsmount *mnt)
 {
