@@ -144,6 +144,10 @@ func TestProcessStateFieldEvaluatorsLinux(t *testing.T) {
 		Family: unix.AF_INET6, Remote: netip.MustParseAddrPort("[2001:db8::7]:9001"),
 	}}
 	ps.Stderr = pstypes.StreamInfo{Mode: unix.S_IFREG | 0644, Path: "/tmp/errors"}
+	ps.Mmaps = []pstypes.Mmap{
+		{File: "/usr/bin/bash", BaseAddress: 0x555500001000, Size: 4096, Protection: unix.PROT_READ | unix.PROT_EXEC, Type: "PRIVATE"},
+		{File: "/tmp/implant.so", BaseAddress: 0x7f0000000000, Size: 8192, Protection: unix.PROT_READ | unix.PROT_WRITE | unix.PROT_EXEC, Type: "SHARED"},
+	}
 	ps.Parent.SessionID = 1
 
 	openat := newEvent(event.Openat, nil)
@@ -171,6 +175,9 @@ func TestProcessStateFieldEvaluatorsLinux(t *testing.T) {
 		{`ps.stderr.type = 'file' and ps.stderr.path = '/tmp/errors'`, true},
 		{`ps.stderr.port = 0 and not cidr_contains(ps.stderr.ip, '0.0.0.0/0', '::/0')`, true},
 		{`foreach(ps._ancestors, $proc, $proc.sessionid = 1)`, true},
+		{`foreach(ps._mmaps, $mmap, $mmap.path = '/usr/bin/bash' and $mmap.protection = 'RX' and $mmap.type = 'PRIVATE')`, true},
+		{`foreach(ps._mmaps, $mmap, $mmap.path imatches '/tmp/*' and $mmap.address = '7f0000000000' and $mmap.size = 8192)`, true},
+		{`foreach(ps._mmaps, $mmap, $mmap.path = '/usr/bin/bash' and $mmap.protection = 'RWX')`, false},
 	})
 
 	ps = &pstypes.PS{IsExeMemfd: true, ExecTime: executed, ExeInode: pstypes.Inode{Ino: 1, Ctime: executed.Add(time.Millisecond)}}
@@ -195,6 +202,7 @@ func TestProcessStateFieldEvaluatorsLinux(t *testing.T) {
 		{`ps.stdin.type = '' and ps.stdin.path = ''`, true},
 		{`ps.stdout.type = '' and ps.stdout.path = ''`, true},
 		{`ps.stderr.type = '' and ps.stderr.path = ''`, true},
+		{`foreach(ps._mmaps, $mmap, $mmap.size >= 0)`, false},
 	}
 	runFieldTests(t, &event.Event{Type: event.Openat, PS: &pstypes.PS{LoginUID: pstypes.NoLoginUID}}, unknown)
 

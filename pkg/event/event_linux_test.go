@@ -38,9 +38,8 @@ func TestParamBasics(t *testing.T) {
 }
 
 func TestEventPredicates(t *testing.T) {
-	type is struct{ createProcess, createThread, mapFile, unmap, terminateProcess bool }
+	type is struct{ createProcess, createThread, terminateProcess bool }
 	flags := func(v uint64) Param { return NewParam(params.CloneFlags, params.Uint64, params.U64(v)) }
-	fd := NewParam(params.FD, params.Int64, params.I64(3))
 
 	tests := map[string]struct {
 		typ  Type
@@ -48,23 +47,18 @@ func TestEventPredicates(t *testing.T) {
 		pars Params
 		want is
 	}{
-		"fork":              {Clone, 10, Params{flags(uint64(unix.SIGCHLD))}, is{createProcess: true}},
-		"failed fork":       {Clone, -int64(unix.EAGAIN), Params{flags(uint64(unix.SIGCHLD))}, is{}},
-		"thread":            {Clone, 10, Params{flags(unix.CLONE_THREAD | unix.CLONE_VM)}, is{createThread: true}},
-		"failed thread":     {Clone, -int64(unix.EAGAIN), Params{flags(unix.CLONE_THREAD)}, is{}},
-		"file mapping":      {Mmap, 0x7f0000000000, Params{fd}, is{mapFile: true}},
-		"failed mapping":    {Mmap, -int64(unix.EACCES), Params{fd}, is{}},
-		"anonymous mapping": {Mmap, 0x7f0000000000, nil, is{}},
-		"unmapping":         {Munmap, 0, nil, is{unmap: true}},
-		"failed unmapping":  {Munmap, -int64(unix.EINVAL), nil, is{}},
-		"exit":              {Exit, 256, nil, is{terminateProcess: true}},
-		"thread exit":       {ExitThread, 0, nil, is{}},
-		"execution":         {Execve, 0, nil, is{}},
+		"fork":          {Clone, 10, Params{flags(uint64(unix.SIGCHLD))}, is{createProcess: true}},
+		"failed fork":   {Clone, -int64(unix.EAGAIN), Params{flags(uint64(unix.SIGCHLD))}, is{}},
+		"thread":        {Clone, 10, Params{flags(unix.CLONE_THREAD | unix.CLONE_VM)}, is{createThread: true}},
+		"failed thread": {Clone, -int64(unix.EAGAIN), Params{flags(unix.CLONE_THREAD)}, is{}},
+		"exit":          {Exit, 256, nil, is{terminateProcess: true}},
+		"thread exit":   {ExitThread, 0, nil, is{}},
+		"execution":     {Execve, 0, nil, is{}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			e := &Event{Type: tt.typ, Params: append(tt.pars, NewParam(params.Retval, params.Int64, params.I64(tt.ret)))}
-			assert.Equal(t, tt.want, is{e.IsCreateProcess(), e.IsCreateThread(), e.IsMapFile(), e.IsUnmap(), e.IsTerminateProcess()})
+			assert.Equal(t, tt.want, is{e.IsCreateProcess(), e.IsCreateThread(), e.IsTerminateProcess()})
 		})
 	}
 }

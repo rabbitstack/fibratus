@@ -372,6 +372,15 @@ func TestParseParams(t *testing.T) {
 			absent: []string{params.FilePath, params.FD},
 		},
 		{
+			name: "mapping of an executable file",
+			rec: newRecord(Mapping, unix.SYS_MPROTECT, 0, "/lib/libc.so.6", uint64(0x7f0000000000), uint64(4096),
+				uint32(unix.PROT_READ|unix.PROT_EXEC), uint32(unix.MAP_PRIVATE)),
+			want: map[string]string{
+				params.MemBaseAddress: "7f0000000000", params.MemRegionSize: "4096", params.MemProtect: "PROT_READ|PROT_EXEC",
+				params.MmapFlags: "MAP_PRIVATE", params.FilePath: "/lib/libc.so.6",
+			},
+		},
+		{
 			name: "munmap",
 			rec:  newRecord(Munmap, unix.SYS_MUNMAP, 0, uint64(0x7f0000000000), uint64(4096)),
 			want: map[string]string{params.MemBaseAddress: "7f0000000000", params.MemRegionSize: "4096"},
@@ -657,6 +666,7 @@ func FuzzParse(f *testing.F) {
 	f.Add(newRecord(Chown, unix.SYS_CHOWN, 0, "/tmp/x", uint32(0), uint32(math.MaxUint32)).Encode())
 	f.Add(newRecord(Mprotect, unix.SYS_MPROTECT, 0, "", uint64(4096), uint64(4096), uint32(5), int32(-1)).Encode())
 	f.Add(newRecord(Capset, unix.SYS_CAPSET, 0, uint64(1), uint64(math.MaxUint64), uint64(0)).Encode())
+	f.Add(newRecord(Mapping, unix.SYS_MMAP, 0, "/lib/libc.so.6", uint64(4096), uint64(4096), uint32(5), uint32(2)).Encode())
 	f.Add(newRecord(BPF, unix.SYS_BPF, 7, uint32(5), uint32(2), "prog", uint32(0), "").Encode())
 	clock := ebpf.NewClock()
 	f.Fuzz(func(_ *testing.T, b []byte) {

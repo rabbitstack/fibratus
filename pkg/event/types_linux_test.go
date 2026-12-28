@@ -65,6 +65,7 @@ func TestTypes(t *testing.T) {
 	assert.False(t, MaxEvent.IsKnown())
 
 	assert.True(t, Chdir.OnlyState())
+	assert.True(t, Mapping.OnlyState())
 	assert.False(t, Exit.OnlyState())
 	assert.False(t, MaxEvent.OnlyState())
 

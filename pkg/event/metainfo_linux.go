@@ -55,6 +55,7 @@ var table = [MaxEvent]Info{
 	Mmap:           {Name: "mmap", Category: Memory, Source: RawSyscallTracepoint, Description: "Maps files or devices into memory", Params: params.MmapDescriptor},
 	Munmap:         {Name: "munmap", Category: Memory, Source: RawSyscallTracepoint, Description: "Removes a memory mapping", Params: params.MunmapDescriptor},
 	Mprotect:       {Name: "mprotect", Category: Memory, Source: RawSyscallTracepoint, Description: "Changes the protection of memory", Params: params.MprotectDescriptor},
+	Mapping:        {Name: "mapping", Category: Memory, Source: FunctionHook, Description: "Keeps the executable files in the process state current. Never published to the event stream", Flags: OnlyState, Params: params.MappingDescriptor},
 	ProcessVMRead:  {Name: "process_vm_read", Category: Memory, Source: RawSyscallTracepoint, Description: "Reads memory from another process", Params: params.ProcessVMDescriptor},
 	ProcessVMWrite: {Name: "process_vm_write", Category: Memory, Source: RawSyscallTracepoint, Description: "Writes memory into another process", Params: params.ProcessVMDescriptor},
 	MemfdCreate:    {Name: "memfd_create", Category: Memory, Source: RawSyscallTracepoint, Description: "Creates an anonymous file in memory", Params: params.MemfdCreateDescriptor},

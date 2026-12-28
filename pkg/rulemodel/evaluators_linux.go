@@ -353,6 +353,8 @@ func init() {
 		Field: fields.PsStderrPort,
 	})
 
+	Register(&eval.IteratorEvaluator[pstypes.Mmap]{Iter: mmapIterator, Attrs: newMmapAttrs()}, fields.PsMmaps)
+
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
 			return ctx.Evt.GetParamAsString(params.Signal)

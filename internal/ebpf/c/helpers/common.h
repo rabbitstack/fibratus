@@ -50,11 +50,19 @@
 
 /* VM_READ, VM_WRITE and VM_EXEC, which have the same values as PROT_* */
 #define VM_ACCESS_FLAGS 0x7
+#define VM_EXEC 0x4
+/* set for every shared mapping, even if it can't be written to */
+#define VM_MAYSHARE 0x80
 
 #define F_DUPFD 0
 #define F_DUPFD_CLOEXEC 1030
 
+#define MAP_SHARED 0x01
+#define MAP_PRIVATE 0x02
+#define MAP_FIXED 0x10
 #define MAP_ANONYMOUS 0x20
+
+#define EBUSY 16
 
 #define S_IFMT 0170000
 #define S_IFSOCK 0140000

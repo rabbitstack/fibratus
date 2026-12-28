@@ -104,6 +104,13 @@ func newTestProbe(t *testing.T, cfg *config.Config) (*Probe, *feed) {
 	return p, &feed{}
 }
 
+func newFilter(t *testing.T, expr string) filter.Filter {
+	t.Helper()
+	f, err := filter.New(expr)
+	require.NoError(t, err)
+	return f
+}
+
 const second = uint64(time.Second)
 
 func newRecord(typ event.Type, pid, ppid uint32, start uint64, comm string, pars ...any) ebpftest.Record {
@@ -173,6 +180,23 @@ var lookupParams = []any{
 
 func chdirRecord(pid uint32, start uint64, cwd string) ebpftest.Record {
 	return newRecord(event.Chdir, pid, 1, start, "", cwd)
+}
+
+// mappingRecord tells that the executable file takes up the pages from the first to the last
+// one. If the name is empty, there is none in there anymore. The process was started after
+// one second.
+func mappingRecord(pid uint32, first, last uint64, file string) ebpftest.Record {
+	return newRecord(event.Mapping, pid, 1, second, "app", mappingParams(first, last, file)...)
+}
+
+const pageSize = 4096
+
+func mappingParams(first, last uint64, file string) []any {
+	protect := uint32(unix.PROT_READ | unix.PROT_EXEC)
+	if file == "" {
+		protect = 0
+	}
+	return []any{file, first * pageSize, (last - first + 1) * pageSize, protect, uint32(unix.MAP_PRIVATE)}
 }
 
 // scanOf builds the result of a scan that finds the given processes.
@@ -524,13 +548,13 @@ func TestThreadOfAnotherUserChangesProcess(t *testing.T) {
 	f.baseline = []ebpftest.Record{procRecord(testPID, 1, second, "smbd", "/bin/smbd", "/", "smbd")}
 
 	const worker, uid = testPID + 1, 1000
-	munmap := newRecord(event.Munmap, testPID, 1, second, "smbd", uint64(0x1000), uint64(0x1000))
 	run(t, p, f,
 		by(worker, uid, threadRecord(testPID, worker, second)),
 		by(worker, uid, chdirRecord(testPID, second, "/srv")),
-		by(worker, uid, mmapRecord(testPID, 0x1000, 0x1000, 3, unix.MAP_PRIVATE, "/lib/a.so")),
-		by(worker, uid, mmapRecord(testPID, 0x2000, 0x1000, 3, unix.MAP_PRIVATE, "/lib/b.so")),
-		by(worker, uid, munmap),
+		by(worker, uid, mappingRecord(testPID, 1, 1, "/lib/a.so")),
+		by(worker, uid, mappingRecord(testPID, 2, 2, "/lib/b.so")),
+		by(worker, uid, mappingRecord(testPID, 1, 1, "")),
+		by(worker, uid, killRecord(testPID, second, "smbd")),
 	)
 
 	proc := find(t, p, testPID)
@@ -539,7 +563,7 @@ func TestThreadOfAnotherUserChangesProcess(t *testing.T) {
 	assert.Equal(t, "/srv", proc.Cwd)
 	require.Len(t, proc.Mmaps, 1)
 	assert.Equal(t, "/lib/b.so", proc.Mmaps[0].File)
-	last := h.all()[3].PS
+	last := h.all()[1].PS
 	assert.Equal(t, uint32(uid), last.Credentials.RealUID)
 	assert.Equal(t, proc.Mmaps, last.Mmaps)
 }
@@ -620,53 +644,64 @@ func TestLateLookup(t *testing.T) {
 	assert.Zero(t, p.psnap.Size())
 }
 
-func mmapRecord(pid uint32, addr int64, size uint64, fd int32, flags uint32, path string) ebpftest.Record {
-	r := newRecord(event.Mmap, pid, 1, second, "app", path, uint64(addr), size, uint32(unix.PROT_READ), flags, fd, uint64(0))
-	r.Header.Ret = addr
-	return r
-}
-
-func TestMmapState(t *testing.T) {
-	p, f := newTestProbe(t, testConfig())
-	run(t, p, f,
-		forkRecord(testPID, 1, second, "app"),
-		mmapRecord(testPID, 0x1000, 10, 3, unix.MAP_PRIVATE, "/lib/a.so"),
-		mmapRecord(testPID, 0x2000, 10, -1, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS, ""),
-		mmapRecord(testPID, 0x3000, 10, -1, unix.MAP_SHARED, ""),
-		mmapRecord(testPID, -int64(unix.ENOMEM), 10, 3, unix.MAP_PRIVATE, "/lib/b.so"),
-		mmapRecord(testPID, 0x1000, 20, 3, unix.MAP_PRIVATE, "/lib/c.so"),
-		forkRecord(testPID+1, testPID, 2*second, "app"),
-	)
-
-	proc := find(t, p, testPID)
-	assert.Equal(t, []pstypes.Mmap{{BaseAddress: 0x1000, Size: 20, Protection: unix.PROT_READ, Type: "file", File: "/lib/c.so"}}, proc.Mmaps)
-	assert.Len(t, find(t, p, testPID+1).Mmaps, 1, "the child inherits the address space")
-}
-
-func TestMunmapState(t *testing.T) {
-	munmapRecord := func(ret int64, addr, size uint64) ebpftest.Record {
-		r := newRecord(event.Munmap, testPID, 1, second, "app", addr, size)
-		r.Header.Ret = ret
-		return r
-	}
+func TestMappingState(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	h := &recorder{}
 	p.AddEventHandler(h)
+	kill := killRecord(testPID, second, "app")
 	run(t, p, f,
 		forkRecord(testPID, 1, second, "app"),
-		mmapRecord(testPID, 0x1000, 0x1000, 3, unix.MAP_PRIVATE, "/lib/a.so"),
-		mmapRecord(testPID, 0x2000, 0x1000, 3, unix.MAP_PRIVATE, "/lib/b.so"),
+		mappingRecord(testPID, 1, 2, "/lib/a.so"),
+		mappingRecord(testPID, 4, 4, "/lib/b.so"),
+		kill,
 		forkRecord(testPID+1, testPID, 2*second, "app"),
-		munmapRecord(-int64(unix.EINVAL), 0x1000, 0x1000),
-		munmapRecord(0, 0x1000, 0x1000),
+		mappingRecord(testPID, 2, 4, ""),
+		kill,
+		execRecord(testPID, 1, second, "true", "/bin/true", "/", "true"),
 	)
 
+	a := pstypes.Mmap{BaseAddress: pageSize, Size: 2 * pageSize, Protection: unix.PROT_READ | unix.PROT_EXEC, Type: "PRIVATE", File: "/lib/a.so"}
+	b := a
+	b.BaseAddress, b.Size, b.File = 4*pageSize, pageSize, "/lib/b.so"
+	rest := a
+	rest.Size = pageSize
+
 	events := h.all()
-	require.Len(t, events, 6)
-	assert.Len(t, events[4].PS.Mmaps, 2)
-	assert.Len(t, events[5].PS.Mmaps, 1)
-	assert.Equal(t, "/lib/b.so", find(t, p, testPID).Mmaps[0].File)
-	assert.Len(t, find(t, p, testPID+1).Mmaps, 2, "the child has an address space of its own")
+	require.Len(t, events, 5, "the mappings aren't published")
+	for i, want := range [][]pstypes.Mmap{nil, {a, b}, {a, b}, {rest}, nil} {
+		assert.Equal(t, want, events[i].PS.Mmaps, "%s", events[i].Type)
+	}
+	assert.Equal(t, []pstypes.Mmap{a, b}, find(t, p, testPID+1).Mmaps, "the child has an address space of its own")
+}
+
+func TestWantsMmaps(t *testing.T) {
+	const (
+		mmap    = "evt.name = 'mmap'"
+		foreach = "evt.name = 'connect' and foreach(ps._mmaps, $m, $m.path imatches '/tmp/*')"
+	)
+	for name, tt := range map[string]struct {
+		filter string
+		rules  []string
+		want   bool
+	}{
+		"events without a filter": {"", nil, false},
+		"filter refers to them":   {foreach, nil, true},
+		"filter doesn't":          {mmap, nil, false},
+		"one of the rules does":   {"", []string{mmap, foreach}, true},
+		"none of the rules does":  {"", []string{mmap}, false},
+		"rule in spite of filter": {mmap, []string{foreach}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _ := newTestProbe(t, testConfig())
+			if tt.filter != "" {
+				require.NoError(t, p.SetFilter(newFilter(t, tt.filter)))
+			}
+			if tt.rules != nil {
+				applyRules(t, p, tt.rules...)
+			}
+			assert.Equal(t, tt.want, p.wantsMmaps(p.GetRuleSet()))
+		})
+	}
 }
 
 // Threads dying concurrently may both report the exit of their process.
@@ -784,8 +819,12 @@ type modelProc struct {
 	creatorStart       uint64
 	creatorExe         string
 	threads            []modelThread // all but the main one
+	memory             [modelPages]string
+	createdAt          uint64
 	// the probe can't tell who created the process if the event was lost
 	creatorUnsure bool
+	// the probe wasn't sure about the memory of the parent when it created the process
+	memoryUnsure bool
 }
 
 // modelThread is a thread, which may act on behalf of another user than the rest.
@@ -799,6 +838,7 @@ type modelThread struct {
 
 // merged tells the process that the scan was merged.
 func (proc *modelProc) merged(scan *ps.Scan) {
+	proc.memoryUnsure = proc.memoryUnsure && proc.createdAt >= scan.Start
 	proc.main.idsUnsure = proc.main.idsAt >= scan.Start
 	for i := range proc.threads {
 		proc.threads[i].idsUnsure = proc.threads[i].idsAt >= scan.Start
@@ -806,13 +846,18 @@ func (proc *modelProc) merged(scan *ps.Scan) {
 }
 
 // modelIDs is the number of identifiers that processes and threads share. It is small
-// to have them reused often.
-const modelIDs = 48
+// to have them reused often. The memory is small to have the mappings replace each other. Its
+// first page holds the program.
+const (
+	modelIDs   = 48
+	modelPages = 10
+)
 
 func newKernelModel(seed uint64) *kernelModel {
 	k := &kernelModel{rnd: rand.New(rand.NewPCG(seed, 0)), now: second, nested: seed%2 != 0, exits: make(map[uint32]uint64)}
 	k.procs = map[uint32]*modelProc{testPID: {
 		pid: testPID, main: modelThread{tid: testPID}, start: 1, execID: 1, exe: "/sbin/init", ino: 1, cwd: "/",
+		memory: [modelPages]string{"/sbin/init"},
 	}}
 	return k
 }
@@ -873,13 +918,13 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 	proc := k.procs[pids[k.rnd.IntN(len(pids))]]
 	id := testPID + uint32(k.rnd.IntN(modelIDs))
 
-	switch k.rnd.IntN(10) {
+	switch k.rnd.IntN(12) {
 	case 0, 1:
 		if k.owner(id) != nil {
 			break
 		}
 		child := *proc
-		child.pid, child.ppid = id, proc.pid
+		child.pid, child.ppid, child.createdAt = id, proc.pid, k.now
 		child.main = modelThread{tid: id, uid: k.anyThread(proc).uid}
 		child.creator, child.creatorStart, child.creatorExe = proc.pid, proc.start, proc.exe
 		// the kernel takes the start time a while before it reports the process, but
@@ -897,6 +942,7 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 		// the thread that executes the program takes the place of the main one
 		proc.main = modelThread{tid: proc.pid, uid: k.anyThread(proc).uid}
 		proc.threads = nil
+		proc.memory, proc.memoryUnsure = [modelPages]string{proc.exe}, false
 		return proc, k.recordTaskInfo(proc, event.Execve)
 	case 3:
 		proc.cwd = "/" + strconv.Itoa(k.rnd.IntN(3))
@@ -939,6 +985,18 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 		k.lookups = k.lookups[1:]
 		done.rec.Header.Timestamp = k.now
 		return &done.proc, done.rec
+	case 9, 10:
+		first := 1 + k.rnd.Uint64N(modelPages-1)
+		last := first + k.rnd.Uint64N(modelPages-first)
+		file := []string{"", "/lib/a.so", "/lib/b.so"}[k.rnd.IntN(3)]
+		for page := first; page <= last; page++ {
+			proc.memory[page] = file
+		}
+		// the kernel merges adjacent mappings
+		for file != "" && proc.memory[first-1] == file {
+			first--
+		}
+		return proc, k.record(proc, k.anyThread(proc), event.Mapping, mappingParams(first, last, file)...)
 	}
 	proc.threads = slices.Clone(proc.threads)
 	thread := k.anyThread(proc)
@@ -970,6 +1028,8 @@ func (k *kernelModel) diff(want *modelProc, got *pstypes.PS) string {
 		return "another parent"
 	case got.Parent != nil && (got.Parent.PID != got.Ppid || got.Parent.StartBootTime >= got.StartBootTime):
 		return "linked to another process"
+	case !want.memoryUnsure && memoryOf(got) != want.memory:
+		return "another memory"
 	case got.Threads.Len() != len(want.threads):
 		return "another number of threads"
 	}
@@ -983,6 +1043,19 @@ func (k *kernelModel) diff(want *modelProc, got *pstypes.PS) string {
 		}
 	}
 	return ""
+}
+
+// memoryOf returns the file in every page of the process. The model leaves out the event that
+// reports the mapping of the program itself.
+func memoryOf(proc *pstypes.PS) (memory [modelPages]string) {
+	for _, m := range proc.Mmaps {
+		first := m.BaseAddress.Uint64() / pageSize
+		for page := first; page < first+m.Size/pageSize; page++ {
+			memory[page] = m.File
+		}
+	}
+	memory[0] = proc.Exe
+	return memory
 }
 
 // misattributed describes what the state of an event gets wrong about the process and
@@ -1011,6 +1084,11 @@ func tellsProgram(rec ebpftest.Record) bool {
 	return rec.TaskInfo != nil || rec.Header.Type == uint16(event.DNSLookup)
 }
 
+// isFork reports whether the record is about the creation of a process.
+func isFork(rec ebpftest.Record) bool {
+	return rec.Header.Type == uint16(event.Clone) && rec.TaskInfo != nil
+}
+
 // isBy reports whether the event has the user of the thread that has caused it. The change
 // to another user is up to the former one.
 func isBy(rec ebpftest.Record, evt *event.Event) bool {
@@ -1023,11 +1101,25 @@ func (k *kernelModel) capture(t *testing.T, mapper *ps.Mapper, meanwhile func())
 	t.Helper()
 	scan := ps.NewScan(mapper)
 	k.now++
-	scan.Start, scan.Complete = k.now, !k.nested
+	scan.Start, scan.Complete, scan.HasMmaps = k.now, !k.nested, true
 	for id := testPID; id < testPID+modelIDs; id++ {
 		k.now++
 		if rec, ok := k.visit(id); ok {
 			require.NoError(t, scan.Add(rec.Decode(t)))
+		}
+		if k.rnd.IntN(4) == 0 {
+			meanwhile()
+		}
+	}
+	for id := testPID; id < testPID+modelIDs; id++ {
+		k.now++
+		if proc := k.procs[id]; proc != nil {
+			for page, file := range proc.memory {
+				if file != "" {
+					rec := k.record(proc, &proc.main, event.Mapping, mappingParams(uint64(page), uint64(page), file)...)
+					require.NoError(t, scan.AddMmap(rec.Decode(t)))
+				}
+			}
 		}
 		if k.rnd.IntN(4) == 0 {
 			meanwhile()
@@ -1099,6 +1191,8 @@ func TestStateConvergesAfterStart(t *testing.T) {
 		p.psnap.Merge(k.capture(t, p.mapper, func() {
 			for range 5 {
 				proc, rec := k.step()
+				// by the time the event is handled, the parent may have changed its memory
+				proc.memoryUnsure = proc.memoryUnsure || isFork(rec)
 				backlog = append(backlog, happening{*proc, rec})
 			}
 		}))
@@ -1113,6 +1207,13 @@ func TestStateConvergesAfterStart(t *testing.T) {
 			if h.rec.TaskInfo != nil {
 				require.Emptyf(t, k.diff(&h.proc, evt.PS), "%s of process %d", evt.Type, evt.PID)
 			}
+		}
+		k.verify(t, p)
+
+		// the second scan settles the rest
+		p.psnap.Merge(k.capture(t, p.mapper, func() {}))
+		for _, proc := range k.procs {
+			proc.memoryUnsure = false
 		}
 		k.verify(t, p)
 	}
@@ -1134,6 +1235,7 @@ func TestStateConvergesAfterLoss(t *testing.T) {
 			)
 			act := func() {
 				proc, rec := k.step()
+				proc.memoryUnsure = proc.memoryUnsure || stale && isFork(rec)
 				if k.rnd.IntN(40) == 0 {
 					lostAt, stale = k.now, true
 					proc.creatorUnsure = proc.creatorUnsure || rec.Header.Type == uint16(event.Clone)
@@ -1176,6 +1278,20 @@ func TestStateConvergesAfterLoss(t *testing.T) {
 			assert.Greater(t, repairs, 5, "the state was hardly ever repaired")
 		})
 	}
+}
+
+func TestFilter(t *testing.T) {
+	p, f := newTestProbe(t, testConfig())
+	c := &recorder{types: event.AllTypes()}
+	require.NoError(t, p.SetFilter(newFilter(t, "evt.name = 'kill'")))
+	require.NoError(t, p.AddEventConsumer(c))
+
+	run(t, p, f, forkRecord(testPID, 1, second, "sh"), killRecord(testPID, second, "sh"))
+
+	events := c.all()
+	require.Len(t, events, 1)
+	assert.Equal(t, event.Kill, events[0].Type)
+	find(t, p, testPID)
 }
 
 func TestHandlerRejectionStopsConsumers(t *testing.T) {

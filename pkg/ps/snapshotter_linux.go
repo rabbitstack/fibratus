@@ -23,31 +23,37 @@ package ps
 import (
 	"expvar"
 	"maps"
-	"os"
 	"slices"
 	"sync"
 	"time"
+	"unsafe"
 
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
+	"github.com/rabbitstack/fibratus/pkg/util/va"
 )
 
 const (
 	// maxProcesses bounds the number of processes kept in the state. Beyond it, new
 	// processes are not tracked until others exit.
 	maxProcesses = 1 << 17
-	// maxMmaps bounds the file mappings retained per process.
-	maxMmaps = 1024
+	// maxMmapsSize bounds the memory taken up by the mappings of a process, in bytes. It is
+	// enough for hundreds of them, unless their paths are unusually long.
+	maxMmapsSize = 128 << 10
 	// maxHistory bounds the number of former states that are remembered, both of
 	// processes that exited and of processes that executed another program.
 	maxHistory = 1024
 	// historyPeriod is for how long a former state is remembered.
 	historyPeriod = 10 * time.Second
-	// maxThreadChanges bounds the number of changes the thread log remembers.
-	maxThreadChanges = 4096
+	// maxChanges bounds the number of changes the log remembers.
+	maxChanges = 8192
 )
 
-// processDrops counts the processes that did not fit into the state.
-var processDrops = expvar.NewInt("process.state.drops")
+var (
+	// processDrops counts the processes that did not fit into the state
+	processDrops = expvar.NewInt("process.state.drops")
+	// mmapDrops counts the memory mappings that did not fit into the state of their process
+	mmapDrops = expvar.NewInt("process.state.mmap.drops")
+)
 
 // Snapshotter holds the state of the running processes. They are identified by the
 // PID, and the threads are kept under the process they belong to.
@@ -73,11 +79,9 @@ type Snapshotter interface {
 	// WithCredentials returns the state of the process on behalf of a thread that has the
 	// given credentials. It doesn't change the process.
 	WithCredentials(proc *pstypes.PS, creds pstypes.Credentials) *pstypes.PS
-	// AddMmap adds the memory mapping to the process and returns the new state.
-	AddMmap(proc *pstypes.PS, mmap pstypes.Mmap) *pstypes.PS
-	// RemoveMmaps removes the memory mappings inside the region from the process and
-	// returns the new state.
-	RemoveMmaps(proc *pstypes.PS, addr, size uint64) *pstypes.PS
+	// SetMmap tells what a region of the memory holds since the given time, and returns the
+	// new state of the process. If the mapping has no file, there is none in the region.
+	SetMmap(proc *pstypes.PS, mmap pstypes.Mmap, bootTime uint64) *pstypes.PS
 
 	// Put stores the state of a process, either because its creation was not observed
 	// or because it has changed. It reports false if the process has exited since.
@@ -136,9 +140,9 @@ type snapshotter struct {
 	// replaced holds the last states of processes before they executed another program
 	replaced history[Identity]
 
-	// users and threads are owned by the goroutine that changes the state
+	// users and changes are owned by the goroutine that changes the state
 	users   *UserResolver
-	threads threadLog
+	changes changeLog
 }
 
 // NewSnapshotter builds an in-memory Linux process snapshotter.
@@ -195,7 +199,7 @@ func (s *snapshotter) Exec(proc *pstypes.PS) {
 	}
 	s.link(proc)
 	s.store(proc)
-	s.threads.add(threadChange{proc: instanceOf(proc), time: proc.CaptureBootTime, kind: threadsGone})
+	s.changes.add(change{proc: instanceOf(proc), time: proc.CaptureBootTime, kind: programExecuted})
 }
 
 // Exit ignores the repeated reports of threads that exit at the same time and all
@@ -221,14 +225,14 @@ func (s *snapshotter) Exit(id Identity) (*pstypes.PS, bool) {
 
 func (s *snapshotter) AddThread(proc *pstypes.PS, tid uint32, thread pstypes.Thread, bootTime uint64) {
 	proc.Threads.Add(tid, thread)
-	s.threads.add(threadChange{proc: instanceOf(proc), time: bootTime, tid: tid, kind: threadStarted})
+	s.changes.add(change{proc: instanceOf(proc), time: bootTime, tid: tid, kind: threadStarted})
 }
 
 // RemoveThread has nothing to do for the main thread. The process lives on until the
 // last of its threads exits.
 func (s *snapshotter) RemoveThread(proc *pstypes.PS, tid uint32, bootTime uint64) {
 	proc.Threads.Remove(tid)
-	s.threads.add(threadChange{proc: instanceOf(proc), time: bootTime, tid: tid, kind: threadEnded})
+	s.changes.add(change{proc: instanceOf(proc), time: bootTime, tid: tid, kind: threadEnded})
 }
 
 func (s *snapshotter) WithCredentials(proc *pstypes.PS, creds pstypes.Credentials) *pstypes.PS {
@@ -241,46 +245,63 @@ func (s *snapshotter) WithCredentials(proc *pstypes.PS, creds pstypes.Credential
 	return proc
 }
 
-// AddMmap replaces the mapping at the same address.
-func (s *snapshotter) AddMmap(proc *pstypes.PS, mmap pstypes.Mmap) *pstypes.PS {
-	i := slices.IndexFunc(proc.Mmaps, func(m pstypes.Mmap) bool { return m.BaseAddress == mmap.BaseAddress })
-	if i < 0 && len(proc.Mmaps) >= maxMmaps || i >= 0 && proc.Mmaps[i] == mmap {
-		return proc
-	}
-	// Earlier states share the array, but they don't see what is appended. That is why
-	// only the current one may be appended to.
+// SetMmap only changes the current state of a process. The earlier ones share the array of
+// the mappings with it, but they don't see what is appended.
+func (s *snapshotter) SetMmap(proc *pstypes.PS, mmap pstypes.Mmap, bootTime uint64) *pstypes.PS {
 	if current, _ := s.Find(proc.PID); current != proc {
 		return proc
 	}
+	s.changes.add(change{proc: instanceOf(proc), time: bootTime, mmap: &mmap, kind: regionChanged})
 	proc = proc.Clone()
-	if i < 0 {
-		proc.Mmaps = append(proc.Mmaps, mmap)
-	} else {
-		proc.Mmaps = slices.Clone(proc.Mmaps)
-		proc.Mmaps[i] = mmap
-	}
+	proc.Mmaps = overwrite(proc.Mmaps, mmap)
 	s.store(proc)
 	return proc
 }
 
-// RemoveMmaps keeps the mappings of which only a part is inside the region.
-func (s *snapshotter) RemoveMmaps(proc *pstypes.PS, addr, size uint64) *pstypes.PS {
-	page := uint64(os.Getpagesize())
-	end := (addr + size + page - 1) &^ (page - 1) // the kernel unmaps entire pages
-	inside := func(m pstypes.Mmap) bool {
-		base := m.BaseAddress.Uint64()
-		return base >= addr && base+m.Size <= end
+// overwrite returns the mappings after the given one has taken the place of whatever was in
+// its region. The ones that are only partly inside keep the rest.
+func overwrite(mmaps []pstypes.Mmap, mmap pstypes.Mmap) []pstypes.Mmap {
+	start, end := region(mmap)
+	overlaps := func(m pstypes.Mmap) bool {
+		first, last := region(m)
+		return first < end && start < last
 	}
-	if !slices.ContainsFunc(proc.Mmaps, inside) {
-		return proc
+	if slices.ContainsFunc(mmaps, overlaps) {
+		former := mmaps
+		mmaps = make([]pstypes.Mmap, 0, len(former)+2)
+		for _, m := range former {
+			if !overlaps(m) {
+				mmaps = append(mmaps, m)
+				continue
+			}
+			first, last := region(m)
+			if first < start {
+				m.Size = start - first
+				mmaps = append(mmaps, m)
+			}
+			if last > end {
+				m.BaseAddress, m.Size = va.Address(end), last-end
+				mmaps = append(mmaps, m)
+			}
+		}
 	}
-	if current, _ := s.Find(proc.PID); current != proc {
-		return proc
+	if mmap.File != "" {
+		mmaps = append(mmaps, mmap)
 	}
-	proc = proc.Clone()
-	proc.Mmaps = slices.DeleteFunc(slices.Clone(proc.Mmaps), inside)
-	s.store(proc)
-	return proc
+	size := 0
+	for i := range mmaps {
+		size += int(unsafe.Sizeof(mmap)) + len(mmaps[i].File)
+		if size > maxMmapsSize {
+			mmapDrops.Add(int64(len(mmaps) - i))
+			return mmaps[:i]
+		}
+	}
+	return mmaps
+}
+
+// region returns the address of the mapping, and the one behind it.
+func region(m pstypes.Mmap) (start, end uint64) {
+	return m.BaseAddress.Uint64(), m.BaseAddress.Uint64() + m.Size
 }
 
 // Put must not bring back a process that has exited, nor replace the one that has
@@ -295,7 +316,7 @@ func (s *snapshotter) Put(proc *pstypes.PS) bool {
 }
 
 func (s *snapshotter) Merge(scan *Scan) (added, updated, removed int) {
-	changes := s.threads.since(scan.Start)
+	changes := s.changes.since(scan.Start)
 	// parents come first, so their children can be linked to them
 	for _, proc := range scan.sorted() {
 		if s.isGone(proc) {
@@ -306,9 +327,12 @@ func (s *snapshotter) Merge(scan *Scan) (added, updated, removed int) {
 		} else {
 			if known.ExecID < proc.ExecID || known.IsPartial() {
 				updated++
+			} else if scan.HasMmaps && proc.Mmaps == nil {
+				// the scan didn't get to see the memory
+				proc.Mmaps = slices.Clip(known.Mmaps)
 			}
 			for _, c := range changes[instanceOf(proc)] {
-				c.apply(proc.Threads, known.Threads)
+				c.apply(proc, known)
 			}
 			proc = reconcile(known, proc)
 		}
@@ -327,6 +351,7 @@ func reconcile(known, found *pstypes.PS) *pstypes.PS {
 		return proc
 	case found.ExecID == known.ExecID && !known.IsPartial():
 		proc.Threads.Assign(found.Threads)
+		proc.Mmaps = found.Mmaps
 		proc.SetCredentials(found.Credentials)
 		proc.SetSession(found.PGID, found.SessionID)
 		proc.TTY, proc.LoginUID, proc.InContainer = found.TTY, found.LoginUID, found.InContainer
@@ -507,57 +532,62 @@ func (h *history[K]) add(key K, proc *pstypes.PS) {
 	h.states[key] = proc
 }
 
-// threadLog remembers the latest changes of threads. A scan visits the threads one after
-// the other while they come and go, so it takes the log to bring its result up to date.
-type threadLog struct {
-	changes []threadChange // a ring once it is full
+// changeLog remembers the latest changes of threads and memory mappings. A scan visits them
+// one after the other while they come and go, so it takes the log to bring its result up to
+// date.
+type changeLog struct {
+	changes []change // a ring once it is full
 	oldest  int
 }
 
-type threadChange struct {
+type change struct {
 	proc instance
 	time uint64
+	mmap *pstypes.Mmap // what the region holds from now on
 	tid  uint32
-	kind threadChangeKind
+	kind changeKind
 }
 
-type threadChangeKind uint8
+type changeKind uint8
 
 const (
-	threadStarted threadChangeKind = iota
+	threadStarted changeKind = iota
 	threadEnded
-	// threadsGone tells that the process has executed a program, which ends all of
-	// its threads.
-	threadsGone
+	regionChanged
+	// programExecuted ends all threads and removes all mappings
+	programExecuted
 )
 
-// apply makes up for the change that the scan didn't get to see. The known threads tell
-// what the ones that have started are like by now.
-func (c *threadChange) apply(found, known *pstypes.Threads) {
+// apply makes up for the change that the scan didn't get to see. The known state tells what
+// the threads that have started are like by now.
+func (c *change) apply(found, known *pstypes.PS) {
 	switch c.kind {
 	case threadStarted:
-		if thread, ok := known.Get(c.tid); ok {
-			found.Add(c.tid, thread)
+		if thread, ok := known.Threads.Get(c.tid); ok {
+			found.Threads.Add(c.tid, thread)
 		}
 	case threadEnded:
-		found.Remove(c.tid)
-	case threadsGone:
-		found.Assign(pstypes.NewThreads())
+		found.Threads.Remove(c.tid)
+	case regionChanged:
+		found.Mmaps = overwrite(found.Mmaps, *c.mmap)
+	case programExecuted:
+		found.Threads.Assign(pstypes.NewThreads())
+		found.Mmaps = nil
 	}
 }
 
-func (l *threadLog) add(c threadChange) {
-	if len(l.changes) < maxThreadChanges {
+func (l *changeLog) add(c change) {
+	if len(l.changes) < maxChanges {
 		l.changes = append(l.changes, c)
 		return
 	}
 	l.changes[l.oldest] = c
-	l.oldest = (l.oldest + 1) % maxThreadChanges
+	l.oldest = (l.oldest + 1) % maxChanges
 }
 
 // since returns what has changed from the given time on, in the order it happened.
-func (l *threadLog) since(time uint64) map[instance][]threadChange {
-	changes := make(map[instance][]threadChange)
+func (l *changeLog) since(time uint64) map[instance][]change {
+	changes := make(map[instance][]change)
 	for i := range l.changes {
 		c := l.changes[(l.oldest+i)%len(l.changes)]
 		if c.time >= time {

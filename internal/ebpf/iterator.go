@@ -21,6 +21,7 @@
 package ebpf
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -30,13 +31,16 @@ import (
 
 // readRecords decodes the stream of records written by an iterator. A read may
 // end in the middle of a record.
-func readRecords(r io.Reader, handler EventRecordHandler) error {
+func readRecords(ctx context.Context, r io.Reader, handler EventRecordHandler) error {
 	var (
 		buf = make([]byte, 2*maxRecordSize)
 		rec EventRecord
 		n   int
 	)
 	for {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("reading iterator: %w", err)
+		}
 		c, err := r.Read(buf[n:])
 		n += c
 

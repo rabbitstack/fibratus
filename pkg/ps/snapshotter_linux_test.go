@@ -21,15 +21,19 @@
 package ps
 
 import (
+	"math/rand/v2"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 // newProc describes a process the way the mapper does.
@@ -74,9 +78,16 @@ func setCwd(s Snapshotter, proc *pstypes.PS, cwd string, bootTime uint64) (*psty
 	return proc, s.Put(proc)
 }
 
-func mmapAt(addr uint64, file string) pstypes.Mmap {
-	return pstypes.Mmap{BaseAddress: va.Address(addr), Size: 4096, Type: "file", File: file}
+// mmapOf describes the file that takes up the pages from the first to the last one.
+func mmapOf(first, last uint64, file string) pstypes.Mmap {
+	const page = 4096
+	return pstypes.Mmap{
+		BaseAddress: va.Address(first * page), Size: (last - first + 1) * page,
+		Protection: unix.PROT_READ | unix.PROT_EXEC, Type: "PRIVATE", File: file,
+	}
 }
+
+func mmapAt(page uint64, file string) pstypes.Mmap { return mmapOf(page, page, file) }
 
 // The arguments and the environment are recorded when a program is executed. It is
 // free to overwrite them afterwards, and so is its name.
@@ -87,7 +98,7 @@ func TestForkInheritsProgram(t *testing.T) {
 	observed(parent)
 	s.Put(parent)
 	s.AddThread(parent, 11, pstypes.Thread{}, 6)
-	parent = s.AddMmap(parent, mmapAt(1, "/lib/a.so"))
+	parent = s.SetMmap(parent, mmapAt(1, "/lib/a.so"), 6)
 
 	child := childOf(parent, 20, 2, 5, "/bin/bash")
 	child.Name, child.Args, child.Cmdline, child.Cwd = "[kworker]", []string{"[kworker]"}, "[kworker]", "/tmp"
@@ -109,8 +120,8 @@ func TestForkInheritsProgram(t *testing.T) {
 	assert.Zero(t, child.Threads.Len(), "only the thread that forks is duplicated")
 
 	// from here on, the address spaces are apart
-	child = s.AddMmap(child, mmapAt(2, "/lib/child.so"))
-	parent = s.AddMmap(parent, mmapAt(2, "/lib/parent.so"))
+	child = s.SetMmap(child, mmapAt(2, "/lib/child.so"), 7)
+	parent = s.SetMmap(parent, mmapAt(2, "/lib/parent.so"), 7)
 	assert.Equal(t, "/lib/child.so", child.Mmaps[1].File)
 	assert.Equal(t, "/lib/parent.so", parent.Mmaps[1].File)
 }
@@ -128,7 +139,7 @@ func TestForkOfUnknownProgram(t *testing.T) {
 				known.ExecID = 0
 			}
 			s.Put(observed(known))
-			known = s.AddMmap(known, mmapAt(1, "/lib/a.so"))
+			known = s.SetMmap(known, mmapAt(1, "/lib/a.so"), 6)
 			s.Fork(childOf(known, 20, 3, 6, "/bin/nc"))
 
 			child := find(t, s, 20)
@@ -261,7 +272,7 @@ func TestExecDiscardsThreadsAndMappings(t *testing.T) {
 	s.Put(before)
 	s.AddThread(before, 11, pstypes.Thread{}, 6)
 	s.AddThread(before, 12, pstypes.Thread{}, 6)
-	before = s.AddMmap(before, mmapAt(1, "/lib/a.so"))
+	before = s.SetMmap(before, mmapAt(1, "/lib/a.so"), 6)
 	s.RemoveThread(before, 10, 6)
 	require.Same(t, before, find(t, s, 10), "the process outlives its main thread")
 
@@ -298,7 +309,7 @@ func TestExit(t *testing.T) {
 	assert.Same(t, proc, late)
 	_, ok = setCwd(s, late, "/late", 9)
 	assert.False(t, ok)
-	assert.Same(t, proc, s.AddMmap(late, mmapAt(1, "/lib/late.so")))
+	assert.Same(t, proc, s.SetMmap(late, mmapAt(1, "/lib/late.so"), 9))
 	assert.False(t, s.Put(newProc(10, 1, 5, 2, "")))
 	assert.Zero(t, s.Size())
 
@@ -387,7 +398,7 @@ func TestFindReplacedProgram(t *testing.T) {
 	check()
 
 	// it can't change what the process is running now
-	assert.Same(t, malware, s.AddMmap(malware, mmapAt(1, "/lib/late.so")))
+	assert.Same(t, malware, s.SetMmap(malware, mmapAt(1, "/lib/late.so"), 9))
 	s.AddThread(malware, 11, pstypes.Thread{}, 9)
 	assert.Empty(t, find(t, s, 10).Mmaps)
 	assert.Zero(t, find(t, s, 10).Threads.Len())
@@ -441,76 +452,104 @@ func TestThreadsOfProcess(t *testing.T) {
 	assert.True(t, latest.Threads.Contains(12))
 }
 
-func TestAddMmap(t *testing.T) {
+func TestSetMmap(t *testing.T) {
 	s := NewSnapshotter()
 	proc := newProc(10, 1, 1, 5, "/bin/app")
 	s.Put(proc)
 
-	one := s.AddMmap(proc, mmapAt(1, "/lib/a.so"))
-	two := s.AddMmap(one, mmapAt(2, "/lib/b.so"))
-	assert.Same(t, two, s.AddMmap(two, mmapAt(2, "/lib/b.so")), "nothing has changed")
-	replaced := s.AddMmap(two, mmapAt(1, "/lib/c.so"))
-	three := s.AddMmap(replaced, mmapAt(3, "/lib/d.so"))
-	assert.Same(t, three, find(t, s, 10))
-
-	assert.Empty(t, mappedFiles(proc))
-	assert.Equal(t, []string{"/lib/a.so"}, mappedFiles(one))
-	assert.Equal(t, []string{"/lib/a.so", "/lib/b.so"}, mappedFiles(two))
-	assert.Equal(t, []string{"/lib/c.so", "/lib/b.so"}, mappedFiles(replaced))
-	assert.Equal(t, []string{"/lib/c.so", "/lib/b.so", "/lib/d.so"}, mappedFiles(three))
-
-	for i := range uint64(maxMmaps) {
-		three = s.AddMmap(three, mmapAt(100+i, ""))
+	states := []*pstypes.PS{proc}
+	for _, mmap := range []pstypes.Mmap{
+		mmapAt(1, "a"), mmapAt(2, "b"), mmapAt(1, "c"), mmapAt(2, ""), mmapAt(9, ""), mmapAt(3, "d"),
+	} {
+		proc = s.SetMmap(proc, mmap, 6)
+		assert.Same(t, proc, find(t, s, 10))
+		states = append(states, proc)
 	}
-	assert.Len(t, three.Mmaps, maxMmaps)
+	// a state that was handed out never changes, even though they share memory
+	for i, want := range []string{"", "a:1-1", "a:1-1 b:2-2", "b:2-2 c:1-1", "c:1-1", "c:1-1", "c:1-1 d:3-3"} {
+		assert.Equal(t, want, layout(states[i].Mmaps))
+	}
+	assert.Same(t, states[1], s.SetMmap(states[1], mmapAt(4, "e"), 7), "it isn't the current one")
+	assert.Same(t, proc, find(t, s, 10))
 }
 
-func TestRemoveMmaps(t *testing.T) {
-	const page = 0x1000
-	tests := []struct {
-		name       string
-		addr, size uint64
-		want       []string // the files that are still mapped
+func TestOverwrite(t *testing.T) {
+	const former = "a:1-1 b:2-4 c:6-7"
+	tests := map[string]struct {
+		mmap pstypes.Mmap
+		want string
 	}{
-		{"one mapping", 2 * page, page, []string{"a", "c"}},
-		{"incomplete page", 2 * page, 1, []string{"a", "c"}},
-		{"several mappings", 0, 3 * page, []string{"c"}},
-		{"all mappings", 0, 100 * page, nil},
-		{"part of a mapping", 4 * page, page, []string{"a", "b", "c"}},
-		{"end of a mapping", 5 * page, page, []string{"a", "b", "c"}},
-		{"nothing", 50 * page, page, []string{"a", "b", "c"}},
+		"free region":        {mmapAt(5, "x"), former + " x:5-5"},
+		"same region":        {mmapOf(2, 4, "x"), "a:1-1 c:6-7 x:2-4"},
+		"start of a mapping": {mmapAt(2, "x"), "a:1-1 b:3-4 c:6-7 x:2-2"},
+		"end of a mapping":   {mmapOf(4, 5, "x"), "a:1-1 b:2-3 c:6-7 x:4-5"},
+		"middle":             {mmapAt(3, "x"), "a:1-1 b:2-2 b:4-4 c:6-7 x:3-3"},
+		"several mappings":   {mmapOf(0, 6, "x"), "c:7-7 x:0-6"},
+		"part removed":       {mmapAt(3, ""), "a:1-1 b:2-2 b:4-4 c:6-7"},
+		"all removed":        {mmapOf(0, 100, ""), ""},
+		"nothing removed":    {mmapAt(5, ""), former},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			s := NewSnapshotter()
-			proc := newProc(10, 1, 1, 5, "/bin/app")
-			proc.Mmaps = []pstypes.Mmap{
-				{BaseAddress: page, Size: page, File: "a"},
-				{BaseAddress: 2 * page, Size: 100, File: "b"},
-				{BaseAddress: 4 * page, Size: 2 * page, File: "c"},
-			}
-			s.Put(proc)
-
-			got := s.RemoveMmaps(proc, tt.addr, tt.size)
-			assert.Same(t, got, find(t, s, 10))
-			assert.Equal(t, tt.want, mappedFiles(got))
-			assert.Equal(t, []string{"a", "b", "c"}, mappedFiles(proc), "a state that was handed out never changes")
-			assert.Equal(t, len(tt.want) == 3, got == proc, "there is a new state only if something has changed")
-
-			outdated := newProc(10, 1, 1, 5, "/bin/app")
-			outdated.Mmaps = proc.Mmaps
-			assert.Same(t, outdated, s.RemoveMmaps(outdated, tt.addr, tt.size))
-			assert.Same(t, got, find(t, s, 10))
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			mmaps := []pstypes.Mmap{mmapAt(1, "a"), mmapOf(2, 4, "b"), mmapOf(6, 7, "c")}
+			assert.Equal(t, tt.want, layout(overwrite(mmaps, tt.mmap)))
+			assert.Equal(t, former, layout(mmaps))
 		})
 	}
 }
 
-func mappedFiles(proc *pstypes.PS) []string {
-	var files []string
-	for _, m := range proc.Mmaps {
-		files = append(files, m.File)
+// The mappings agree with the memory at any time, no matter how they have replaced each
+// other.
+func TestOverwriteAtRandom(t *testing.T) {
+	const pages = 40
+	rnd := rand.New(rand.NewPCG(1, 2))
+	for range 200 {
+		var (
+			memory [pages]string
+			mmaps  []pstypes.Mmap
+		)
+		for range 100 {
+			first := rnd.Uint64N(pages)
+			last := first + rnd.Uint64N(min(pages-first, 10))
+			file := []string{"", "a", "b", "c"}[rnd.IntN(4)]
+			mmaps = overwrite(mmaps, mmapOf(first, last, file))
+			for page := first; page <= last; page++ {
+				memory[page] = file
+			}
+
+			var got [pages]string
+			for _, m := range mmaps {
+				require.NotEmpty(t, m.File)
+				start, end := region(m)
+				require.Less(t, start, end)
+				for page := start / 4096; page < end/4096; page++ {
+					require.Empty(t, got[page], "two mappings share a page")
+					got[page] = m.File
+				}
+			}
+			require.Equal(t, memory, got)
+		}
 	}
-	return files
+}
+
+func TestMmapsAreBounded(t *testing.T) {
+	for _, file := range []string{"/lib/a.so", strings.Repeat("/long", 800)} {
+		limit := maxMmapsSize / (int(unsafe.Sizeof(pstypes.Mmap{})) + len(file))
+		drops := mmapDrops.Value()
+		var mmaps []pstypes.Mmap
+		for i := range uint64(limit + 10) {
+			mmaps = overwrite(mmaps, mmapOf(10*i, 10*i+8, file))
+		}
+		assert.Len(t, mmaps, limit)
+		assert.Equal(t, mmapOf(0, 8, file), mmaps[0])
+		assert.Equal(t, drops+10, mmapDrops.Value())
+		// every hole leaves two mappings behind
+		for i := range uint64(10) {
+			mmaps = overwrite(mmaps, mmapAt(10*i+4, ""))
+		}
+		assert.Len(t, mmaps, limit)
+		assert.Equal(t, drops+20, mmapDrops.Value())
+	}
 }
 
 func TestSetCredentials(t *testing.T) {
@@ -910,18 +949,78 @@ func TestMergeThreadsVisitedBeforeExecution(t *testing.T) {
 	assert.True(t, threads.Contains(12))
 }
 
-func TestThreadLogIsBounded(t *testing.T) {
-	var log threadLog
+// The scan visits the memory after the process, so it may have got no further than that. It
+// doesn't know what has happened since either.
+func TestMergeMmaps(t *testing.T) {
+	const start, end, app = 100, 200, "/bin/app"
+	type events []func(Snapshotter)
+	set := func(time, page uint64, file string) func(Snapshotter) {
+		return func(s Snapshotter) {
+			proc, _ := s.Find(10)
+			s.SetMmap(proc, mmapAt(page, file), time)
+		}
+	}
+	exec := func(time, execID uint64) func(Snapshotter) {
+		return func(s Snapshotter) { s.Exec(at(time, newProc(10, 1, 5, execID, app))) }
+	}
+	tests := map[string]struct {
+		events events
+		execID uint64
+		found  []pstypes.Mmap
+		want   string
+	}{
+		"mapping missed":      {events{set(50, 1, app)}, 3, []pstypes.Mmap{mmapAt(1, app), mmapAt(2, "a")}, app + ":1-1 a:2-2"},
+		"removal missed":      {events{set(50, 1, app), set(50, 2, "a")}, 3, []pstypes.Mmap{mmapAt(1, app)}, app + ":1-1"},
+		"mapped since":        {events{set(50, 1, app), set(150, 2, "a")}, 3, []pstypes.Mmap{mmapAt(1, app)}, app + ":1-1 a:2-2"},
+		"removed since":       {events{set(50, 2, "a"), set(150, 2, "")}, 3, []pstypes.Mmap{mmapAt(1, app), mmapAt(2, "a")}, app + ":1-1"},
+		"split since":         {events{set(150, 2, "b")}, 3, []pstypes.Mmap{mmapOf(1, 3, app)}, app + ":1-1 " + app + ":3-3 b:2-2"},
+		"not visited":         {events{set(50, 1, app), set(150, 2, "a")}, 3, nil, app + ":1-1 a:2-2"},
+		"executed since":      {events{set(110, 1, "old"), exec(120, 4), set(130, 2, app)}, 4, []pstypes.Mmap{mmapAt(2, app)}, app + ":2-2"},
+		"execution missed":    {events{set(50, 1, "old")}, 4, []pstypes.Mmap{mmapAt(2, app)}, app + ":2-2"},
+		"missed, not visited": {events{set(50, 1, "old")}, 4, nil, ""},
+		"visited too early":   {events{set(50, 1, "old"), exec(150, 4), set(160, 2, app)}, 3, []pstypes.Mmap{mmapAt(1, "old")}, app + ":2-2"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := NewSnapshotter()
+			s.Put(newProc(10, 1, 5, 3, app))
+			for _, event := range tt.events {
+				event(s)
+			}
+			before := find(t, s, 10)
+			known := layout(before.Mmaps)
+			found := newProc(10, 1, 5, tt.execID, app)
+			found.Mmaps = tt.found
+			scan := newScan(start, end, found)
+			scan.HasMmaps = true
+			s.Merge(scan)
+
+			assert.Equal(t, tt.want, layout(find(t, s, 10).Mmaps))
+			assert.Equal(t, known, layout(before.Mmaps), "a state that was handed out never changes")
+		})
+	}
+
+	t.Run("nobody keeps track", func(t *testing.T) {
+		s := NewSnapshotter()
+		s.Put(newProc(10, 1, 5, 3, app))
+		set(50, 1, app)(s)
+		s.Merge(newScan(start, end, newProc(10, 1, 5, 3, app)))
+		assert.Empty(t, find(t, s, 10).Mmaps)
+	})
+}
+
+func TestChangeLogIsBounded(t *testing.T) {
+	var log changeLog
 	proc := instance{pid: 10, start: 5}
-	for i := range uint32(maxThreadChanges + 10) {
-		log.add(threadChange{proc: proc, tid: i, time: uint64(i)})
+	for i := range uint32(maxChanges + 10) {
+		log.add(change{proc: proc, tid: i, time: uint64(i)})
 	}
 	changes := log.since(0)[proc]
-	require.Len(t, changes, maxThreadChanges)
+	require.Len(t, changes, maxChanges)
 	assert.Equal(t, uint32(10), changes[0].tid)
-	assert.Equal(t, uint32(maxThreadChanges+9), changes[maxThreadChanges-1].tid)
-	assert.Len(t, log.since(maxThreadChanges)[proc], 10)
-	assert.Empty(t, log.since(maxThreadChanges+10))
+	assert.Equal(t, uint32(maxChanges+9), changes[maxChanges-1].tid)
+	assert.Len(t, log.since(maxChanges)[proc], 10)
+	assert.Empty(t, log.since(maxChanges+10))
 }
 
 func TestMergeThreadsAndDirectory(t *testing.T) {
@@ -1001,9 +1100,9 @@ func TestConcurrentReads(t *testing.T) {
 		proc := newProc(pid, pid-1, i+2, i, "/bin/app")
 		s.Fork(proc)
 		s.AddThread(proc, uint32(i), pstypes.Thread{}, i)
-		proc = s.AddMmap(proc, mmapAt(i, "/lib/a.so"))
-		proc = s.AddMmap(proc, mmapAt(i+1, "/lib/b.so"))
-		proc = s.RemoveMmaps(proc, i, 4096)
+		proc = s.SetMmap(proc, mmapAt(i, "/lib/a.so"), i)
+		proc = s.SetMmap(proc, mmapAt(i+1, "/lib/b.so"), i)
+		proc = s.SetMmap(proc, mmapAt(i, ""), i)
 		proc = proc.Clone()
 		proc.SetCwd("/tmp", i+2)
 		proc.SetCredentials(pstypes.Credentials{RealUID: uint32(i)})
@@ -1052,32 +1151,29 @@ func BenchmarkProcessLifecycle(b *testing.B) {
 	}
 }
 
-// Most of the memory that is unmapped has no file, so there is nothing to remove.
-func BenchmarkRemoveMmaps(b *testing.B) {
-	s := NewSnapshotter()
-	proc := newProc(10, 1, 1, 1, "/bin/app")
-	for i := range uint64(64) {
-		proc.Mmaps = append(proc.Mmaps, mmapAt(4096*i, "/lib/a.so"))
-	}
-	s.Put(proc)
-	b.ReportAllocs()
-	for b.Loop() {
-		s.RemoveMmaps(proc, 1<<30, 4096)
-	}
-}
-
-func BenchmarkAddMmap(b *testing.B) {
-	s := NewSnapshotter()
-	proc := newProc(10, 1, 1, 1, "/bin/app")
-	s.Put(proc)
-	addr := uint64(0)
-	b.ReportAllocs()
-	for b.Loop() {
-		addr = (addr + 1) % 64
-		proc = s.AddMmap(proc, mmapAt(addr, "/lib/a.so"))
-		if addr == 0 {
-			proc = newProc(10, 1, 1, 1, "/bin/app")
+func BenchmarkSetMmap(b *testing.B) {
+	for name, file := range map[string]string{"map": "/lib/a.so", "unmap": ""} {
+		b.Run(name, func(b *testing.B) {
+			s := NewSnapshotter()
+			fresh := newProc(10, 1, 1, 1, "/bin/app")
+			for page := range uint64(32) {
+				fresh.Mmaps = append(fresh.Mmaps, mmapAt(2*page, "/lib/b.so"))
+			}
+			proc := fresh
 			s.Put(proc)
-		}
+			page := uint64(0)
+			b.ReportAllocs()
+			for b.Loop() {
+				if page = (page + 1) % 32; page == 0 {
+					proc = fresh.Clone()
+					s.Put(proc)
+				}
+				where := 2 * page
+				if file != "" {
+					where++
+				}
+				proc = s.SetMmap(proc, mmapAt(where, file), page)
+			}
+		})
 	}
 }

@@ -148,15 +148,20 @@ func (m *Mapper) PartialProc(e *event.Event) *pstypes.PS {
 	}
 }
 
-// Mmap builds the memory mapping from the mmap event of a file.
+// Mmap builds the memory mapping from the event that tells what a region holds. It has no
+// file if the region doesn't hold an executable one anymore.
 func (m *Mapper) Mmap(e *event.Event) pstypes.Mmap {
-	return pstypes.Mmap{
+	mmap := pstypes.Mmap{
 		BaseAddress: va.Address(e.Params.GetUint64ByName(params.MemBaseAddress)),
 		Size:        e.Params.GetUint64ByName(params.MemRegionSize),
 		Protection:  e.Params.GetUint32ByName(params.MemProtect),
-		Type:        "file",
+		Type:        "PRIVATE",
 		File:        e.GetParamAsString(params.FilePath),
 	}
+	if e.Params.GetUint32ByName(params.MmapFlags)&unix.MAP_SHARED != 0 {
+		mmap.Type = "SHARED"
+	}
+	return mmap
 }
 
 // ttyName turns the name that the kernel has for a terminal into the path below /dev. The

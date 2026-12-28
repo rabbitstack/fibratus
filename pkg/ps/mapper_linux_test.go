@@ -318,16 +318,33 @@ func TestIdentityOf(t *testing.T) {
 	assert.Equal(t, Identity{PID: 10, StartBootTime: 7, ExecID: 5}, IdentityOf(evt))
 }
 
+// mappingRecord tells that the file takes up the pages from the first to the last one. If the
+// name is empty, there is nothing executable in there.
+func mappingRecord(pid, tid uint32, start, first, last uint64, file string) ebpftest.Record {
+	const page = 4096
+	protect := uint32(unix.PROT_READ | unix.PROT_EXEC)
+	if file == "" {
+		protect = 0
+	}
+	return ebpftest.Record{
+		Header: ebpf.Header{Type: uint16(event.Mapping), PID: pid, TID: tid},
+		Task:   ebpf.Task{StartBootTime: start, ExecID: 1},
+		Params: []any{file, first * page, (last - first + 1) * page, protect, uint32(unix.MAP_PRIVATE)},
+	}
+}
+
 func TestMapperMmap(t *testing.T) {
 	clock := ebpf.NewClock()
-	evt := eventOf(t, ebpftest.Record{
-		Header: ebpf.Header{Type: uint16(event.Mmap), PID: 10, TID: 10, Ret: 0x7000, Timestamp: 99},
-		Params: []any{"/lib/a.so", uint64(0x7000), uint64(4096), uint32(unix.PROT_READ), uint32(unix.MAP_PRIVATE), int32(3), uint64(0)},
-	}, clock)
-	require.True(t, evt.IsMapFile())
-	assert.Equal(t, pstypes.Mmap{
-		BaseAddress: 0x7000, Size: 4096, Protection: unix.PROT_READ, Type: "file", File: "/lib/a.so",
-	}, NewMapper(clock).Mmap(evt))
+	rec := mappingRecord(10, 10, 5, 2, 3, "/lib/a.so")
+	want := pstypes.Mmap{
+		BaseAddress: 0x2000, Size: 0x2000, Protection: unix.PROT_READ | unix.PROT_EXEC, Type: "PRIVATE", File: "/lib/a.so",
+	}
+	assert.Equal(t, want, NewMapper(clock).Mmap(eventOf(t, rec, clock)))
+
+	rec.Params[4], want.Type = uint32(unix.MAP_SHARED), "SHARED"
+	assert.Equal(t, want, NewMapper(clock).Mmap(eventOf(t, rec, clock)))
+
+	assert.Empty(t, NewMapper(clock).Mmap(eventOf(t, mappingRecord(10, 10, 5, 2, 3, ""), clock)).File)
 }
 
 func BenchmarkMapperProc(b *testing.B) {

@@ -14,6 +14,8 @@
 #define NR_MPROTECT 10
 #define NR_MUNMAP 11
 #define NR_PIPE 22
+#define NR_MREMAP 25
+#define NR_SHMAT 30
 #define NR_DUP 32
 #define NR_DUP2 33
 #define NR_CONNECT 42
@@ -25,6 +27,7 @@
 #define NR_EXECVE 59
 #define NR_EXIT 60
 #define NR_KILL 62
+#define NR_SHMDT 67
 #define NR_FCNTL 72
 #define NR_CHDIR 80
 #define NR_FCHDIR 81

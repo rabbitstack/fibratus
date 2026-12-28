@@ -439,6 +439,19 @@ var MprotectDescriptor = slices.Concat(
 	},
 )
 
+// MappingDescriptor represents the parameters schema for what a region of the memory holds
+// from now on. The path is absent unless it is an executable file.
+var MappingDescriptor = slices.Concat(
+	SyscallCommonDescriptor,
+	[]ParamInfo{
+		{Name: FilePath, Type: Path, WireFormat: WirePath},
+		{Name: MemBaseAddress, Type: Address, WireFormat: WireU64},
+		{Name: MemRegionSize, Type: Uint64, WireFormat: WireU64},
+		{Name: MemProtect, Type: Flags32, WireFormat: WireU32, Flags: ProtectFlags},
+		{Name: MmapFlags, Type: Flags32, WireFormat: WireU32, Flags: MapFlags},
+	},
+)
+
 // ProcessVMDescriptor represents the parameters schema for the access to the
 // memory of another process. The address and the size stem from the first of the
 // remote memory areas.

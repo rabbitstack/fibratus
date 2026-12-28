@@ -21,12 +21,15 @@
 package ps
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf/ebpftest"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -39,6 +42,16 @@ func scanRecord(typ uint16, pid, tid uint32, start uint64) ebpftest.Record {
 		rec.TaskInfo = nil
 	}
 	return rec
+}
+
+// layout lists the mapped files and the pages they take up.
+func layout(mmaps []pstypes.Mmap) string {
+	var files []string
+	for _, m := range mmaps {
+		first, end := region(m)
+		files = append(files, fmt.Sprintf("%s:%d-%d", m.File, first/4096, end/4096-1))
+	}
+	return strings.Join(files, " ")
 }
 
 func TestScan(t *testing.T) {
@@ -69,8 +82,43 @@ func TestScan(t *testing.T) {
 	assert.Zero(t, scan.procs[40].Threads.Len())
 }
 
+func TestScanMmaps(t *testing.T) {
+	scan := NewScan(NewMapper(ebpf.NewClock()))
+	for pid, start := range map[uint32]uint64{10: 5, 20: 6, 30: 7} {
+		rec := scanRecord(ebpf.RecordProcess, pid, pid, start)
+		rec.Task.ExecID = 1
+		require.NoError(t, scan.Add(rec.Decode(t)))
+	}
+	executed := mappingRecord(10, 10, 5, 7, 7, "of the next program")
+	executed.Task.ExecID++
+	for _, rec := range []ebpftest.Record{
+		mappingRecord(10, 10, 5, 1, 2, "app"),
+		mappingRecord(10, 10, 5, 4, 4, "a"),
+		// the main thread has exited, and the memory changes between the visits of the others
+		mappingRecord(20, 21, 6, 1, 2, "app"),
+		mappingRecord(20, 21, 6, 4, 4, "a"),
+		mappingRecord(20, 22, 6, 1, 2, "app"),
+		mappingRecord(20, 22, 6, 4, 5, "b"),
+		mappingRecord(10, 10, 4, 6, 6, "of an older process"),
+		mappingRecord(40, 40, 8, 6, 6, "of an unknown process"),
+		executed,
+	} {
+		require.NoError(t, scan.AddMmap(rec.Decode(t)))
+	}
+	assert.Equal(t, "app:1-2 a:4-4", layout(scan.procs[10].Mmaps))
+	assert.Equal(t, "app:1-2 b:4-5", layout(scan.procs[20].Mmaps))
+	assert.Nil(t, scan.procs[30].Mmaps)
+}
+
 func TestScanRejectsMalformedRecord(t *testing.T) {
-	rec := scanRecord(ebpf.RecordProcess, 10, 10, uint64(time.Second)).Decode(t)
-	rec.Header.TaskInfo = rec.Header.Len
-	require.ErrorIs(t, NewScan(NewMapper(ebpf.NewClock())).Add(rec), event.ErrShortBuffer)
+	scan := NewScan(NewMapper(ebpf.NewClock()))
+	rec := scanRecord(ebpf.RecordProcess, 10, 10, uint64(time.Second))
+	malformed := rec.Decode(t)
+	malformed.Header.TaskInfo = malformed.Header.Len
+	require.ErrorIs(t, scan.Add(malformed), event.ErrShortBuffer)
+
+	require.NoError(t, scan.Add(rec.Decode(t)))
+	mapping := mappingRecord(10, 10, uint64(time.Second), 1, 1, "app")
+	mapping.Task, mapping.Params = rec.Task, mapping.Params[:3]
+	require.ErrorIs(t, scan.AddMmap(mapping.Decode(t)), event.ErrShortBuffer)
 }

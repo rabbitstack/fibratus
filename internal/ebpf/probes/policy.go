@@ -55,8 +55,8 @@ const (
 	policyFilter
 )
 
-// stateTypes are the types of the events the process state depends on. They mirror
-// is_state_event in the C source.
+// stateTypes are the types of the events the process state depends on in any case. The
+// mappings aren't part of them, because they are only needed if somebody asks for them.
 var stateTypes = []uint16{unix.SYS_CLONE, unix.SYS_EXECVE, unix.SYS_EXIT, unix.SYS_EXIT_GROUP, unix.SYS_CHDIR}
 
 // Enable makes the programs report the events of the given types that any of their

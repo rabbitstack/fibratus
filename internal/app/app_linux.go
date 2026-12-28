@@ -181,7 +181,9 @@ func (c *CLI) Run(args []string) error {
 		return err
 	}
 	if fltr != nil {
-		c.probe.AddEventHandler(filter.NewEvalEventHandler(fltr))
+		if err := c.probe.SetFilter(fltr); err != nil {
+			return err
+		}
 	}
 
 	c.agg, err = aggregator.NewBuffered(

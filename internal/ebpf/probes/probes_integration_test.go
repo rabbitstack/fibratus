@@ -182,7 +182,7 @@ func TestTaskIterator(t *testing.T) {
 		var self *ebpftest.TaskInfo
 		var task ebpf.Task
 		threads := 0
-		require.NoError(t, c.manager.RunIterator(TaskIterator, func(rec *ebpf.EventRecord) error {
+		require.NoError(t, c.manager.RunIterator(t.Context(), TaskIterator, func(rec *ebpf.EventRecord) error {
 			own := rec.Header.PID == kernel.SensorPID()
 			assert.Equal(t, own, rec.Header.Ret == int64(os.Getpid()))
 			switch rec.Header.Type {

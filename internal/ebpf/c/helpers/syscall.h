@@ -62,6 +62,7 @@ static const u16 ia32_syscalls[] = {
   [128]           = NR_INIT_MODULE,
   [129]           = NR_DELETE_MODULE,
   [133]           = NR_FCHDIR,
+  [163]           = NR_MREMAP,
   [164]           = NR_SETRESUID,
   [170]           = NR_SETRESGID,
   [172]           = NR_PRCTL,
