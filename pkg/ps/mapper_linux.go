@@ -41,13 +41,12 @@ type Mapper struct {
 // NewMapper creates a mapper that converts kernel timestamps with the clock.
 func NewMapper(clock *ebpf.Clock) *Mapper { return &Mapper{clock: clock} }
 
-// Proc builds the process state from a record that carries the image of the
-// process. That is the case when a process is created, executes a program or is
-// visited by the task iterator. The parent is not linked. Nothing in the state
-// aliases the record.
+// Proc builds the process state from a record that carries the task info. That is
+// the case when a process is created, executes a program or is visited by the task
+// iterator. The parent is not linked. Nothing in the state aliases the record.
 func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
-	if r.Header.Image == 0 {
-		return nil, fmt.Errorf("record type %d of process %d carries no image", r.Header.Type, r.Header.PID)
+	if r.Header.TaskInfo == 0 {
+		return nil, fmt.Errorf("record type %d of process %d carries no task info", r.Header.Type, r.Header.PID)
 	}
 
 	proc := &pstypes.PS{
@@ -62,8 +61,8 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 		ExecID:          r.Task.ExecID,
 	}
 
-	// the order is given by arena__store_image in the C source
-	cur := event.NewCursor(r, r.Header.Image)
+	// the order is given by arena__store_task_info in the C source
+	cur := event.NewCursor(r, r.Header.TaskInfo)
 	proc.Exe = cur.Str()
 	proc.Args = cur.Strs()
 	proc.Cwd = cur.Str()
@@ -71,7 +70,7 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 	proc.ParentStartBootTime = cur.U64()
 	proc.Envs = envs(cur.Strs())
 	if err := cur.Err(); err != nil {
-		return nil, fmt.Errorf("decoding image of process %d: %w", r.Header.PID, err)
+		return nil, fmt.Errorf("decoding task info of process %d: %w", r.Header.PID, err)
 	}
 
 	proc.Cmdline = strings.Join(proc.Args, " ")

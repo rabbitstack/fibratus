@@ -33,7 +33,7 @@ import (
 // either freshly allocated or reset. Nothing in the event aliases the record,
 // so the record can be reused as soon as the method returns.
 //
-// The image of a process that forks or executes a program belongs to the
+// The task info of a process that forks or executes a program belongs to the
 // process state, which is the business of the process mapper.
 func (e *Event) Parse(rec *ebpf.EventRecord, dec *ParamDecoder, clock *ebpf.Clock) error {
 	typ := Type(rec.Header.Type)

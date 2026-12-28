@@ -41,8 +41,8 @@ type DNSAnswer struct {
 	Data string
 }
 
-// Image describes what a process is running.
-type Image struct {
+// TaskInfo describes what a process is running.
+type TaskInfo struct {
 	Exe          string
 	Args         []string
 	Cwd          string
@@ -52,18 +52,18 @@ type Image struct {
 	Envs                []string
 }
 
-// DecodeImage reads the image the record carries. It is the inverse of what
-// Encode does.
-func DecodeImage(r *ebpf.EventRecord) Image {
-	var img Image
-	off := r.Header.Image
-	img.Exe, off = r.ReadString(off)
-	img.Args, off = r.ReadStrings(off)
-	img.Cwd, off = r.ReadString(off)
-	img.CapEffective = r.ReadUint64(off)
-	img.ParentStartBootTime = r.ReadUint64(off + 8)
-	img.Envs, _ = r.ReadStrings(off + 16)
-	return img
+// DecodeTaskInfo reads the task info the record carries. It is the inverse of
+// what Encode does.
+func DecodeTaskInfo(r *ebpf.EventRecord) TaskInfo {
+	var info TaskInfo
+	off := r.Header.TaskInfo
+	info.Exe, off = r.ReadString(off)
+	info.Args, off = r.ReadStrings(off)
+	info.Cwd, off = r.ReadString(off)
+	info.CapEffective = r.ReadUint64(off)
+	info.ParentStartBootTime = r.ReadUint64(off + 8)
+	info.Envs, _ = r.ReadStrings(off + 16)
+	return info
 }
 
 // Record describes a record to be encoded.
@@ -74,12 +74,12 @@ type Record struct {
 	// Params are encoded in order. Integers are stored with their natural
 	// width, strings are terminated by NUL.
 	Params []any
-	// Image follows the parameters, and the header refers to it.
-	Image *Image
+	// TaskInfo follows the parameters, and the header refers to it.
+	TaskInfo *TaskInfo
 }
 
 // Encode returns the wire representation. The length and the position of the
-// image are computed.
+// task info are computed.
 func (r Record) Encode() []byte {
 	le := binary.LittleEndian
 
@@ -105,9 +105,9 @@ func (r Record) Encode() []byte {
 	b = append(b, comm[:]...)
 
 	b = appendParams(b, r.Params...)
-	if img := r.Image; img != nil {
+	if info := r.TaskInfo; info != nil {
 		le.PutUint16(b[30:], uint16(len(b)))
-		b = appendParams(b, img.Exe, Strs(img.Args), img.Cwd, img.CapEffective, img.ParentStartBootTime, Strs(img.Envs))
+		b = appendParams(b, info.Exe, Strs(info.Args), info.Cwd, info.CapEffective, info.ParentStartBootTime, Strs(info.Envs))
 	}
 
 	le.PutUint16(b[28:], uint16(len(b)))

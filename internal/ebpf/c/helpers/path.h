@@ -4,7 +4,6 @@
 #include <definitions/events.h>
 #include <helpers/arena.h>
 #include <helpers/common.h>
-#include <helpers/task.h>
 
 /*
  * path.h -- turn kernel files and descriptors into paths.
@@ -31,6 +30,21 @@ struct path_walk
   u32 done;   /* the walk has reached the top */
   u32 pseudo; /* the file hangs off no directory */
 };
+
+/* The open file behind the descriptor, or NULL. */
+static __always_inline struct file *extract__file(struct task_struct *task,
+                                                  s32 fd)
+{
+  struct fdtable *fdt = BPF_CORE_READ(task, files, fdt);
+  struct file **fds;
+  struct file *file = NULL;
+
+  if (fd < 0 || !fdt || (u32)fd >= BPF_CORE_READ(fdt, max_fds))
+    return NULL;
+  fds = BPF_CORE_READ(fdt, fd);
+  bpf_probe_read_kernel(&file, sizeof(file), &fds[(u32)fd]);
+  return file;
+}
 
 /* The mount that embeds the structure most of the kernel refers to. */
 static __always_inline struct mount *mount__of(struct vfsmount *mnt)

@@ -189,7 +189,7 @@ func (ps *PS) StringShort() string {
 	return ps.String()
 }
 
-// Ancestors returns process ancestors as image name and process identifier pairs.
+// Ancestors returns process ancestors as process name and process identifier pairs.
 func (ps *PS) Ancestors() []string {
 	var ancestors []string
 	Walk(func(parent *PS) {

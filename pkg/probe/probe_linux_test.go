@@ -117,7 +117,7 @@ func newRecord(typ event.Type, pid, ppid uint32, start uint64, comm string, pars
 // procRecord describes a running process. Its parent was started after one second.
 func procRecord(pid, ppid uint32, start uint64, comm, exe, cwd string, args ...string) ebpftest.Record {
 	r := newRecord(event.Type(ebpf.RecordProcess), pid, ppid, start, comm)
-	r.Image = &ebpftest.Image{
+	r.TaskInfo = &ebpftest.TaskInfo{
 		Exe: exe, Args: args, Cwd: cwd, ParentStartBootTime: second, Envs: []string{"USER=" + comm},
 	}
 	return r
@@ -136,11 +136,11 @@ func after(executions uint64, r ebpftest.Record) ebpftest.Record {
 	return r
 }
 
-// forkRecord describes a child that runs the image of its parent, which was started
+// forkRecord describes a child that runs the program of its parent, which was started
 // after one second.
 func forkRecord(pid, ppid uint32, start uint64, comm string) ebpftest.Record {
 	r := newRecord(event.Clone, pid, ppid, start, comm, uint64(unix.SIGCHLD))
-	r.Image = &ebpftest.Image{Exe: "/bin/" + comm, Args: []string{comm}, Cwd: "/", ParentStartBootTime: second}
+	r.TaskInfo = &ebpftest.TaskInfo{Exe: "/bin/" + comm, Args: []string{comm}, Cwd: "/", ParentStartBootTime: second}
 	r.Header.Ret = int64(pid)
 	return r
 }
@@ -392,7 +392,7 @@ func TestProcessLifecycle(t *testing.T) {
 	assert.Less(t, fork.Num, execve.Num)
 }
 
-func TestFailedExecveKeepsImage(t *testing.T) {
+func TestFailedExecveKeepsProgram(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	h := &recorder{}
 	p.AddEventHandler(h)
@@ -620,7 +620,7 @@ func TestUnknownProcessIsReconstructed(t *testing.T) {
 	events := h.all()
 	require.Len(t, events, 2)
 	assert.Equal(t, "sshd", events[1].PS.Name)
-	assert.Empty(t, events[1].PS.Exe, "the image of the previous process must not leak")
+	assert.Empty(t, events[1].PS.Exe, "the program of the previous process must not leak")
 	assert.True(t, p.missed.Load(), "a scan has to complete the state")
 }
 
@@ -725,11 +725,11 @@ func (k *kernelModel) record(proc *modelProc, typ event.Type, pars ...any) ebpft
 	return rec
 }
 
-func (k *kernelModel) recordImage(proc *modelProc, typ event.Type, pars ...any) ebpftest.Record {
+func (k *kernelModel) recordTaskInfo(proc *modelProc, typ event.Type, pars ...any) ebpftest.Record {
 	rec := k.record(proc, typ, pars...)
-	rec.Image = &ebpftest.Image{Exe: proc.exe, Args: []string{proc.exe}, Cwd: proc.cwd}
+	rec.TaskInfo = &ebpftest.TaskInfo{Exe: proc.exe, Args: []string{proc.exe}, Cwd: proc.cwd}
 	if parent := k.procs[proc.ppid]; parent != nil {
-		rec.Image.ParentStartBootTime = parent.start
+		rec.TaskInfo.ParentStartBootTime = parent.start
 	}
 	return rec
 }
@@ -741,7 +741,7 @@ func (k *kernelModel) visit(id uint32) (rec ebpftest.Record, ok bool) {
 	case proc == nil:
 		return rec, false
 	case proc.pid == id:
-		return k.recordImage(proc, event.Type(ebpf.RecordProcess)), true
+		return k.recordTaskInfo(proc, event.Type(ebpf.RecordProcess)), true
 	}
 	rec = k.record(proc, event.Type(ebpf.RecordThread))
 	rec.Header.TID = id
@@ -768,14 +768,14 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 		child.start = max(proc.start+1, k.exits[id]+1, k.now-uint64(k.rnd.IntN(30)))
 		child.threads, child.uidAt, child.creatorUnsure, child.uidUnsure = nil, 0, false, false
 		k.procs[id] = &child
-		rec := k.recordImage(&child, event.Clone, uint64(unix.SIGCHLD))
+		rec := k.recordTaskInfo(&child, event.Clone, uint64(unix.SIGCHLD))
 		rec.Header.Ret = int64(id)
 		return &child, rec
 	case 2:
 		proc.execID++
 		proc.exe = "/bin/" + strconv.Itoa(k.rnd.IntN(3))
 		proc.threads, proc.uidAt, proc.uidUnsure = nil, 0, false
-		return proc, k.recordImage(proc, event.Execve)
+		return proc, k.recordTaskInfo(proc, event.Execve)
 	case 3:
 		proc.cwd = "/" + strconv.Itoa(k.rnd.IntN(3))
 		return proc, k.record(proc, event.Chdir, proc.cwd)
@@ -874,7 +874,7 @@ func (proc *modelProc) ran(got *pstypes.PS) bool {
 
 // tellsProgram reports whether the record itself says which program it is about.
 func tellsProgram(rec ebpftest.Record) bool {
-	return rec.Image != nil || rec.Header.Type == uint16(event.DNSLookup)
+	return rec.TaskInfo != nil || rec.Header.Type == uint16(event.DNSLookup)
 }
 
 // capture scans the processes and threads one after the other, while they keep
@@ -968,7 +968,7 @@ func TestStateConvergesAfterStart(t *testing.T) {
 			if tellsProgram(h.rec) || evt.PS.ExecID <= h.proc.execID {
 				require.Truef(t, h.proc.ran(evt.PS), "%s of process %d blames %s", evt.Type, evt.PID, evt.PS.Exe)
 			}
-			if h.rec.Image != nil {
+			if h.rec.TaskInfo != nil {
 				require.Emptyf(t, k.diff(&h.proc, evt.PS), "%s of process %d", evt.Type, evt.PID)
 			}
 		}
@@ -1110,7 +1110,7 @@ func TestMalformedRecordIsRejected(t *testing.T) {
 		require.ErrorIs(t, p.ProcessEvent(newRecord(typ, testPID, 1, second, "x").Decode(t)), event.ErrShortBuffer)
 	}
 	broken := execRecord(testPID, 1, second, "x", "/bin/x", "/", "x").Decode(t)
-	broken.Header.Image = broken.Header.Len
+	broken.Header.TaskInfo = broken.Header.Len
 	require.ErrorIs(t, p.ProcessEvent(broken), event.ErrShortBuffer)
 	send(t, p, forkRecord(testPID, 1, second, "sh"))
 	require.NoError(t, p.Close())

@@ -96,13 +96,13 @@ enum event_flags
 /* First bytes of every record. */
 struct event_hdr
 {
-  u64 ts;    /* bpf_ktime_get_boot_ns(), same clock as start_boottime */
-  s64 ret;   /* return value of the syscall, or the wait status for exits */
-  u32 pid;   /* thread group id, what userspace calls the pid */
-  u32 tid;   /* thread id */
-  u32 ppid;  /* thread group id of the parent, or of the creator on fork */
-  u16 len;   /* total size: header, task context and parameters */
-  u16 image; /* offset of the process image, or zero if there is none */
+  u64 ts;   /* bpf_ktime_get_boot_ns(), same clock as start_boottime */
+  s64 ret;  /* return value of the syscall, or the wait status for exits */
+  u32 pid;  /* thread group id, what userspace calls the pid */
+  u32 tid;  /* thread id */
+  u32 ppid; /* thread group id of the parent, or of the creator on fork */
+  u16 len;  /* total size: header, task context and parameters */
+  u16 task_info; /* offset of the task info, or zero if there is none */
   enum event_type type;
   u16 syscall; /* the syscall that was made, or zero if there was none */
   u16 cpu;     /* the CPU that produced the record */

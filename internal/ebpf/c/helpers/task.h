@@ -1,16 +1,17 @@
 #ifndef TASK_H
 #define TASK_H
 
+#include <helpers/arena.h>
 #include <helpers/common.h>
-#include <maps/maps.h>
+#include <helpers/path.h>
 
 /*
- * task.h -- extract kernel process descriptor information.
+ * task.h -- extract kernel process descriptor information, and append it to a
+ * record.
  *
- * Nothing in this file knows about records. The task must be a BTF pointer,
- * which programs get from the tracepoint or iterator context, or from
- * bpf_get_current_task_btf(). Fields are then read directly, without paying
- * for a helper call.
+ * The task must be a BTF pointer, which programs get from the tracepoint or
+ * iterator context, or from bpf_get_current_task_btf(). Fields are then read
+ * directly, without paying for a helper call.
  */
 
 /*
@@ -20,20 +21,6 @@
 static __always_inline bool is_kernel_task(struct task_struct *task)
 {
   return task->flags & (PF_KTHREAD | PF_IO_WORKER);
-}
-
-/*
- * The start time of the leader, not of the thread. It identifies the process
- * instance.
- */
-static __always_inline u64 extract__start_boottime(struct task_struct *task)
-{
-  return task->group_leader->start_boottime;
-}
-
-static __always_inline u32 extract__ppid(struct task_struct *task)
-{
-  return task->real_parent->tgid;
 }
 
 /*
@@ -146,33 +133,67 @@ static __always_inline struct file *extract__exe_file(struct task_struct *task)
   return mm ? BPF_CORE_READ(mm, exe_file) : NULL;
 }
 
-/* The open file behind the descriptor, or NULL. */
-static __always_inline struct file *extract__file(struct task_struct *task,
-                                                  s32 fd)
+/* == parameters ========================================================= */
+
+/*
+ * Appends the task info, which tells what the process is running. Fork, exec
+ * and the task iterator share the layout, which pkg/ps/mapper_linux.go
+ * mirrors. Exec events use its first two fields as their parameters.
+ *
+ * The address space is read from `owner`. It differs from the task on fork,
+ * where the memory of the parent is still the current one. Set `remote` if the
+ * owner is not the current task. `parent` is the process that the ppid in the
+ * header refers to.
+ */
+static __always_inline void
+arena__store_task_info(struct arena *arena, struct task_struct *task,
+                       struct task_struct *owner, struct task_struct *parent,
+                       const bool with_envs, const bool remote)
 {
-  struct fdtable *fdt = BPF_CORE_READ(task, files, fdt);
-  struct file **fds;
-  struct file *file = NULL;
+  struct mm_struct *mm = owner->mm;
+  u64 args[2]          = {};
+  u64 envs[2]          = {};
 
-  if (fd < 0 || !fdt || (u32)fd >= BPF_CORE_READ(fdt, max_fds))
-    return NULL;
-  fds = BPF_CORE_READ(fdt, fd);
-  bpf_probe_read_kernel(&file, sizeof(file), &fds[(u32)fd]);
-  return file;
-}
+  if (mm)
+  {
+    args[0] = mm->arg_start;
+    args[1] = mm->arg_end;
+    if (with_envs)
+    {
+      envs[0] = mm->env_start;
+      envs[1] = mm->env_end;
+    }
+  }
 
-/* The socket behind the file, or NULL if it isn't one. */
-static __always_inline struct sock *extract__sock(struct file *file)
-{
-  struct socket *sock;
+  arena->task_info = arena->pos;
 
-  if (!file || (BPF_CORE_READ(file, f_inode, i_mode) & S_IFMT) != S_IFSOCK)
-    return NULL;
-  sock = (struct socket *)BPF_CORE_READ(file, private_data);
-  /* guards against files that are not backed by a socket structure */
-  if (!sock || BPF_CORE_READ(sock, file) != file)
-    return NULL;
-  return BPF_CORE_READ(sock, sk);
+  /* === Info 1: exe ====================================================== */
+  arena__store_file_param(arena, extract__exe_file(owner));
+
+  /* === Info 2: args ===================================================== */
+  arena__store_user_range_param(arena,
+                                owner,
+                                args[0],
+                                args[1],
+                                ARGS_LEN,
+                                remote);
+
+  /* === Info 3: cwd ====================================================== */
+  arena__store_cwd_param(arena, task);
+
+  /* === Info 4: cap_effective ============================================ */
+  arena__store_u64_param(arena, extract__caps(&task->cred->cap_effective));
+
+  /* === Info 5: parent_start_boottime ==================================== */
+  arena__store_u64_param(arena, extract__start_boottime(parent));
+
+  /* === Info 6: envs ===================================================== */
+  arena__store_user_range_param(arena,
+                                owner,
+                                envs[0],
+                                envs[1],
+                                ENVS_LEN,
+                                remote);
 }
 
 #endif /* TASK_H */

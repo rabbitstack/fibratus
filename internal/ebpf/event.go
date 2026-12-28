@@ -79,9 +79,9 @@ type Header struct {
 	PPID uint32
 	// Len is the total size of the record.
 	Len uint16
-	// Image is the offset of the process image, or zero if there is none. The
-	// image tells what the process is running.
-	Image uint16
+	// TaskInfo is the offset of the task info, or zero if there is none. The task
+	// info tells what the process is running.
+	TaskInfo uint16
 	// Type is the event type or one of the Record constants.
 	Type uint16
 	// Syscall is the number of the syscall in the x86-64 table, or zero if the
@@ -152,7 +152,7 @@ func (r *EventRecord) Decode(b []byte) error {
 	h.TID = le.Uint32(b[20:])
 	h.PPID = le.Uint32(b[24:])
 	h.Len = recordLen(b)
-	h.Image = le.Uint16(b[30:])
+	h.TaskInfo = le.Uint16(b[30:])
 	h.Type = le.Uint16(b[32:])
 	h.Syscall = le.Uint16(b[34:])
 	h.CPU = le.Uint16(b[36:])

@@ -5,7 +5,6 @@
 #include <helpers/arena.h>
 #include <helpers/common.h>
 #include <helpers/syscall.h>
-#include <helpers/task.h>
 
 /*
  * sock.h -- describe the endpoints of a socket.
@@ -26,6 +25,20 @@ static __always_inline u64 sock__arg(const struct syscall *sc, int index)
   if (sc->ia32 && (u32)sc->regs->orig_ax == NR_IA32_SOCKETCALL)
     return read_user_ptr(syscall__arg(sc, 1), index, true);
   return syscall__arg(sc, index);
+}
+
+/* The socket behind the file, or NULL if it isn't one. */
+static __always_inline struct sock *extract__sock(struct file *file)
+{
+  struct socket *sock;
+
+  if (!file || (BPF_CORE_READ(file, f_inode, i_mode) & S_IFMT) != S_IFSOCK)
+    return NULL;
+  sock = (struct socket *)BPF_CORE_READ(file, private_data);
+  /* guards against files that are not backed by a socket structure */
+  if (!sock || BPF_CORE_READ(sock, file) != file)
+    return NULL;
+  return BPF_CORE_READ(sock, sk);
 }
 
 static __always_inline u16 sock__family(struct sock *sk)

@@ -6,7 +6,6 @@
 #include <helpers/common.h>
 #include <helpers/path.h>
 #include <helpers/syscall.h>
-#include <helpers/task.h>
 #include <maps/maps.h>
 
 static __always_inline int submit_pipe(const struct syscall *sc, u32 flags)

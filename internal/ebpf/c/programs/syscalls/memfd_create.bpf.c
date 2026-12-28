@@ -4,8 +4,8 @@
 
 #include <helpers/arena.h>
 #include <helpers/common.h>
+#include <helpers/path.h>
 #include <helpers/syscall.h>
-#include <helpers/task.h>
 #include <maps/maps.h>
 
 #define MEMFD_PREFIX "memfd:"

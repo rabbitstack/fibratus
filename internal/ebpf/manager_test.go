@@ -167,7 +167,7 @@ func TestLayoutMatchesObject(t *testing.T) {
 	size, hdr := offsets("event_hdr")
 	assert.Equal(t, uint32(headerSize), size)
 	assert.Equal(t, map[string]uint32{
-		"ts": 0, "ret": 8, "pid": 16, "tid": 20, "ppid": 24, "len": 28, "image": 30,
+		"ts": 0, "ret": 8, "pid": 16, "tid": 20, "ppid": 24, "len": 28, "task_info": 30,
 		"type": 32, "syscall": 34, "cpu": 36, "flags": 38,
 	}, hdr)
 

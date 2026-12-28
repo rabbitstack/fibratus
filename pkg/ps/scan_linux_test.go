@@ -32,11 +32,11 @@ import (
 )
 
 func scanRecord(typ uint16, pid, tid uint32, start uint64) ebpftest.Record {
-	rec := imageRecord(typ)
+	rec := taskRecord(typ)
 	rec.Header.PID, rec.Header.TID = pid, tid
 	rec.Task.StartBootTime = start
 	if typ == ebpf.RecordThread {
-		rec.Image = nil
+		rec.TaskInfo = nil
 	}
 	return rec
 }
@@ -68,6 +68,6 @@ func TestScan(t *testing.T) {
 
 func TestScanRejectsMalformedRecord(t *testing.T) {
 	rec := scanRecord(ebpf.RecordProcess, 10, 10, uint64(time.Second)).Decode(t)
-	rec.Header.Image = rec.Header.Len
+	rec.Header.TaskInfo = rec.Header.Len
 	require.ErrorIs(t, NewScan(NewMapper(ebpf.NewClock())).Add(rec), event.ErrShortBuffer)
 }

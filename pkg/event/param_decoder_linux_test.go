@@ -47,7 +47,7 @@ func newRecord(typ Type, nr uint16, ret int64, pars ...any) ebpftest.Record {
 
 func execveRecord() ebpftest.Record {
 	r := newRecord(Execve, unix.SYS_EXECVE, 0)
-	r.Image = &ebpftest.Image{Exe: "/usr/bin/bash", Args: []string{"bash", "-l"}, Cwd: "/", Envs: []string{"HOME=/root"}}
+	r.TaskInfo = &ebpftest.TaskInfo{Exe: "/usr/bin/bash", Args: []string{"bash", "-l"}, Cwd: "/", Envs: []string{"HOME=/root"}}
 	return r
 }
 

@@ -10,7 +10,6 @@
 #include <helpers/arena.h>
 #include <helpers/clone.h>
 #include <helpers/common.h>
-#include <helpers/image.h>
 #include <helpers/preempt.h>
 #include <helpers/syscall.h>
 #include <helpers/task.h>
@@ -49,9 +48,9 @@ int BPF_PROG(sched_process_fork, struct task_struct *parent,
   /* === Parameter 1: clone_flags ========================================== */
   arena__store_u64_param(arena, flags);
 
-  /* threads share the image of their process */
+  /* threads share the task info of their process */
   if (!is_thread)
-    arena__store_image(arena, child, task, task, false, false);
+    arena__store_task_info(arena, child, task, task, false, false);
 
   /* the syscall returns the pid that the caller knows the child by */
   len = arena__finalize(arena,

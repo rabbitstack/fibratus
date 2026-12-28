@@ -3,7 +3,7 @@
  *
  * The records have the same layout as live events, but they are returned
  * through the iterator file descriptor instead of the ring buffer. Processes
- * carry their image and threads carry no parameters.
+ * carry their task info and threads carry no parameters.
  *
  * The program is sleepable, because reading the memory of other processes may
  * have to page it in.
@@ -11,7 +11,6 @@
 
 #include <helpers/arena.h>
 #include <helpers/common.h>
-#include <helpers/image.h>
 #include <helpers/task.h>
 
 SEC("iter.s/task")
@@ -36,8 +35,8 @@ int iter_task(struct bpf_iter__task *ctx)
     return 0;
 
   /*
-   * A leader that exited early no longer has an address space. The image is
-   * then attached to the records of the remaining threads.
+   * A leader that exited early no longer has an address space. The task info
+   * is then attached to the records of the remaining threads.
    */
   leader = task->group_leader;
   type   = EVT_TASK_THREAD;
@@ -49,7 +48,7 @@ int iter_task(struct bpf_iter__task *ctx)
     return 0;
 
   if (type == EVT_TASK_PROCESS)
-    arena__store_image(arena, task, task, task->real_parent, true, true);
+    arena__store_task_info(arena, task, task, task->real_parent, true, true);
 
   /* the reader needs to know what to call the process in its own syscalls */
   len = arena__finalize(arena, task, type, 0, extract__local_pid(leader));

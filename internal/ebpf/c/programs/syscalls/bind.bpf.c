@@ -4,9 +4,9 @@
 
 #include <helpers/arena.h>
 #include <helpers/common.h>
+#include <helpers/path.h>
 #include <helpers/sock.h>
 #include <helpers/syscall.h>
-#include <helpers/task.h>
 #include <maps/maps.h>
 
 /* int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen) */

@@ -28,10 +28,10 @@ static __always_inline struct arena *arena__try_get(u32 slot)
 
   if (!arena || __sync_val_compare_and_swap(&arena->in_use, 0, 1))
     return NULL;
-  arena->slot  = slot;
-  arena->pos   = RECORD_PREFIX_LEN;
-  arena->image = 0;
-  arena->flags = 0;
+  arena->slot      = slot;
+  arena->pos       = RECORD_PREFIX_LEN;
+  arena->task_info = 0;
+  arena->flags     = 0;
   return arena;
 }
 
@@ -85,8 +85,8 @@ static __always_inline u32 arena__finalize(struct arena *arena,
 
   record__init_header(&arena->hdr, task, type, nr, ret, len);
   record__init_task(&arena->task, task);
-  arena->hdr.image = arena->image;
-  arena->hdr.flags = arena->flags;
+  arena->hdr.task_info = arena->task_info;
+  arena->hdr.flags     = arena->flags;
   return len;
 }
 

@@ -5,6 +5,7 @@
 #include <helpers/approver.h>
 #include <helpers/arena.h>
 #include <helpers/common.h>
+#include <helpers/path.h>
 #include <helpers/sock.h>
 #include <helpers/syscall.h>
 

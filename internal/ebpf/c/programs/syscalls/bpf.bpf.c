@@ -5,8 +5,8 @@
 #include <helpers/approver.h>
 #include <helpers/arena.h>
 #include <helpers/common.h>
+#include <helpers/path.h>
 #include <helpers/syscall.h>
-#include <helpers/task.h>
 
 /* Set in the command if there are attributes that all commands share. */
 #define BPF_COMMON_ATTRS (1 << 16)

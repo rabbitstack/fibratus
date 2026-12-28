@@ -480,7 +480,7 @@ func (p *Probe) parse(evt *event.Event, rec *ebpf.EventRecord) (err error) {
 		return err
 	}
 	switch {
-	case rec.Header.Image != 0:
+	case rec.Header.TaskInfo != 0:
 		evt.PS, err = p.mapper.Proc(rec)
 	case evt.Type == event.DNSLookup:
 		// A lookup is reported after the fact. It has to tell which program it was,

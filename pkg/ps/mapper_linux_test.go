@@ -35,13 +35,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func imageRecord(typ uint16, pars ...any) ebpftest.Record {
+func taskRecord(typ uint16, pars ...any) ebpftest.Record {
 	return ebpftest.Record{
 		Header: ebpf.Header{Type: typ, PID: 10, TID: 10, PPID: 1, Timestamp: 99},
 		Task:   ebpf.Task{UID: 1000, GID: 1001, StartBootTime: uint64(time.Second), ExecID: 5},
 		Comm:   "ls",
 		Params: pars,
-		Image: &ebpftest.Image{
+		TaskInfo: &ebpftest.TaskInfo{
 			Exe:                 "/bin/ls",
 			Args:                []string{"ls", "-l", "a b"},
 			Cwd:                 "/root",
@@ -57,9 +57,9 @@ func TestMapperProc(t *testing.T) {
 	m := NewMapper(clock)
 
 	tests := map[string]ebpftest.Record{
-		"scan": imageRecord(ebpf.RecordProcess),
-		"exec": imageRecord(uint16(event.Execve)),
-		"fork": imageRecord(uint16(event.Clone), uint64(unix.SIGCHLD)),
+		"scan": taskRecord(ebpf.RecordProcess),
+		"exec": taskRecord(uint16(event.Execve)),
+		"fork": taskRecord(uint16(event.Clone), uint64(unix.SIGCHLD)),
 	}
 	for name, rec := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -82,27 +82,27 @@ func TestMapperProc(t *testing.T) {
 	}
 }
 
-func TestMapperRejectsRecordsWithoutImage(t *testing.T) {
+func TestMapperRejectsRecordsWithoutTaskInfo(t *testing.T) {
 	m := NewMapper(ebpf.NewClock())
 
-	thread := imageRecord(uint16(event.Clone), uint64(unix.CLONE_THREAD))
-	thread.Image = nil
+	thread := taskRecord(uint16(event.Clone), uint64(unix.CLONE_THREAD))
+	thread.TaskInfo = nil
 	_, err := m.Proc(thread.Decode(t))
-	require.ErrorContains(t, err, "no image")
+	require.ErrorContains(t, err, "no task info")
 
 	short := thread.Decode(t)
-	short.Header.Image = ebpf.ParamsOffset
+	short.Header.TaskInfo = ebpf.ParamsOffset
 	_, err = m.Proc(short)
 	require.ErrorIs(t, err, event.ErrShortBuffer)
 
-	short.Header.Image = short.Header.Len + 1
+	short.Header.TaskInfo = short.Header.Len + 1
 	_, err = m.Proc(short)
 	require.ErrorIs(t, err, event.ErrShortBuffer)
 }
 
 func FuzzMapperProc(f *testing.F) {
-	f.Add(imageRecord(ebpf.RecordProcess).Encode())
-	f.Add(imageRecord(uint16(event.Clone), uint64(unix.SIGCHLD)).Encode())
+	f.Add(taskRecord(ebpf.RecordProcess).Encode())
+	f.Add(taskRecord(uint16(event.Clone), uint64(unix.SIGCHLD)).Encode())
 	m := NewMapper(ebpf.NewClock())
 	f.Fuzz(func(t *testing.T, b []byte) {
 		b = bytes.Clone(b)
@@ -172,7 +172,7 @@ func TestMapperMmap(t *testing.T) {
 
 func BenchmarkMapperProc(b *testing.B) {
 	m := NewMapper(ebpf.NewClock())
-	rec := imageRecord(uint16(event.Execve)).Decode(b)
+	rec := taskRecord(uint16(event.Execve)).Decode(b)
 	b.ReportAllocs()
 	for b.Loop() {
 		if _, err := m.Proc(rec); err != nil {

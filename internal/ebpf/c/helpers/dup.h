@@ -7,7 +7,6 @@
 #include <helpers/path.h>
 #include <helpers/sock.h>
 #include <helpers/syscall.h>
-#include <helpers/task.h>
 
 /*
  * dup.h -- report that a descriptor was duplicated, no matter by which

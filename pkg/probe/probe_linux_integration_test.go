@@ -1700,7 +1700,7 @@ libc.syscall(60, 0)
 	pid := cmd.Process.Pid
 	awaitMainThreadExit(t, pid)
 
-	// the image is gone from the main thread, but the scan still finds it
+	// the program is gone from the main thread, but the scan still finds it
 	assert.Contains(t, scanFor(t, p, pid).Exe, "python")
 	assert.Contains(t, find(t, p, pid).Exe, "python")
 

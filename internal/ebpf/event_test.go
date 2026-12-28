@@ -53,9 +53,9 @@ func TestDecode(t *testing.T) {
 	assert.Equal(t, uint32(0), rec.Task.EUID)
 	assert.Equal(t, uint32(2), rec.Task.EGID)
 
-	want.Image = &ebpftest.Image{Exe: "/bin/bash"}
+	want.TaskInfo = &ebpftest.TaskInfo{Exe: "/bin/bash"}
 	rec = want.Decode(t)
-	exe, _ := rec.ReadString(rec.Header.Image)
+	exe, _ := rec.ReadString(rec.Header.TaskInfo)
 	assert.Equal(t, "/bin/bash", exe)
 }
 
@@ -146,7 +146,7 @@ func TestReadStrings(t *testing.T) {
 
 func FuzzDecode(f *testing.F) {
 	f.Add(sample().Encode(), uint16(ebpf.ParamsOffset))
-	f.Add(ebpftest.Record{Image: &ebpftest.Image{Exe: "/bin/ls", Args: []string{"ls"}}}.Encode(), uint16(90))
+	f.Add(ebpftest.Record{TaskInfo: &ebpftest.TaskInfo{Exe: "/bin/ls", Args: []string{"ls"}}}.Encode(), uint16(90))
 	f.Fuzz(func(t *testing.T, b []byte, off uint16) {
 		var rec ebpf.EventRecord
 		if rec.Decode(b) != nil {

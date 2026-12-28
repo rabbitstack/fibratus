@@ -47,9 +47,9 @@ import (
 // record is what the tests need to know about a raw record.
 type record struct {
 	ebpf.Header
-	task   ebpf.Task
-	params []byte
-	image  ebpftest.Image
+	task     ebpf.Task
+	taskInfo ebpftest.TaskInfo
+	params   []byte
 }
 
 // capture runs the programs and delivers what they report on a channel.
@@ -95,8 +95,8 @@ func startCapture(t *testing.T, types ...uint16) *capture {
 		RecordHandler: func(rec *ebpf.EventRecord) error {
 			params := rec.ReadBytes(ebpf.ParamsOffset, rec.Header.Len-ebpf.ParamsOffset)
 			r := record{Header: rec.Header, task: rec.Task, params: bytes.Clone(params)}
-			if rec.Header.Image != 0 {
-				r.image = ebpftest.DecodeImage(rec)
+			if rec.Header.TaskInfo != 0 {
+				r.taskInfo = ebpftest.DecodeTaskInfo(rec)
 			}
 			c.records <- r
 			return nil
@@ -129,7 +129,7 @@ func (c *capture) await(t *testing.T, what string, match func(record) bool) reco
 // identifiers in the records belong to the initial namespace.
 func executes(marker string) func(record) bool {
 	return func(rec record) bool {
-		return rec.Type == unix.SYS_EXECVE && len(rec.image.Args) == 2 && rec.image.Args[1] == marker
+		return rec.Type == unix.SYS_EXECVE && len(rec.taskInfo.Args) == 2 && rec.taskInfo.Args[1] == marker
 	}
 }
 
@@ -167,7 +167,7 @@ func TestTaskIterator(t *testing.T) {
 
 	// every run has to start over
 	for range 3 {
-		var self *ebpftest.Image
+		var self *ebpftest.TaskInfo
 		var task ebpf.Task
 		threads := 0
 		require.NoError(t, c.manager.RunIterator(TaskIterator, func(rec *ebpf.EventRecord) error {
@@ -176,12 +176,12 @@ func TestTaskIterator(t *testing.T) {
 			switch rec.Header.Type {
 			case ebpf.RecordProcess:
 				if own {
-					img := ebpftest.DecodeImage(rec)
-					self, task = &img, rec.Task
+					info := ebpftest.DecodeTaskInfo(rec)
+					self, task = &info, rec.Task
 					assert.Equal(t, rec.Header.PID, rec.Header.TID)
 				}
 			case ebpf.RecordThread:
-				assert.Zero(t, rec.Header.Image)
+				assert.Zero(t, rec.Header.TaskInfo)
 				if own {
 					threads++
 				}
@@ -229,11 +229,11 @@ func TestProcessLifecycle(t *testing.T) {
 	assert.Equal(t, kernel.SensorPID(), fork.PPID)
 	assert.Equal(t, fork.task.ExecID+1, execve.task.ExecID)
 	assert.Equal(t, execve.task.ExecID, exit.task.ExecID)
-	assert.NotZero(t, fork.image.ParentStartBootTime)
-	assert.Equal(t, fork.image.ParentStartBootTime, execve.image.ParentStartBootTime)
-	assert.Less(t, fork.image.ParentStartBootTime, fork.task.StartBootTime)
-	assert.Empty(t, fork.image.Envs, "the environment is inherited")
-	assert.Equal(t, cmd.Environ(), execve.image.Envs)
+	assert.NotZero(t, fork.taskInfo.ParentStartBootTime)
+	assert.Equal(t, fork.taskInfo.ParentStartBootTime, execve.taskInfo.ParentStartBootTime)
+	assert.Less(t, fork.taskInfo.ParentStartBootTime, fork.task.StartBootTime)
+	assert.Empty(t, fork.taskInfo.Envs, "the environment is inherited")
+	assert.Equal(t, cmd.Environ(), execve.taskInfo.Envs)
 	assert.Equal(t, uint16(unix.SYS_EXECVE), execve.Syscall)
 	assert.Equal(t, uint16(unix.SYS_EXIT_GROUP), exit.Syscall)
 
@@ -326,7 +326,7 @@ func TestFilterEndsWithProcess(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	sh := c.await(t, "exec of sh", func(rec record) bool { return slices.Contains(rec.image.Args, marker) && rec.task.Comm() == "sh" })
+	sh := c.await(t, "exec of sh", func(rec record) bool { return slices.Contains(rec.taskInfo.Args, marker) && rec.task.Comm() == "sh" })
 
 	filtered, err := c.manager.GetMap(pidFilterMap)
 	require.NoError(t, err)

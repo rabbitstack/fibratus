@@ -12,6 +12,7 @@
 #include <helpers/preempt.h>
 #include <helpers/ring.h>
 #include <helpers/syscall.h>
+#include <helpers/task.h>
 #include <maps/maps.h>
 
 #define SIGNAL_GROUP_EXIT 0x00000004

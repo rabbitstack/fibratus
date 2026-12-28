@@ -213,10 +213,10 @@ maps__get_approver_stats(enum event_type type)
 struct arena
 {
   u32 in_use;
-  u32 slot;  /* own index, lets the bpf_loop callbacks find the arena */
-  u32 pos;   /* offset of the first free byte in data */
-  u16 image; /* offset of the process image in data, or zero */
-  u16 flags; /* enum event_flags */
+  u32 slot;      /* own index, lets the bpf_loop callbacks find the arena */
+  u32 pos;       /* offset of the first free byte in data */
+  u16 task_info; /* offset of the task info in data, or zero */
+  u16 flags;     /* enum event_flags */
   union
   {
     struct

@@ -10,9 +10,9 @@
 
 #include <helpers/arena.h>
 #include <helpers/common.h>
-#include <helpers/image.h>
 #include <helpers/preempt.h>
 #include <helpers/syscall.h>
+#include <helpers/task.h>
 #include <maps/maps.h>
 
 SEC("tp_btf/sched_process_exec")
@@ -34,7 +34,7 @@ int BPF_PROG(sched_process_exec, struct task_struct *p, pid_t old_pid,
     return 0;
 
   /* === Parameter 1: exe, parameter 2: cmdline ============================ */
-  arena__store_image(arena, task, task, task->real_parent, true, false);
+  arena__store_task_info(arena, task, task, task->real_parent, true, false);
 
   arena__submit_event(arena, task, EVT_EXECVE, nr, 0);
   return 0;

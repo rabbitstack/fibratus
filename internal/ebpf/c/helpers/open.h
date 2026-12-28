@@ -6,7 +6,6 @@
 #include <helpers/common.h>
 #include <helpers/path.h>
 #include <helpers/syscall.h>
-#include <helpers/task.h>
 
 /*
  * open.h -- report that a file was opened, no matter by which syscall.

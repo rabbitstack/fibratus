@@ -15,11 +15,11 @@
 #include <helpers/common.h>
 #include <helpers/dns.h>
 #include <helpers/packet.h>
+#include <helpers/path.h>
 #include <helpers/preempt.h>
 #include <helpers/record.h>
 #include <helpers/sock.h>
 #include <helpers/syscall.h>
-#include <helpers/task.h>
 #include <maps/maps.h>
 
 /* How long to wait for the reply. Resolvers give up after the same time. */
