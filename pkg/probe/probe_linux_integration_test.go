@@ -1931,6 +1931,7 @@ threading.Thread(target=work).start()
 libc.syscall(60, 0)
 `)
 	pid := cmd.Process.Pid
+	await(t, c, "execution", of(event.Execve, pid))
 	awaitMainThreadExit(t, pid)
 
 	// the program is gone from the main thread, but the scan still finds it
