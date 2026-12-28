@@ -125,6 +125,8 @@ const (
 	PsEGID Field = "ps.egid"
 	// PsSGID represents the saved group identifier of the process
 	PsSGID Field = "ps.sgid"
+	// PsCapEffective represents the effective capabilities of the process
+	PsCapEffective Field = "ps.cap.effective"
 	// PsPGID represents the process group identifier
 	PsPGID Field = "ps.pgid"
 	// PsTTY represents the terminal that controls the session of the process

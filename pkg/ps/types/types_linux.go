@@ -140,9 +140,6 @@ type PS struct {
 	// zero if there is none. It tells which processes belong to the same login.
 	LoginShellID uint32 `json:"login_shell_id"`
 
-	// CapEffective is the effective capability set as of the last fork or exec.
-	CapEffective uint64 `json:"cap_effective"`
-
 	// Username is the name of the real user. The snapshotter looks it up. It is empty if
 	// the user has no account on the host, which goes for all users of containers but root.
 	Username string `json:"username"`
@@ -283,9 +280,9 @@ func (s SocketInfo) MarshalJSON() ([]byte, error) {
 	}{family, info(s)})
 }
 
-// Credentials are the user and group identifiers of a process. The real ones tell who
-// started it, the effective ones decide what it may do, and the saved ones are those it
-// can return to.
+// Credentials are the user and group identifiers of a process and its capabilities. The
+// real identifiers tell who started it, the effective ones decide what it may do, and the
+// saved ones are those it can return to.
 type Credentials struct {
 	RealUID      uint32 `json:"uid"`
 	EffectiveUID uint32 `json:"euid"`
@@ -293,6 +290,17 @@ type Credentials struct {
 	RealGID      uint32 `json:"gid"`
 	EffectiveGID uint32 `json:"egid"`
 	SavedGID     uint32 `json:"sgid"`
+	// CapEffective are the capabilities that the process may make use of. They only count
+	// in its user namespace.
+	CapEffective CapSet `json:"cap_effective"`
+}
+
+// CapSet is a set of capabilities.
+type CapSet uint64
+
+// MarshalJSON renders the set in the same way as the parameters of the events.
+func (s CapSet) MarshalJSON() ([]byte, error) {
+	return json.Marshal(params.FormatBits(uint64(s)))
 }
 
 // Clone returns a copy of the process state that can be changed. The copy shares

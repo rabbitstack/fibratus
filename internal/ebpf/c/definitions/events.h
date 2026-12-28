@@ -125,6 +125,7 @@ struct task_ctx
    * process, so it tells which program the event belongs to.
    */
   u64 exec_id;
+  u64 cap_effective;
   u32 uid;
   u32 gid;
   u32 euid;
@@ -136,7 +137,7 @@ struct task_ctx
   char comm[COMM_LEN];
 };
 
-_Static_assert(sizeof(struct task_ctx) == 64, "task_ctx size");
+_Static_assert(sizeof(struct task_ctx) == 72, "task_ctx size");
 
 /* What the task info tells about the executable. */
 enum exe_flags

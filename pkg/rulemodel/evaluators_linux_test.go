@@ -128,7 +128,10 @@ func TestDNSFieldEvaluatorsLinux(t *testing.T) {
 func TestProcessStateFieldEvaluatorsLinux(t *testing.T) {
 	executed := time.Unix(1767225600, 0)
 	ps := linuxProcess()
-	ps.Credentials = pstypes.Credentials{RealUID: 1000, SavedUID: 1001, RealGID: 2000, EffectiveGID: 2001, SavedGID: 2002}
+	ps.Credentials = pstypes.Credentials{
+		RealUID: 1000, SavedUID: 1001, RealGID: 2000, EffectiveGID: 2001, SavedGID: 2002,
+		CapEffective: 1<<unix.CAP_NET_RAW | 1<<unix.CAP_BPF | 1<<63,
+	}
 	ps.PGID, ps.SessionID, ps.TTY = 4200, 4100, "pts/3"
 	ps.LoginUID, ps.LoginShellID = 1000, 4101
 	ps.ExecTime = executed
@@ -148,6 +151,9 @@ func TestProcessStateFieldEvaluatorsLinux(t *testing.T) {
 	runFieldTests(t, openat, []fieldTest{
 		{`ps.uid = 1000 and ps.euid = 0 and ps.suid = 1001`, true},
 		{`ps.gid = 2000 and ps.egid = 2001 and ps.sgid = 2002`, true},
+		{`ps.cap.effective in ('CAP_BPF', 'CAP_SYS_ADMIN')`, true},
+		{`ps.cap.effective in ('CAP_SYS_ADMIN')`, false},
+		{`ps.cap.effective intersects ('CAP_NET_RAW', 'CAP_BPF', '0x8000000000000000')`, true},
 		{`ps.pgid = 4200 and ps.sessionid = 4100 and ps.loginshellid = 4101`, true},
 		{`ps.tty = 'pts/3'`, true},
 		{`ps.loginuid = 1000 and ps.loginuid != ps.euid`, true},
@@ -181,6 +187,8 @@ func TestProcessStateFieldEvaluatorsLinux(t *testing.T) {
 	unknown := []fieldTest{
 		{`ps.loginuid < 0`, true},
 		{`ps.loginshellid = 0 and ps.tty = ''`, true},
+		{`ps.cap.effective in ('0', '')`, false},
+		{`ps.cap.effective not in ('CAP_SYS_ADMIN')`, true},
 		{`ps.exe.ino = 0`, true},
 		{`ps.exe.ctime >= 0 or ps.exe.mtime >= 0 or ps.exe.age >= 0`, false},
 		{`ps.is_exe_writable or ps.is_exe_memfd`, false},

@@ -106,6 +106,20 @@ func init() {
 		Field: fields.PsSGID,
 	})
 
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			caps := ctx.Evt.Params.GetUint64ByName(params.Caps)
+			if ps := ctx.Evt.PS; ps != nil {
+				caps = uint64(ps.Credentials.CapEffective)
+			}
+			if caps == 0 {
+				return nil
+			}
+			return strings.Split(params.Capabilities.Format(caps), "|")
+		},
+		Field: fields.PsCapEffective,
+	})
+
 	RegisterEvaluator(&eval.Uint32Evaluator{
 		Get: func(ctx *eval.Context) uint32 {
 			if ps := ctx.Evt.PS; ps != nil {

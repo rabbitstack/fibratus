@@ -174,8 +174,8 @@ func TestLayoutMatchesObject(t *testing.T) {
 	size, task := offsets("task_ctx")
 	assert.Equal(t, uint32(taskSize), size)
 	assert.Equal(t, map[string]uint32{
-		"start_boottime": 0, "exec_id": 8, "uid": 16, "gid": 20, "euid": 24, "egid": 28, "suid": 32, "sgid": 36,
-		"pgid": 40, "sid": 44, "comm": 48,
+		"start_boottime": 0, "exec_id": 8, "cap_effective": 16, "uid": 24, "gid": 28, "euid": 32, "egid": 36,
+		"suid": 40, "sgid": 44, "pgid": 48, "sid": 52, "comm": 56,
 	}, task)
 
 	size, stats := offsets("stats")

@@ -257,19 +257,16 @@ arena__store_task_info(struct arena *arena, struct task_struct *task,
   /* === Info 3: cwd ====================================================== */
   arena__store_cwd_param(arena, task);
 
-  /* === Info 4: cap_effective ============================================ */
-  arena__store_u64_param(arena, extract__caps(&task->cred->cap_effective));
-
-  /* === Info 5: parent_start_boottime ==================================== */
+  /* === Info 4: parent_start_boottime ==================================== */
   arena__store_u64_param(arena, extract__start_boottime(parent));
 
-  /* === Info 6: tty ====================================================== */
+  /* === Info 5: tty ====================================================== */
   arena__store_tty_param(arena, task);
 
-  /* === Info 7: loginuid ================================================= */
+  /* === Info 6: loginuid ================================================= */
   arena__store_u32_param(arena, extract__loginuid(task));
 
-  /* === Info 8: envs ===================================================== */
+  /* === Info 7: envs ===================================================== */
   arena__store_user_range_param(arena,
                                 owner,
                                 envs[0],
@@ -277,25 +274,25 @@ arena__store_task_info(struct arena *arena, struct task_struct *task,
                                 ENVS_LEN,
                                 remote);
 
-  /* === Info 9: exe_ino ================================================== */
+  /* === Info 8: exe_ino ================================================== */
   arena__store_u64_param(arena, exe.ino);
 
-  /* === Info 10: exe_dev ================================================= */
+  /* === Info 9: exe_dev ================================================== */
   arena__store_u32_param(arena, exe.dev);
 
-  /* === Info 11: exe_ctime =============================================== */
+  /* === Info 10: exe_ctime =============================================== */
   arena__store_u64_param(arena, exe.ctime);
 
-  /* === Info 12: exe_mtime =============================================== */
+  /* === Info 11: exe_mtime =============================================== */
   arena__store_u64_param(arena, exe.mtime);
 
-  /* === Info 13: exe_flags =============================================== */
+  /* === Info 12: exe_flags =============================================== */
   arena__store_u32_param(arena, exe.flags);
 
-  /* === Info 14: container =============================================== */
+  /* === Info 13: container =============================================== */
   arena__store_u32_param(arena, extract__container(task));
 
-  /* === Infos 15 to 17: stdin, stdout, stderr ============================ */
+  /* === Infos 14 to 16: stdin, stdout, stderr ============================ */
   for (fd = 0; fd < 3; fd++)
   {
     struct file *file = with_inherited ? extract__file(task, fd) : NULL;

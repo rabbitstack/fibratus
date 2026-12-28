@@ -70,6 +70,7 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 		Credentials: pstypes.Credentials{
 			RealUID: r.Task.UID, EffectiveUID: r.Task.EUID, SavedUID: r.Task.SUID,
 			RealGID: r.Task.GID, EffectiveGID: r.Task.EGID, SavedGID: r.Task.SGID,
+			CapEffective: pstypes.CapSet(r.Task.CapEffective),
 		},
 	}
 
@@ -78,7 +79,6 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 	proc.Exe = cur.Str()
 	proc.Args = cur.Strs()
 	proc.Cwd = cur.Str()
-	proc.CapEffective = cur.U64()
 	proc.ParentStartBootTime = cur.U64()
 	proc.TTY = ttyName(cur.Str())
 	proc.LoginUID = cur.U32()
@@ -121,6 +121,7 @@ func CredentialsOf(e *event.Event) pstypes.Credentials {
 		RealGID:      e.Params.GetUint32(params.GIDIdx),
 		EffectiveGID: e.Params.GetUint32(params.EGIDIdx),
 		SavedGID:     e.Params.GetUint32(params.SGIDIdx),
+		CapEffective: pstypes.CapSet(e.Params.GetUint64(params.CapsIdx)),
 	}
 }
 

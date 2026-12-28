@@ -252,13 +252,14 @@ func (flags Flags) Format(value uint64) string {
 	case unnamed == 0 && names != "":
 		return names
 	case names == "":
-		return formatBits(unnamed)
+		return FormatBits(unnamed)
 	default:
-		return names + "|" + formatBits(unnamed)
+		return names + "|" + FormatBits(unnamed)
 	}
 }
 
-func formatBits(v uint64) string {
+// FormatBits renders the bitmask in hexadecimal notation.
+func FormatBits(v uint64) string {
 	if v == 0 {
 		return "0"
 	}

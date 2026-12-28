@@ -37,6 +37,7 @@ func init() {
 	fields[PsGID] = FieldInfo{PsGID, "real group identifier of the process", params.Uint32, []string{"ps.gid = 0"}, nil, nil}
 	fields[PsEGID] = FieldInfo{PsEGID, "effective group identifier of the process, which decides what it may do", params.Uint32, []string{"ps.egid = 0"}, nil, nil}
 	fields[PsSGID] = FieldInfo{PsSGID, "saved group identifier of the process, which it can return to", params.Uint32, []string{"ps.sgid = 0"}, nil, nil}
+	fields[PsCapEffective] = FieldInfo{PsCapEffective, "effective capabilities of the process, which only count in its user namespace. It is empty if there are none", params.Slice, []string{"ps.uid != 0 and ps.cap.effective in ('CAP_SYS_ADMIN')"}, nil, nil}
 	fields[PsPGID] = FieldInfo{PsPGID, "process group identifier. It is the process identifier of the group leader", params.Uint32, []string{"ps.pgid = 1024"}, nil, nil}
 	fields[PsSessionID] = FieldInfo{PsSessionID, "session identifier. It is the process identifier of the session leader", params.Uint32, []string{"ps.sessionid = 1024"}, nil, nil}
 	fields[PsTTY] = FieldInfo{PsTTY, "terminal that controls the session of the process. It is empty if there is none", params.String, []string{"ps.tty startswith 'pts/'"}, nil, nil}

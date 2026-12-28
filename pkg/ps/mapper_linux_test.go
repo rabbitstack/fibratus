@@ -39,10 +39,11 @@ import (
 var (
 	sampleTask = ebpf.Task{
 		UID: 1000, GID: 1001, EUID: 1002, EGID: 1003, SUID: 1004, SGID: 1005, PGID: 9, SID: 8,
-		StartBootTime: uint64(time.Second), ExecID: 5,
+		CapEffective: 1 << unix.CAP_SYS_ADMIN, StartBootTime: uint64(time.Second), ExecID: 5,
 	}
 	sampleCredentials = pstypes.Credentials{
 		RealUID: 1000, RealGID: 1001, EffectiveUID: 1002, EffectiveGID: 1003, SavedUID: 1004, SavedGID: 1005,
+		CapEffective: 1 << unix.CAP_SYS_ADMIN,
 	}
 )
 
@@ -56,7 +57,6 @@ func taskRecord(typ uint16, pars ...any) ebpftest.Record {
 			Exe:                 "/bin/ls",
 			Args:                []string{"ls", "-l", "a b"},
 			Cwd:                 "/root",
-			CapEffective:        1 << 21,
 			ParentStartBootTime: 3,
 			TTY:                 "pts12",
 			LoginUID:            1000,
@@ -105,7 +105,6 @@ func TestMapperProc(t *testing.T) {
 				SessionID:     8,
 				TTY:           "pts/12",
 				LoginUID:      1000,
-				CapEffective:  1 << 21,
 				ExeInode:      pstypes.Inode{Ino: 4711, Dev: 0x100801, Ctime: time.Unix(2, 0), Mtime: time.Unix(1, 0)},
 				IsExeWritable: true,
 				IsExeMemfd:    true,

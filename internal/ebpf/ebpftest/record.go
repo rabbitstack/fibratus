@@ -44,10 +44,9 @@ type DNSAnswer struct {
 
 // TaskInfo describes what a process is running.
 type TaskInfo struct {
-	Exe          string
-	Args         []string
-	Cwd          string
-	CapEffective uint64
+	Exe  string
+	Args []string
+	Cwd  string
 	// ParentStartBootTime is the start time of the process that PPID refers to.
 	ParentStartBootTime uint64
 	TTY                 string
@@ -143,9 +142,8 @@ func DecodeTaskInfo(r *ebpf.EventRecord) TaskInfo {
 	info.Exe, off = r.ReadString(off)
 	info.Args, off = r.ReadStrings(off)
 	info.Cwd, off = r.ReadString(off)
-	info.CapEffective = r.ReadUint64(off)
-	info.ParentStartBootTime = r.ReadUint64(off + 8)
-	info.TTY, off = r.ReadString(off + 16)
+	info.ParentStartBootTime = r.ReadUint64(off)
+	info.TTY, off = r.ReadString(off + 8)
 	info.LoginUID = r.ReadUint32(off)
 	info.Envs, off = r.ReadStrings(off + 4)
 	info.ExeIno = r.ReadUint64(off)
@@ -191,6 +189,7 @@ func (r Record) Encode() []byte {
 
 	b = le.AppendUint64(b, r.Task.StartBootTime)
 	b = le.AppendUint64(b, r.Task.ExecID)
+	b = le.AppendUint64(b, r.Task.CapEffective)
 	b = le.AppendUint32(b, r.Task.UID)
 	b = le.AppendUint32(b, r.Task.GID)
 	b = le.AppendUint32(b, r.Task.EUID)
@@ -206,9 +205,8 @@ func (r Record) Encode() []byte {
 	b = appendParams(b, r.Params...)
 	if info := r.TaskInfo; info != nil {
 		le.PutUint16(b[30:], uint16(len(b)))
-		b = appendParams(b, info.Exe, Strs(info.Args), info.Cwd, info.CapEffective, info.ParentStartBootTime,
-			info.TTY, info.LoginUID, Strs(info.Envs), info.ExeIno, info.ExeDev, info.ExeCtime, info.ExeMtime, info.ExeFlags,
-			info.Container)
+		b = appendParams(b, info.Exe, Strs(info.Args), info.Cwd, info.ParentStartBootTime, info.TTY, info.LoginUID,
+			Strs(info.Envs), info.ExeIno, info.ExeDev, info.ExeCtime, info.ExeMtime, info.ExeFlags, info.Container)
 		for _, s := range info.Streams {
 			b = appendParams(b, s.params()...)
 		}

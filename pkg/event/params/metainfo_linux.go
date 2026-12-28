@@ -85,6 +85,7 @@ const (
 	EGIDIdx
 	SUIDIdx
 	SGIDIdx
+	CapsIdx
 	PGIDIdx
 	SIDIdx
 	StartBootTimeIdx
@@ -104,6 +105,7 @@ var CommonDescriptor = []ParamInfo{
 	EGIDIdx:            {Name: EGID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.EGID) }},
 	SUIDIdx:            {Name: SUID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.SUID) }},
 	SGIDIdx:            {Name: SGID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.SGID) }},
+	CapsIdx:            {Name: Caps, Type: Uint64, FromRecord: func(rec *ebpf.EventRecord) Value { return U64(rec.Task.CapEffective) }, Format: FormatBits},
 	PGIDIdx:            {Name: PGID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.PGID) }},
 	SIDIdx:             {Name: SID, Type: Uint32, FromRecord: func(rec *ebpf.EventRecord) Value { return U32(rec.Task.SID) }},
 	StartBootTimeIdx:   {Name: StartBootTime, Type: Uint64, FromRecord: func(rec *ebpf.EventRecord) Value { return U64(rec.Task.StartBootTime) }},

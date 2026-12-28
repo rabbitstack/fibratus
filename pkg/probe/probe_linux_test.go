@@ -490,7 +490,8 @@ func TestIdentityFollowsMainThread(t *testing.T) {
 	assert.Equal(t, want, find(t, p, testPID).Credentials)
 }
 
-// It is the former user who changes to another one, and likewise for the session.
+// It is the former user who changes to another one, and likewise for the capabilities and
+// the session.
 func TestChangeOfUserAndSession(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	h := &recorder{}
@@ -503,8 +504,11 @@ func TestChangeOfUserAndSession(t *testing.T) {
 	setgid.Task.GID = 100
 	setuid := newRecord(event.Setuid, testPID, 1, second, "su", uint32(1000), uint32(1000), uint32(0))
 	setuid.Task.UID, setuid.Task.EUID, setuid.Task.GID = 1000, 1000, 100
+	capset := newRecord(event.Capset, testPID, 1, second, "su", uint64(1), uint64(3), uint64(0))
+	capset.Task = setuid.Task
+	capset.Task.CapEffective = 1
 	setsid := newRecord(event.Setsid, testPID, 1, second, "su")
-	setsid.Task = setuid.Task
+	setsid.Task = capset.Task
 	setsid.Task.PGID, setsid.Task.SID = testPID, testPID
 	// the group and the session belong to the process, so any thread tells about them
 	setpgid := killRecord(testPID, second, "su")
@@ -514,18 +518,22 @@ func TestChangeOfUserAndSession(t *testing.T) {
 	kill.Task = setpgid.Task
 	// only the effective user is another one
 	kill.Task.EUID = 2
+	// nothing but the capabilities have changed
+	drop := kill
+	drop.Task.CapEffective = 0
 
-	run(t, p, f, setgid, setuid, setsid, setpgid, kill)
+	run(t, p, f, setgid, setuid, capset, setsid, setpgid, kill, drop)
 
 	var got []string
 	for _, evt := range h.all() {
 		creds := evt.PS.Credentials
-		got = append(got, fmt.Sprintf("%s by %d(%d):%d in %d:%d %s", evt.Type, creds.RealUID, creds.EffectiveUID, creds.RealGID,
-			evt.PS.PGID, evt.PS.SessionID, evt.PS.TTY))
+		got = append(got, fmt.Sprintf("%s by %d(%d):%d %x in %d:%d %s", evt.Type, creds.RealUID, creds.EffectiveUID, creds.RealGID,
+			uint64(creds.CapEffective), evt.PS.PGID, evt.PS.SessionID, evt.PS.TTY))
 	}
 	assert.Equal(t, []string{
-		"setgid by 0(0):0 in 0:0 pts/0", "setuid by 0(0):100 in 0:0 pts/0", "setsid by 1000(1000):100 in 0:0 pts/0",
-		"kill by 1000(1000):100 in 7:5000000 ", "kill by 1000(2):100 in 7:5000000 ",
+		"setgid by 0(0):0 0 in 0:0 pts/0", "setuid by 0(0):100 0 in 0:0 pts/0",
+		"capset by 1000(1000):100 0 in 0:0 pts/0", "setsid by 1000(1000):100 1 in 0:0 pts/0",
+		"kill by 1000(1000):100 1 in 7:5000000 ", "kill by 1000(2):100 1 in 7:5000000 ", "kill by 1000(2):100 0 in 7:5000000 ",
 	}, got)
 }
 

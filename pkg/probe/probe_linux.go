@@ -656,7 +656,7 @@ func (p *Probe) handleEvent(evt *event.Event) bool {
 	case event.ExitThread:
 		evt.PS = p.currentProcess(evt)
 		p.psnap.RemoveThread(evt.PS, evt.Tid, p.clock.BootTime(evt.Timestamp))
-	case event.Setuid, event.Setgid, event.Setsid:
+	case event.Setuid, event.Setgid, event.Setsid, event.Capset:
 		// these are about what the process was when it asked for the change
 		evt.PS = p.findProcess(evt)
 		p.refreshProcess(evt.PS, evt)

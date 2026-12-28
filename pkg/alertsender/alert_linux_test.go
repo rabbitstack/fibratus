@@ -39,8 +39,10 @@ func TestAlertProcess(t *testing.T) {
 		"complete": {
 			&pstypes.PS{
 				PID: 4242, Ppid: 4241, Name: "sh", Exe: "/usr/bin/dash", Cmdline: "sh -i", Cwd: "/tmp",
-				Credentials: pstypes.Credentials{RealUID: 1000, SavedUID: 1001, RealGID: 2000, EffectiveGID: 2001, SavedGID: 2002},
-				Username:    "alice", PGID: 4200, SessionID: 4100, TTY: "pts/3", LoginUID: 1000, LoginShellID: 4100,
+				Credentials: pstypes.Credentials{
+					RealUID: 1000, SavedUID: 1001, RealGID: 2000, EffectiveGID: 2001, SavedGID: 2002, CapEffective: 1 << unix.CAP_NET_RAW,
+				},
+				Username: "alice", PGID: 4200, SessionID: 4100, TTY: "pts/3", LoginUID: 1000, LoginShellID: 4100,
 				ExeInode: pstypes.Inode{
 					Ino: 131074, Dev: 2049,
 					Ctime: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Mtime: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
@@ -56,7 +58,8 @@ func TestAlertProcess(t *testing.T) {
 			},
 			`{"pid": 4242, "tid": 4243, "ppid": 4241, "name": "sh", "exe": "/usr/bin/dash", "cmdline": "sh -i",
 			"parent_name": "python3", "parent_cmdline": "python3 app.py", "cwd": "/tmp",
-			"uid": 1000, "euid": 0, "suid": 1001, "gid": 2000, "egid": 2001, "sgid": 2002, "username": "alice",
+			"uid": 1000, "euid": 0, "suid": 1001, "gid": 2000, "egid": 2001, "sgid": 2002, "cap_effective": "0x2000",
+			"username": "alice",
 			"pgid": 4200, "session_id": 4100, "tty": "pts/3", "login_uid": 1000, "login_shell_id": 4100,
 			"exe_inode": {"ino": 131074, "dev": 2049, "ctime": "2026-01-01T00:00:00Z", "mtime": "2025-01-01T00:00:00Z"},
 			"is_exe_writable": true, "is_exe_memfd": true,
@@ -69,7 +72,8 @@ func TestAlertProcess(t *testing.T) {
 		"unknown program": {
 			&pstypes.PS{PID: 7, Ppid: 1, Name: "daemon", PGID: 7, SessionID: 7, LoginUID: pstypes.NoLoginUID},
 			`{"pid": 7, "tid": 4243, "ppid": 1, "name": "daemon", "exe": "",
-			"uid": 0, "euid": 0, "suid": 0, "gid": 0, "egid": 0, "sgid": 0, "username": "", "pgid": 7, "session_id": 7,
+			"uid": 0, "euid": 0, "suid": 0, "gid": 0, "egid": 0, "sgid": 0, "cap_effective": "0",
+			"username": "", "pgid": 7, "session_id": 7,
 			"is_exe_writable": false, "is_exe_memfd": false, "ancestors": []}`,
 		},
 	}

@@ -58,7 +58,7 @@ const (
 
 const (
 	headerSize = 40
-	taskSize   = 64
+	taskSize   = 72
 	commLen    = 16
 
 	// ParamsOffset is the position of the first parameter in the record.
@@ -111,6 +111,8 @@ type Task struct {
 	// ExecID counts the programs that the process and its ancestors have executed. It
 	// tells which program of the process the event belongs to.
 	ExecID uint64
+	// CapEffective is the set of effective capabilities.
+	CapEffective uint64
 	// UID and GID are the real user and group identifiers.
 	UID uint32
 	GID uint32
@@ -180,15 +182,16 @@ func (r *EventRecord) Decode(b []byte) error {
 	t, task := &r.Task, b[headerSize:]
 	t.StartBootTime = le.Uint64(task[0:])
 	t.ExecID = le.Uint64(task[8:])
-	t.UID = le.Uint32(task[16:])
-	t.GID = le.Uint32(task[20:])
-	t.EUID = le.Uint32(task[24:])
-	t.EGID = le.Uint32(task[28:])
-	t.SUID = le.Uint32(task[32:])
-	t.SGID = le.Uint32(task[36:])
-	t.PGID = le.Uint32(task[40:])
-	t.SID = le.Uint32(task[44:])
-	copy(t.comm[:], task[48:])
+	t.CapEffective = le.Uint64(task[16:])
+	t.UID = le.Uint32(task[24:])
+	t.GID = le.Uint32(task[28:])
+	t.EUID = le.Uint32(task[32:])
+	t.EGID = le.Uint32(task[36:])
+	t.SUID = le.Uint32(task[40:])
+	t.SGID = le.Uint32(task[44:])
+	t.PGID = le.Uint32(task[48:])
+	t.SID = le.Uint32(task[52:])
+	copy(t.comm[:], task[56:])
 
 	r.buf = b[:h.Len]
 

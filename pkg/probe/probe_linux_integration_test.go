@@ -1733,6 +1733,7 @@ for i, arg in enumerate(sys.argv[2:]):
 	}
 }
 
+// The process state has the capabilities from before the change.
 func testCapabilities(t *testing.T, _ *Probe, c *eventCollector) {
 	pid := runPython(t, `
 import struct
@@ -1746,13 +1747,18 @@ assert capset(BPF, BPF | CHOWN, 0) < 0               # it has been given up
 assert capset(CHOWN | BPF, CHOWN | BPF, 0, 0x19980330) < 0 # half as many in this version
 `)
 	var got []string
-	for _, evt := range eventsOf(t, c, pid, event.Capset) {
-		got = append(got, describe(evt, params.CapEffective, params.CapPermitted, params.CapInheritable, params.Retval, params.SyscallID))
+	for i, evt := range eventsOf(t, c, pid, event.Capset) {
+		got = append(got, describe(evt, params.CapEffective, params.CapPermitted, params.CapInheritable, params.Retval, params.SyscallID, params.Caps))
+		if former := evt.PS.Credentials.CapEffective; i == 0 {
+			assert.NotZero(t, former&(1<<unix.CAP_CHOWN), former)
+		} else {
+			assert.Equal(t, pstypes.CapSet(1<<unix.CAP_NET_RAW), former)
+		}
 	}
 	assert.Equal(t, []string{
-		"capset CAP_NET_RAW CAP_NET_RAW|CAP_BPF CAP_BPF 0 126",
-		"capset CAP_BPF CAP_CHOWN|CAP_BPF 0 -1 126",
-		"capset CAP_CHOWN CAP_CHOWN 0 -1 126",
+		"capset CAP_NET_RAW CAP_NET_RAW|CAP_BPF CAP_BPF 0 126 0x2000",
+		"capset CAP_BPF CAP_CHOWN|CAP_BPF 0 -1 126 0x2000",
+		"capset CAP_CHOWN CAP_CHOWN 0 -1 126 0x2000",
 	}, got)
 }
 

@@ -10,13 +10,11 @@
 /*
  * Turns a set of capabilities into a bitmask. Kernel 6.3 replaced the two
  * integers it was made of by a single one, but the bytes are still the same.
+ * Only what a BTF pointer refers to can be read this way.
  */
-static __always_inline u64 extract__caps(const void *set)
+static __always_inline u64 extract__caps(const kernel_cap_t *set)
 {
-  u64 caps = 0;
-
-  bpf_probe_read_kernel(&caps, sizeof(caps), set);
-  return caps;
+  return *(const u64 *)set;
 }
 
 /* The steps it takes to find one out of 65536 groups, which is the limit. */

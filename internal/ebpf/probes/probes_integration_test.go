@@ -206,7 +206,7 @@ func TestTaskIterator(t *testing.T) {
 		assert.Equal(t, os.Args, self.Args)
 		assert.Equal(t, os.Environ(), self.Envs)
 		assert.Equal(t, wd, self.Cwd)
-		assert.NotZero(t, self.CapEffective)
+		assert.Equal(t, capabilities(t), task.CapEffective)
 		assert.NotZero(t, task.ExecID)
 		assert.NotZero(t, self.ParentStartBootTime)
 		assert.LessOrEqual(t, self.ParentStartBootTime, task.StartBootTime)
@@ -216,6 +216,15 @@ func TestTaskIterator(t *testing.T) {
 			assert.Equal(t, fileOf(t, fd), openFile{stream.Mode, stream.Flags, stream.Ino}, fd)
 		}
 	}
+}
+
+// capabilities returns the ones that are in effect for the test.
+func capabilities(t *testing.T) uint64 {
+	t.Helper()
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var sets [2]unix.CapUserData
+	require.NoError(t, unix.Capget(&hdr, &sets[0]))
+	return uint64(sets[1].Effective)<<32 | uint64(sets[0].Effective)
 }
 
 // openFile is what the kernel tells about a descriptor.
@@ -375,7 +384,7 @@ func TestExecutable(t *testing.T) {
 		rec := check(t, path, fd, as(user, user), 0)
 		assert.Equal(t, uint32(user), rec.task.UID)
 		assert.Zero(t, rec.task.EUID)
-		assert.NotZero(t, rec.taskInfo.CapEffective)
+		assert.NotZero(t, rec.task.CapEffective)
 	})
 	t.Run("every position in the list of groups", func(t *testing.T) {
 		path, fd := create(t, "groups", 0, group, 0o775)

@@ -35,6 +35,9 @@ const (
 	SUID = "suid"
 	// SGID is the saved Linux group identifier.
 	SGID = "sgid"
+	// Caps is the set of effective capabilities of the thread in hexadecimal notation. All
+	// events have it, so spelling out the names would take up too much space.
+	Caps = "caps"
 	// PGID is the process group. It goes by the PID of the process that created it.
 	PGID = "pgid"
 	// SID is the session. It goes by the PID of the process that created it.

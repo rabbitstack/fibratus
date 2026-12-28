@@ -81,7 +81,7 @@ func TestPositionOfCommonParams(t *testing.T) {
 			params.ProcessIDIdx: params.ProcessID, params.ProcessParentIDIdx: params.ProcessParentID, params.ProcessNameIdx: params.ProcessName,
 			params.UIDIdx: params.UID, params.EUIDIdx: params.EUID, params.SUIDIdx: params.SUID,
 			params.GIDIdx: params.GID, params.EGIDIdx: params.EGID, params.SGIDIdx: params.SGID,
-			params.PGIDIdx: params.PGID, params.SIDIdx: params.SID, params.StartBootTimeIdx: params.StartBootTime,
+			params.CapsIdx: params.Caps, params.PGIDIdx: params.PGID, params.SIDIdx: params.SID, params.StartBootTimeIdx: params.StartBootTime,
 		} {
 			assert.Equal(t, name, pars.Name(idx), typ)
 		}

@@ -4,6 +4,7 @@
   "tid": 4242,
   "cpu": 2,
   "params": {
+    "caps": "0x8000200000",
     "cmdline": "bash -l",
     "egid": "100",
     "euid": "0",

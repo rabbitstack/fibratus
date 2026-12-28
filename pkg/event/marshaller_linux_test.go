@@ -58,6 +58,7 @@ func TestMarshalJSONParamsAndState(t *testing.T) {
 	assert.Equal(t, "0644", decoded.Params["file_mode"])
 	assert.Equal(t, "AT_FDCWD", decoded.Params["dirfd"])
 	assert.Equal(t, float64(4242), decoded.Params["pid"])
+	assert.Equal(t, "0x8000200000", decoded.Params["caps"])
 	assert.Equal(t, map[string]string{"env": "staging"}, decoded.Tags)
 	assert.Equal(t, "bash -l", decoded.PS["cmdline"])
 	assert.NotEmpty(t, decoded.TS)
@@ -78,8 +79,10 @@ func shellProcess() *pstypes.PS {
 	}}
 	return &pstypes.PS{
 		PID: 4242, Ppid: 4241, Name: "sh", Exe: "/usr/bin/dash", Cmdline: "sh -i", Cwd: "/tmp",
-		Credentials: pstypes.Credentials{RealUID: 1000, SavedUID: 1001, RealGID: 2000, EffectiveGID: 2001, SavedGID: 2002},
-		PGID:        4200, SessionID: 4100, TTY: "pts/3", LoginUID: 1000, LoginShellID: 4100,
+		Credentials: pstypes.Credentials{
+			RealUID: 1000, SavedUID: 1001, RealGID: 2000, EffectiveGID: 2001, SavedGID: 2002, CapEffective: 1<<41 - 1,
+		},
+		PGID: 4200, SessionID: 4100, TTY: "pts/3", LoginUID: 1000, LoginShellID: 4100,
 		ExeInode: pstypes.Inode{
 			Ino: 131074, Dev: 2049,
 			Ctime: time.Date(2026, 1, 1, 0, 0, 0, 5000, time.UTC), Mtime: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
@@ -100,7 +103,7 @@ func TestMarshalJSONProcess(t *testing.T) {
 		"complete": {
 			shellProcess(),
 			`{"pid": 4242, "ppid": 4241, "name": "sh", "exe": "/usr/bin/dash", "cmdline": "sh -i", "cwd": "/tmp",
-			"uid": 1000, "euid": 0, "suid": 1001, "gid": 2000, "egid": 2001, "sgid": 2002,
+			"uid": 1000, "euid": 0, "suid": 1001, "gid": 2000, "egid": 2001, "sgid": 2002, "cap_effective": "0x1ffffffffff",
 			"pgid": 4200, "sessionid": 4100, "tty": "pts/3", "loginuid": 1000, "loginshellid": 4100,
 			"exe_inode": {"ino": 131074, "dev": 2049, "ctime": "2026-01-01T00:00:00.000005Z", "mtime": "2025-01-01T00:00:00Z"},
 			"is_exe_writable": true, "is_exe_memfd": false, "stdin": ` + socket + `, "stdout": ` + socket + `,
@@ -109,7 +112,7 @@ func TestMarshalJSONProcess(t *testing.T) {
 		"unknown program": {
 			&pstypes.PS{PID: 7, Ppid: 1, Name: "daemon", PGID: 7, SessionID: 7, LoginUID: pstypes.NoLoginUID},
 			`{"pid": 7, "ppid": 1, "name": "daemon", "exe": "", "cmdline": "", "cwd": "",
-			"uid": 0, "euid": 0, "suid": 0, "gid": 0, "egid": 0, "sgid": 0, "pgid": 7, "sessionid": 7,
+			"uid": 0, "euid": 0, "suid": 0, "gid": 0, "egid": 0, "sgid": 0, "cap_effective": "0", "pgid": 7, "sessionid": 7,
 			"is_exe_writable": false, "is_exe_memfd": false}`,
 		},
 	}

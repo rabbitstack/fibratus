@@ -41,6 +41,7 @@ func newRecord(typ Type, nr uint16, ret int64, pars ...any) ebpftest.Record {
 		Header: ebpf.Header{Type: uint16(typ), Syscall: nr, PID: 4242, TID: 4242, PPID: 1, Ret: ret, Timestamp: 111, CPU: 2},
 		Task: ebpf.Task{
 			UID: 1000, GID: 1000, EUID: 0, EGID: 100, SUID: 33, SGID: 34, PGID: 4240, SID: 4200, StartBootTime: 123456789, ExecID: 7,
+			CapEffective: 1<<unix.CAP_SYS_ADMIN | 1<<unix.CAP_BPF,
 		},
 		Comm:   "bash",
 		Params: pars,

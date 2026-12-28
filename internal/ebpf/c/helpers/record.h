@@ -3,6 +3,7 @@
 
 #include <definitions/events.h>
 #include <helpers/common.h>
+#include <helpers/cred.h>
 
 /*
  * record.h -- fill in the header and the task context shared by all records.
@@ -60,6 +61,7 @@ static __always_inline void record__init_task(struct task_ctx *ctx,
 
   ctx->start_boottime = extract__start_boottime(task);
   ctx->exec_id        = task->self_exec_id;
+  ctx->cap_effective  = extract__caps(&cred->cap_effective);
   ctx->uid            = cred->uid.val;
   ctx->gid            = cred->gid.val;
   ctx->euid           = cred->euid.val;
