@@ -22,8 +22,10 @@ package probes
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -210,7 +212,26 @@ func TestTaskIterator(t *testing.T) {
 		assert.LessOrEqual(t, self.ParentStartBootTime, task.StartBootTime)
 		assert.Equal(t, uint32(loginUID), self.LoginUID)
 		assert.Equal(t, file.Ino, self.ExeIno)
+		for fd, stream := range self.Streams {
+			assert.Equal(t, fileOf(t, fd), openFile{stream.Mode, stream.Flags, stream.Ino}, fd)
+		}
 	}
+}
+
+// openFile is what the kernel tells about a descriptor.
+type openFile struct {
+	mode  uint16
+	flags uint32
+	ino   uint64
+}
+
+func fileOf(t *testing.T, fd int) openFile {
+	t.Helper()
+	var st unix.Stat_t
+	require.NoError(t, unix.Fstat(fd, &st))
+	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+	require.NoError(t, err)
+	return openFile{uint16(st.Mode), uint32(flags), st.Ino}
 }
 
 func TestProcessLifecycle(t *testing.T) {
@@ -246,6 +267,7 @@ func TestProcessLifecycle(t *testing.T) {
 	assert.Less(t, fork.taskInfo.ParentStartBootTime, fork.task.StartBootTime)
 	assert.Empty(t, fork.taskInfo.Envs, "the environment is inherited")
 	assert.Zero(t, fork.taskInfo.ExeIno, "the executable is inherited")
+	assert.Zero(t, fork.taskInfo.Streams, "the streams are inherited")
 	assert.NotZero(t, execve.taskInfo.ExeIno)
 	assert.Equal(t, cmd.Environ(), execve.taskInfo.Envs)
 	assert.Equal(t, uint16(unix.SYS_EXECVE), execve.Syscall)
@@ -433,6 +455,301 @@ func TestExecutable(t *testing.T) {
 		require.NoError(t, unix.Mount("", dir, "", unix.MS_REMOUNT|unix.MS_BIND, ""))
 		check(t, path, fd, nil, 0)
 	})
+}
+
+func TestStandardStreams(t *testing.T) {
+	c := startCapture(t)
+	dir := newFileSystem(t)
+	sockaddr := func(ip string, port int) unix.Sockaddr {
+		addr := netip.MustParseAddr(ip)
+		if addr.Is4() {
+			return &unix.SockaddrInet4{Addr: addr.As4(), Port: port}
+		}
+		return &unix.SockaddrInet6{Addr: addr.As16(), Port: port}
+	}
+	keep := func(t *testing.T, fd int, err error) int {
+		t.Helper()
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, unix.Close(fd)) })
+		return fd
+	}
+	socket := func(t *testing.T, family, typ, proto int) int {
+		fd, err := unix.Socket(family, typ|unix.SOCK_CLOEXEC, proto)
+		return keep(t, fd, err)
+	}
+	open := func(t *testing.T, path string, flags int) int {
+		fd, err := unix.Open(path, flags|unix.O_CLOEXEC, 0o640)
+		return keep(t, fd, err)
+	}
+	addrPort := func(t *testing.T, sa unix.Sockaddr, err error) netip.AddrPort {
+		t.Helper()
+		require.NoError(t, err)
+		if sa, ok := sa.(*unix.SockaddrInet6); ok {
+			return netip.AddrPortFrom(netip.AddrFrom16(sa.Addr), uint16(sa.Port))
+		}
+		return netip.AddrPortFrom(netip.AddrFrom4(sa.(*unix.SockaddrInet4).Addr), uint16(sa.(*unix.SockaddrInet4).Port))
+	}
+	// connect returns both ends of a connection to the given address
+	connect := func(t *testing.T, family int, addr, server unix.Sockaddr) (client, accepted int) {
+		l := socket(t, family, unix.SOCK_STREAM, 0)
+		require.NoError(t, unix.Bind(l, addr))
+		require.NoError(t, unix.Listen(l, 1))
+		if server == nil {
+			sa, err := unix.Getsockname(l)
+			require.NoError(t, err)
+			server = sa
+		}
+		client = socket(t, family, unix.SOCK_STREAM, 0)
+		require.NoError(t, unix.Connect(client, server))
+		fd, _, err := unix.Accept4(l, unix.SOCK_CLOEXEC)
+		return client, keep(t, fd, err)
+	}
+	// tcp returns the end of a connection along with the addresses that it has to have
+	tcp := func(t *testing.T, client, accepted int, side string) (int, ebpftest.Stream) {
+		fd := client
+		if side == "server" {
+			fd = accepted
+		}
+		local, err := unix.Getsockname(fd)
+		want := ebpftest.Stream{Protocol: unix.IPPROTO_TCP, Local: addrPort(t, local, err)}
+		remote, err := unix.Getpeername(fd)
+		want.Remote = addrPort(t, remote, err)
+		want.Family = unix.AF_INET6
+		if want.Local.Addr().Is4() {
+			want.Family = unix.AF_INET
+		}
+		return fd, want
+	}
+	long := filepath.Join(dir, strings.Repeat(strings.Repeat("d", 250)+"/", 5))
+	require.NoError(t, os.MkdirAll(long, 0o755))
+
+	// The mode, the flags and the inode are compared for all of them. The path is only
+	// given if it isn't made of the inode number.
+	tests := []struct {
+		name string
+		open func(t *testing.T) (fd int, want ebpftest.Stream)
+	}{
+		{"file", func(t *testing.T) (int, ebpftest.Stream) {
+			path := filepath.Join(dir, "file")
+			return open(t, path, unix.O_CREAT|unix.O_WRONLY|unix.O_APPEND), ebpftest.Stream{Path: path}
+		}},
+		{"deleted file", func(t *testing.T) (int, ebpftest.Stream) {
+			path := filepath.Join(dir, "deleted")
+			fd := open(t, path, unix.O_CREAT|unix.O_RDWR)
+			require.NoError(t, os.Remove(path))
+			return fd, ebpftest.Stream{Path: path}
+		}},
+		{"directory", func(t *testing.T) (int, ebpftest.Stream) {
+			return open(t, dir, unix.O_RDONLY), ebpftest.Stream{Path: dir}
+		}},
+		{"long path", func(t *testing.T) (int, ebpftest.Stream) {
+			path := long + "/file"
+			return open(t, path, unix.O_CREAT|unix.O_RDONLY), ebpftest.Stream{Path: path[:1023]}
+		}},
+		{"character device", func(t *testing.T) (int, ebpftest.Stream) {
+			return open(t, os.DevNull, unix.O_RDWR), ebpftest.Stream{Path: os.DevNull}
+		}},
+		{"block device", func(t *testing.T) (int, ebpftest.Stream) {
+			path := filepath.Join(dir, "block")
+			require.NoError(t, unix.Mknod(path, unix.S_IFBLK|0o600, int(unix.Mkdev(7, 0))))
+			t.Cleanup(func() { assert.NoError(t, os.Remove(path)) })
+			return open(t, path, unix.O_PATH), ebpftest.Stream{Path: path}
+		}},
+		{"named pipe", func(t *testing.T) (int, ebpftest.Stream) {
+			path := filepath.Join(dir, "fifo")
+			require.NoError(t, unix.Mkfifo(path, 0o600))
+			t.Cleanup(func() { assert.NoError(t, os.Remove(path)) })
+			return open(t, path, unix.O_RDWR), ebpftest.Stream{Path: path}
+		}},
+		{"pipe", func(t *testing.T) (int, ebpftest.Stream) {
+			var fds [2]int
+			require.NoError(t, unix.Pipe2(fds[:], unix.O_CLOEXEC|unix.O_NONBLOCK))
+			keep(t, fds[0], nil)
+			return keep(t, fds[1], nil), ebpftest.Stream{Path: "pipe:[%d]"}
+		}},
+		{"file in memory", func(t *testing.T) (int, ebpftest.Stream) {
+			fd, err := unix.MemfdCreate("input", unix.MFD_CLOEXEC)
+			return keep(t, fd, err), ebpftest.Stream{Path: "/memfd:input"}
+		}},
+		{"eventfd", func(t *testing.T) (int, ebpftest.Stream) {
+			fd, err := unix.Eventfd(0, unix.EFD_CLOEXEC)
+			return keep(t, fd, err), ebpftest.Stream{Path: "anon_inode:[eventfd]"}
+		}},
+		{"client", func(t *testing.T) (int, ebpftest.Stream) {
+			client, accepted := connect(t, unix.AF_INET, sockaddr("127.0.0.1", 0), nil)
+			return tcp(t, client, accepted, "client")
+		}},
+		{"server", func(t *testing.T) (int, ebpftest.Stream) {
+			client, accepted := connect(t, unix.AF_INET, sockaddr("127.0.0.1", 0), nil)
+			return tcp(t, client, accepted, "server")
+		}},
+		{"IPv6 client", func(t *testing.T) (int, ebpftest.Stream) {
+			client, accepted := connect(t, unix.AF_INET6, sockaddr("::1", 0), nil)
+			return tcp(t, client, accepted, "client")
+		}},
+		{"IPv4 client of an IPv6 socket", func(t *testing.T) (int, ebpftest.Stream) {
+			client, accepted := connect(t, unix.AF_INET6, sockaddr("::ffff:127.0.0.1", 0), nil)
+			fd, want := tcp(t, client, accepted, "server")
+			assert.Equal(t, "::ffff:127.0.0.1", want.Remote.Addr().String())
+			return fd, want
+		}},
+		{"unconnected datagram socket", func(t *testing.T) (int, ebpftest.Stream) {
+			fd := socket(t, unix.AF_INET, unix.SOCK_DGRAM, 0)
+			require.NoError(t, unix.Bind(fd, sockaddr("127.0.0.1", 0)))
+			sa, err := unix.Getsockname(fd)
+			return fd, ebpftest.Stream{
+				Family: unix.AF_INET, Protocol: unix.IPPROTO_UDP, Local: addrPort(t, sa, err),
+				Remote: netip.MustParseAddrPort("0.0.0.0:0"),
+			}
+		}},
+		{"UNIX client", func(t *testing.T) (int, ebpftest.Stream) {
+			path := filepath.Join(dir, "sock")
+			t.Cleanup(func() { assert.NoError(t, os.Remove(path)) })
+			client, _ := connect(t, unix.AF_UNIX, &unix.SockaddrUnix{Name: path}, nil)
+			return client, ebpftest.Stream{Family: unix.AF_UNIX, UnixPath: path}
+		}},
+		{"UNIX server", func(t *testing.T) (int, ebpftest.Stream) {
+			name := "@fibratus-" + newMarker()
+			_, accepted := connect(t, unix.AF_UNIX, &unix.SockaddrUnix{Name: name}, nil)
+			return accepted, ebpftest.Stream{Family: unix.AF_UNIX, UnixPath: name}
+		}},
+		{"socket pair", func(t *testing.T) (int, ebpftest.Stream) {
+			fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+			keep(t, fds[0], err)
+			return keep(t, fds[1], err), ebpftest.Stream{Family: unix.AF_UNIX}
+		}},
+		{"netlink socket", func(t *testing.T) (int, ebpftest.Stream) {
+			return socket(t, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_KOBJECT_UEVENT),
+				ebpftest.Stream{Family: unix.AF_NETLINK, Protocol: unix.NETLINK_KOBJECT_UEVENT}
+		}},
+	}
+	null, err := unix.Open(os.DevNull, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	keep(t, null, err)
+	program, err := exec.LookPath("true")
+	require.NoError(t, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fd, want := tt.open(t)
+			file := fileOf(t, fd)
+			want.Mode, want.Flags, want.Ino = file.mode, file.flags, file.ino
+			if want.Path == "" {
+				want.Path = "socket:[%d]"
+			}
+			want.Path = strings.ReplaceAll(want.Path, "%d", strconv.FormatUint(file.ino, 10))
+
+			for pos := range 3 {
+				// one of the other streams is closed
+				fds := [3]uintptr{}
+				fds[pos], fds[(pos+1)%3], fds[(pos+2)%3] = uintptr(fd), uintptr(null), ^uintptr(0)
+				marker := newMarker()
+				pid, err := syscall.ForkExec(program, []string{"true", marker}, &syscall.ProcAttr{Files: fds[:]})
+				require.NoError(t, err)
+				_, err = syscall.Wait4(pid, nil, 0, nil)
+				require.NoError(t, err)
+
+				rec := c.await(t, "exec", executes(marker))
+				got := rec.taskInfo.Streams
+				// kernels since 6.16 only hide the type of these files from userspace
+				if strings.HasPrefix(want.Path, "anon_inode:") {
+					got[pos].Mode &^= unix.S_IFMT
+				}
+				assert.Equal(t, want, got[pos], pos)
+				assert.Equal(t, os.DevNull, got[(pos+1)%3].Path)
+				assert.Zero(t, got[(pos+2)%3])
+				assert.Equal(t, len(want.Path) == 1023, rec.Flags&ebpf.FlagTruncated != 0)
+			}
+		})
+	}
+}
+
+// The record has room for the task info, no matter how large its fields are.
+func TestLargestTaskInfo(t *testing.T) {
+	c := startCapture(t)
+	program, err := exec.LookPath("true")
+	require.NoError(t, err)
+	code, err := os.ReadFile(program)
+	require.NoError(t, err)
+	open := func(dir int, path string, flags int) int {
+		fd, err := unix.Openat(dir, path, flags|unix.O_CLOEXEC, 0o755)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, unix.Close(fd)) })
+		return fd
+	}
+
+	// no syscall accepts a path of this length, so it takes several to get there
+	cwd := newFileSystem(t)
+	dir := open(unix.AT_FDCWD, cwd, unix.O_DIRECTORY)
+	const maxLen = 4095
+	for maxLen-len(cwd) > 256 {
+		name := strings.Repeat("d", 250)
+		require.NoError(t, unix.Mkdirat(dir, name, 0o755))
+		cwd, dir = cwd+"/"+name, open(dir, name, unix.O_DIRECTORY)
+	}
+	name := strings.Repeat("x", maxLen-len(cwd)-1)
+	out, err := unix.Openat(dir, name, unix.O_CREAT|unix.O_WRONLY|unix.O_CLOEXEC, 0o755)
+	require.NoError(t, err)
+	_, err = unix.Write(out, code)
+	require.NoError(t, err)
+	require.NoError(t, unix.Close(out))
+	exe := open(dir, name, unix.O_RDONLY)
+
+	link := func(fd int) string { return fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), fd) }
+	marker, large := newMarker(), strings.Repeat("a", 100_000)
+	pid, err := syscall.ForkExec(link(exe), []string{"true", marker, large}, &syscall.ProcAttr{
+		Dir: link(dir), Env: []string{"LARGE=" + large}, Files: []uintptr{uintptr(exe), uintptr(exe), uintptr(exe)},
+	})
+	require.NoError(t, err)
+	_, err = syscall.Wait4(pid, nil, 0, nil)
+	require.NoError(t, err)
+
+	rec := c.await(t, "exec", func(rec record) bool {
+		return rec.Type == unix.SYS_EXECVE && len(rec.taskInfo.Args) > 1 && rec.taskInfo.Args[1] == marker
+	})
+	info := rec.taskInfo
+	assert.Equal(t, cwd+"/"+name, info.Exe)
+	assert.Equal(t, cwd, info.Cwd)
+	assert.Len(t, strings.Join(info.Args, "\x00"), 8192)
+	assert.Len(t, strings.Join(info.Envs, "\x00"), 8192)
+	for _, stream := range info.Streams {
+		assert.Equal(t, info.Exe[:1023], stream.Path)
+	}
+	assert.NotZero(t, rec.Flags&ebpf.FlagTruncated)
+	t.Logf("the record has %d bytes", rec.Len)
+}
+
+// The verifier gives up after a million instructions. How many it has to examine differs
+// widely between kernels, so a program that needs a lot here may not load on another one.
+func TestVerifierEffort(t *testing.T) {
+	programs := func() (ids []cebpf.ProgramID) {
+		for id := cebpf.ProgramID(0); ; {
+			next, err := cebpf.ProgramGetNextID(id)
+			if errors.Is(err, os.ErrNotExist) {
+				return ids
+			}
+			require.NoError(t, err)
+			id = next
+			ids = append(ids, id)
+		}
+	}
+	others := programs()
+	startCapture(t)
+
+	for _, id := range programs() {
+		if slices.Contains(others, id) {
+			continue
+		}
+		prog, err := cebpf.NewProgramFromID(id)
+		if errors.Is(err, os.ErrNotExist) {
+			continue // it belonged to somebody else
+		}
+		require.NoError(t, err)
+		info, err := prog.Info()
+		require.NoError(t, prog.Close())
+		require.NoError(t, err)
+		n, ok := info.VerifiedInstructions()
+		assert.True(t, ok)
+		assert.Less(t, n, uint32(100_000), info.Name)
+	}
 }
 
 func TestOnlySelectedSyscallsAreObserved(t *testing.T) {

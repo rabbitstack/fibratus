@@ -6,6 +6,7 @@
 #include <helpers/cred.h>
 #include <helpers/inode.h>
 #include <helpers/path.h>
+#include <helpers/stream.h>
 
 /*
  * task.h -- extract kernel process descriptor information, and append it to a
@@ -197,6 +198,7 @@ arena__store_task_info(struct arena *arena, struct task_struct *task,
   struct exe exe        = {};
   u64 args[2]           = {};
   u64 envs[2]           = {};
+  s32 fd;
 
   if (mm)
   {
@@ -261,6 +263,14 @@ arena__store_task_info(struct arena *arena, struct task_struct *task,
 
   /* === Info 13: exe_flags =============================================== */
   arena__store_u32_param(arena, exe.flags);
+
+  /* === Infos 14 to 16: stdin, stdout, stderr ============================ */
+  for (fd = 0; fd < 3; fd++)
+  {
+    struct file *file = with_inherited ? extract__file(task, fd) : NULL;
+
+    arena__store_stream_params(arena, file);
+  }
 }
 
 #endif /* TASK_H */

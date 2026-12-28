@@ -23,6 +23,7 @@ package ps
 import (
 	"bytes"
 	"fmt"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -65,6 +66,14 @@ func taskRecord(typ uint16, pars ...any) ebpftest.Record {
 			ExeCtime:            uint64(2 * time.Second),
 			ExeMtime:            uint64(time.Second),
 			ExeFlags:            ebpf.ExeFlagWritable | ebpf.ExeFlagMemfd,
+			Streams: [3]ebpftest.Stream{
+				{Mode: unix.S_IFCHR | 0o666, Flags: unix.O_RDWR, Ino: 7, Path: "/dev/null"},
+				{},
+				{
+					Mode: unix.S_IFSOCK | 0o777, Ino: 8, Path: "socket:[8]", Family: unix.AF_INET, Protocol: unix.IPPROTO_TCP,
+					Local: netip.MustParseAddrPort("10.0.0.1:40000"), Remote: netip.MustParseAddrPort("192.0.2.1:4444"),
+				},
+			},
 		},
 	}
 }
@@ -88,18 +97,23 @@ func TestMapperProc(t *testing.T) {
 			}
 			assert.Equal(t, &pstypes.PS{
 				PID: 10, Ppid: 1, Name: "ls", Exe: "/bin/ls", Cwd: "/root", Cmdline: "ls -l a b",
-				Args:                []string{"ls", "-l", "a b"},
-				Envs:                map[string]string{"HOME": "/root", "EMPTY": "", "A": "b=c"},
-				Credentials:         sampleCredentials,
-				PGID:                9,
-				SessionID:           8,
-				TTY:                 "pts/12",
-				LoginUID:            1000,
-				CapEffective:        1 << 21,
-				ExeInode:            pstypes.Inode{Ino: 4711, Dev: 0x100801, Ctime: time.Unix(2, 0), Mtime: time.Unix(1, 0)},
-				IsExeWritable:       true,
-				IsExeMemfd:          true,
-				ExecTime:            executed,
+				Args:          []string{"ls", "-l", "a b"},
+				Envs:          map[string]string{"HOME": "/root", "EMPTY": "", "A": "b=c"},
+				Credentials:   sampleCredentials,
+				PGID:          9,
+				SessionID:     8,
+				TTY:           "pts/12",
+				LoginUID:      1000,
+				CapEffective:  1 << 21,
+				ExeInode:      pstypes.Inode{Ino: 4711, Dev: 0x100801, Ctime: time.Unix(2, 0), Mtime: time.Unix(1, 0)},
+				IsExeWritable: true,
+				IsExeMemfd:    true,
+				ExecTime:      executed,
+				Stdin:         pstypes.StreamInfo{Mode: unix.S_IFCHR | 0o666, Flags: unix.O_RDWR, Ino: 7, Path: "/dev/null"},
+				Stderr: pstypes.StreamInfo{Mode: unix.S_IFSOCK | 0o777, Ino: 8, Path: "socket:[8]", Socket: &pstypes.SocketInfo{
+					Family: unix.AF_INET, Protocol: unix.IPPROTO_TCP,
+					Local: netip.MustParseAddrPort("10.0.0.1:40000"), Remote: netip.MustParseAddrPort("192.0.2.1:4444"),
+				}},
 				ExecID:              5,
 				ParentStartBootTime: 3,
 				StartBootTime:       uint64(time.Second),
@@ -132,6 +146,72 @@ func TestMapperExecutable(t *testing.T) {
 	assert.Equal(t, int64(0), proc(ebpftest.TaskInfo{ExeIno: 1}).ExeInode.Mtime.Unix())
 }
 
+func TestMapperStreams(t *testing.T) {
+	const socket = unix.S_IFSOCK | 0o777
+	addr := netip.MustParseAddrPort
+	tests := map[string]struct {
+		raw  ebpftest.Stream
+		want pstypes.StreamInfo
+	}{
+		"closed": {},
+		"file": {
+			ebpftest.Stream{Mode: unix.S_IFREG | 0o640, Flags: unix.O_WRONLY | unix.O_APPEND | openLargeFile, Ino: 1, Path: "/var/log/app"},
+			pstypes.StreamInfo{Mode: unix.S_IFREG | 0o640, Flags: unix.O_WRONLY | unix.O_APPEND, Ino: 1, Path: "/var/log/app"},
+		},
+		"anonymous inode": {
+			ebpftest.Stream{Mode: 0o600, Path: "anon_inode:[eventfd]"},
+			pstypes.StreamInfo{Mode: 0o600, Path: "anon_inode:[eventfd]"},
+		},
+		"anonymous inode of a recent kernel": {
+			ebpftest.Stream{Mode: unix.S_IFREG | 0o600, Path: "anon_inode:[eventfd]"},
+			pstypes.StreamInfo{Mode: 0o600, Path: "anon_inode:[eventfd]"},
+		},
+		"IPv6": {
+			ebpftest.Stream{Mode: socket, Family: unix.AF_INET6, Protocol: 6, Local: addr("[::1]:1"), Remote: addr("[2001:db8::1]:2")},
+			pstypes.StreamInfo{Mode: socket, Socket: &pstypes.SocketInfo{
+				Family: unix.AF_INET6, Protocol: 6, Local: addr("[::1]:1"), Remote: addr("[2001:db8::1]:2"),
+			}},
+		},
+		"IPv4 peer of an IPv6 socket": {
+			ebpftest.Stream{
+				Mode: socket, Family: unix.AF_INET6, Protocol: 6, Local: addr("[::ffff:10.0.0.1]:1"), Remote: addr("[::ffff:192.0.2.1]:2"),
+			},
+			pstypes.StreamInfo{Mode: socket, Socket: &pstypes.SocketInfo{
+				Family: unix.AF_INET6, Protocol: 6, Local: addr("10.0.0.1:1"), Remote: addr("192.0.2.1:2"),
+			}},
+		},
+		"unconnected": {
+			ebpftest.Stream{Mode: socket, Family: unix.AF_INET, Protocol: 17, Local: addr("0.0.0.0:53"), Remote: addr("0.0.0.0:0")},
+			pstypes.StreamInfo{Mode: socket, Socket: &pstypes.SocketInfo{Family: unix.AF_INET, Protocol: 17, Local: addr("0.0.0.0:53")}},
+		},
+		"unconnected IPv6": {
+			ebpftest.Stream{Mode: socket, Family: unix.AF_INET6, Protocol: 17, Local: addr("[::]:53"), Remote: addr("[::]:0")},
+			pstypes.StreamInfo{Mode: socket, Socket: &pstypes.SocketInfo{Family: unix.AF_INET6, Protocol: 17, Local: addr("[::]:53")}},
+		},
+		"UNIX": {
+			ebpftest.Stream{Mode: socket, Family: unix.AF_UNIX, UnixPath: "/run/systemd/journal/stdout"},
+			pstypes.StreamInfo{Mode: socket, Socket: &pstypes.SocketInfo{Family: unix.AF_UNIX, Path: "/run/systemd/journal/stdout"}},
+		},
+		"other family": {
+			ebpftest.Stream{Mode: socket, Family: unix.AF_NETLINK, Protocol: unix.NETLINK_AUDIT},
+			pstypes.StreamInfo{Mode: socket, Socket: &pstypes.SocketInfo{Family: unix.AF_NETLINK, Protocol: unix.NETLINK_AUDIT}},
+		},
+	}
+	m := NewMapper(ebpf.NewClock())
+	marker := ebpftest.Stream{Mode: unix.S_IFREG, Path: "/behind"}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			rec := taskRecord(uint16(event.Execve))
+			rec.TaskInfo.Streams = [3]ebpftest.Stream{tt.raw, tt.raw, marker}
+			proc, err := m.Proc(rec.Decode(t))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, proc.Stdin)
+			assert.Equal(t, tt.want, proc.Stdout)
+			assert.Equal(t, "/behind", proc.Stderr.Path)
+		})
+	}
+}
+
 func TestTTYName(t *testing.T) {
 	for name, want := range map[string]string{"": "", "tty1": "tty1", "ttyS0": "ttyS0", "pts0": "pts/0", "pts107": "pts/107"} {
 		assert.Equal(t, want, ttyName(name))
@@ -158,6 +238,13 @@ func TestMapperRejectsRecordsWithoutTaskInfo(t *testing.T) {
 
 func FuzzMapperProc(f *testing.F) {
 	f.Add(taskRecord(ebpf.RecordProcess).Encode())
+	sockets := taskRecord(uint16(event.Execve))
+	sockets.TaskInfo.Streams = [3]ebpftest.Stream{
+		{Mode: unix.S_IFSOCK, Family: unix.AF_UNIX, UnixPath: "@name"},
+		{Mode: unix.S_IFSOCK, Family: unix.AF_INET6, Local: netip.MustParseAddrPort("[::1]:1"), Remote: netip.MustParseAddrPort("[::1]:2")},
+		{Mode: unix.S_IFSOCK, Family: unix.AF_NETLINK},
+	}
+	f.Add(sockets.Encode())
 	f.Add(taskRecord(uint16(event.Clone), uint64(unix.SIGCHLD)).Encode())
 	m := NewMapper(ebpf.NewClock())
 	f.Fuzz(func(t *testing.T, b []byte) {
@@ -171,9 +258,12 @@ func FuzzMapperProc(f *testing.F) {
 			return
 		}
 		// the ring buffer reuses the memory of the record
-		want := fmt.Sprintf("%+v", proc)
+		describe := func() string {
+			return fmt.Sprintf("%+v %+v %+v %+v", proc, proc.Stdin.Socket, proc.Stdout.Socket, proc.Stderr.Socket)
+		}
+		want := describe()
 		clear(b)
-		require.Equal(t, want, fmt.Sprintf("%+v", proc))
+		require.Equal(t, want, describe())
 	})
 }
 

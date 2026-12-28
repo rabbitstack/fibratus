@@ -25,6 +25,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -393,6 +394,7 @@ func TestProbeAllEvents(t *testing.T) {
 		{"process groups and sessions", testSessions},
 		{"terminals and logins", testLogin},
 		{"executable files", testExecutable},
+		{"standard streams", testStandardStreams},
 		{"identifiers of a user namespace", testUserNamespace},
 		{"capabilities", testCapabilities},
 		{"seccomp and keyctl", testSeccompAndKeyctl},
@@ -425,6 +427,10 @@ func testRunningProcess(t *testing.T, p *Probe, pid int) {
 	exe.Dev = proc.ExeInode.Dev // stat makes up another one for the files of an overlay
 	assert.Equal(t, exe, proc.ExeInode)
 	assert.Zero(t, proc.ExecTime)
+	for _, stream := range []pstypes.StreamInfo{proc.Stdin, proc.Stdout, proc.Stderr} {
+		assert.Equal(t, "chardev", stream.Type())
+		assert.Equal(t, os.DevNull, stream.Path)
+	}
 	assert.Equal(t, "root", proc.Username)
 	assert.WithinDuration(t, time.Now(), proc.StartTime, time.Hour)
 	require.NotNil(t, proc.Parent, "parent is not linked")
@@ -1485,6 +1491,58 @@ os.execve(fd, ["payload", "-c", ""], {})
 	assert.Equal(t, "/memfd:payload", proc.Exe)
 	assert.True(t, proc.IsExeMemfd)
 	assert.True(t, proc.IsExeWritable, "the owner is free to change the permissions")
+}
+
+// A reverse shell gets a connection in place of the terminal. The streams of a process are
+// those it was started with, no matter where it has redirected them since.
+func testStandardStreams(t *testing.T, p *Probe, c *eventCollector) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer l.Close()
+	cmd, _ := startPython(t, `
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
+for fd in range(3): os.dup2(s.fileno(), fd)
+os.execlp("sh", "sh", "-c", "(exit 0); exec >/dev/null; echo ready >&2; read line")
+`, strconv.Itoa(l.Addr().(*net.TCPAddr).Port))
+	conn, err := l.Accept()
+	require.NoError(t, err)
+	defer conn.Close()
+	ready := make([]byte, 5)
+	_, err = io.ReadFull(conn, ready)
+	require.NoError(t, err)
+	assert.Equal(t, "ready", string(ready))
+
+	want := &pstypes.SocketInfo{
+		Family: unix.AF_INET, Protocol: unix.IPPROTO_TCP,
+		Local: conn.RemoteAddr().(*net.TCPAddr).AddrPort(), Remote: conn.LocalAddr().(*net.TCPAddr).AddrPort(),
+	}
+	shell := await(t, c, "shell", func(evt *event.Event) bool {
+		return of(event.Execve, cmd.Process.Pid)(evt) && evt.PS.Name == "sh"
+	}).PS
+	for _, stream := range []pstypes.StreamInfo{shell.Stdin, shell.Stdout, shell.Stderr} {
+		assert.Equal(t, "socket", stream.Type())
+		assert.Equal(t, fmt.Sprintf("socket:[%d]", stream.Ino), stream.Path)
+		assert.Equal(t, uint32(unix.O_RDWR), stream.Flags&unix.O_ACCMODE)
+		assert.Equal(t, want, stream.Socket)
+	}
+	child := await(t, c, "subshell", func(evt *event.Event) bool {
+		return evt.Type == event.Exit && evt.PS.Ppid == shell.PID && evt.PS.ExecID == shell.ExecID
+	}).PS
+	assert.Equal(t, shell.Stdin, child.Stdin)
+
+	assert.Equal(t, shell.Stdout, find(t, p, cmd.Process.Pid).Stdout)
+	running := scanFor(t, p, cmd.Process.Pid)
+	assert.Equal(t, shell.Stdin, running.Stdin)
+	assert.Equal(t, os.DevNull, running.Stdout.Path)
+
+	pid := runPython(t, `
+os.set_inheritable(0, False)
+os.execl(sys.executable, "python", "-c", "")
+`)
+	events := eventsOf(t, c, pid, event.Execve)
+	proc := events[len(events)-1].PS
+	assert.Zero(t, proc.Stdin, "the kernel has closed it")
+	assert.Equal(t, os.DevNull, proc.Stdout.Path)
 }
 
 // Root in a container is somebody else on the host. If the kernel can't translate an

@@ -53,6 +53,9 @@ func observed(proc *pstypes.PS) *pstypes.PS {
 	proc.ExecTime = time.Unix(30, 0)
 	proc.ExeInode = pstypes.Inode{Ino: 4711, Dev: 0x801, Ctime: time.Unix(20, 0), Mtime: time.Unix(10, 0)}
 	proc.IsExeWritable, proc.IsExeMemfd = true, true
+	proc.Stdin = pstypes.StreamInfo{Mode: 0o100644, Path: "/in"}
+	proc.Stdout = pstypes.StreamInfo{Mode: 0o010600, Path: "pipe:[1]"}
+	proc.Stderr = pstypes.StreamInfo{Mode: 0o140777, Path: "socket:[2]", Socket: &pstypes.SocketInfo{Path: "/run/err"}}
 	return proc
 }
 
@@ -133,6 +136,7 @@ func TestForkOfUnknownProgram(t *testing.T) {
 			assert.Equal(t, "/bin/nc", child.Cmdline)
 			assert.Empty(t, child.Envs)
 			assert.Empty(t, child.ExeInode)
+			assert.Empty(t, child.Stdin)
 			assert.Empty(t, child.Mmaps)
 
 			parent := child.Parent
@@ -652,12 +656,13 @@ func TestMerge(t *testing.T) {
 			}(),
 			want: newProc(10, 1, 5, 3, "/bin/app"),
 		},
-		"program changed the environment and the file": {
+		"program changed the environment, the file and the streams": {
 			known: observed(newProc(10, 1, 5, 3, "/bin/app")),
 			found: func() *pstypes.PS {
 				proc := newProc(10, 1, 5, 3, "/bin/app")
 				proc.Envs = map[string]string{"HOME": "/innocent"}
 				proc.ExeInode = pstypes.Inode{Ino: 4711, Dev: 0x801, Ctime: time.Unix(40, 0), Mtime: time.Unix(40, 0)}
+				proc.Stdin = pstypes.StreamInfo{Mode: 0o100644, Path: "/redirected"}
 				return proc
 			}(),
 			want: observed(newProc(10, 1, 5, 3, "/bin/app")),

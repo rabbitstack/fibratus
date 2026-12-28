@@ -22,6 +22,7 @@ package ps
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -81,6 +82,7 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 	flags := cur.U32()
 	proc.IsExeWritable = flags&ebpf.ExeFlagWritable != 0
 	proc.IsExeMemfd = flags&ebpf.ExeFlagMemfd != 0
+	proc.Stdin, proc.Stdout, proc.Stderr = stream(cur), stream(cur), stream(cur)
 	if err := cur.Err(); err != nil {
 		return nil, fmt.Errorf("decoding task info of process %d: %w", r.Header.PID, err)
 	}
@@ -168,6 +170,52 @@ func inode(ino uint64, dev uint32, ctime, mtime uint64) pstypes.Inode {
 		Ctime: time.Unix(0, int64(ctime)),
 		Mtime: time.Unix(0, int64(mtime)),
 	}
+}
+
+// openLargeFile is O_LARGEFILE, which the kernel adds to whatever a 64-bit program opens.
+const openLargeFile = 0x8000
+
+// stream reads what a standard stream is connected to.
+func stream(cur *event.Cursor) pstypes.StreamInfo {
+	mode := uint32(cur.U16())
+	if mode == 0 {
+		return pstypes.StreamInfo{}
+	}
+	s := pstypes.StreamInfo{Mode: mode, Flags: cur.U32() &^ openLargeFile, Ino: cur.U64(), Path: cur.Str(), Socket: socket(cur)}
+	if strings.HasPrefix(s.Path, "anon_inode:") {
+		// Since kernel 6.16, they claim to be regular files, but userspace doesn't get
+		// to see that.
+		s.Mode &^= unix.S_IFMT
+	}
+	return s
+}
+
+// socket reads the ends of a socket. The result is nil if there is none.
+func socket(cur *event.Cursor) *pstypes.SocketInfo {
+	family := cur.U16()
+	if family == 0 {
+		return nil
+	}
+	sock := &pstypes.SocketInfo{Family: family, Protocol: cur.U16()}
+	switch family {
+	case unix.AF_UNIX:
+		sock.Path = cur.Str()
+	case unix.AF_INET:
+		sock.Local, sock.Remote = addrPort(cur, 4), addrPort(cur, 4)
+	case unix.AF_INET6:
+		sock.Local, sock.Remote = addrPort(cur, 16), addrPort(cur, 16)
+	}
+	if sock.Remote.Port() == 0 && sock.Remote.Addr().IsUnspecified() {
+		sock.Remote = netip.AddrPort{}
+	}
+	return sock
+}
+
+// addrPort reads an address of the given size and a port. The IPv4 addresses that an IPv6
+// socket deals with look the same as the ones of an IPv4 socket.
+func addrPort(cur *event.Cursor, size uint16) netip.AddrPort {
+	addr, _ := netip.AddrFromSlice(cur.Bytes(size))
+	return netip.AddrPortFrom(addr.Unmap(), cur.U16())
 }
 
 // envs indexes the environment variables by name. The first definition wins if

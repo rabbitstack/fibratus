@@ -21,9 +21,10 @@
 #define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
 
 /*
- * Callbacks must be static, thus every source that includes one ends up with a
- * copy. The Go loader rejects duplicate names in the linked object, so the
- * directory and the name of the source, set by the Makefile, are appended.
+ * Every source ends up with a copy of the static functions it includes, unless
+ * they are inlined. Callbacks never are. The Go loader rejects duplicate names
+ * in the linked object, so the directory and the name of the source, set by
+ * the Makefile, are appended.
  */
 #ifndef BPF_UNIT
 #define BPF_UNIT unit

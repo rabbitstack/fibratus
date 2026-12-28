@@ -25,12 +25,14 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
+	"net/netip"
 	"path"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/util/va"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -92,6 +94,12 @@ type PS struct {
 	// IsExeMemfd reports whether the executable only exists in memory, because it was
 	// created by memfd_create.
 	IsExeMemfd bool `json:"is_exe_memfd"`
+
+	// Stdin, Stdout and Stderr are what the standard streams were connected to when the
+	// program was executed. A program may redirect them afterwards.
+	Stdin  StreamInfo `json:"stdin"`
+	Stdout StreamInfo `json:"stdout"`
+	Stderr StreamInfo `json:"stderr"`
 
 	// StartTime is the wall-clock time when the process started.
 	StartTime time.Time `json:"started"`
@@ -176,6 +184,59 @@ type Inode struct {
 	Ctime time.Time `json:"ctime"`
 	// Mtime is when the content of the file has last changed.
 	Mtime time.Time `json:"mtime"`
+}
+
+// StreamInfo is what a standard stream is connected to. The zero value stands for a
+// stream that is closed or unknown.
+type StreamInfo struct {
+	// Mode consists of the file type and the permissions.
+	Mode uint32 `json:"mode"`
+	// Flags are the flags the file was opened with, such as O_APPEND.
+	Flags uint32 `json:"flags"`
+	// Ino is the inode number.
+	Ino uint64 `json:"ino"`
+	// Path is the path of the file. Whatever has no place in the file system is named in
+	// the same way as in /proc, such as pipe:[4711]. Long paths are cut.
+	Path string `json:"path"`
+	// Socket is nil unless the stream is a socket.
+	Socket *SocketInfo `json:"socket"`
+}
+
+// SocketInfo describes the ends of a socket.
+type SocketInfo struct {
+	// Family is the address family, such as AF_INET.
+	Family uint16 `json:"family"`
+	// Protocol is the protocol within the family, such as IPPROTO_TCP.
+	Protocol uint16 `json:"protocol"`
+	// Local and Remote are the addresses of an IP socket. The remote one is the zero value
+	// if the socket isn't connected.
+	Local  netip.AddrPort `json:"local"`
+	Remote netip.AddrPort `json:"remote"`
+	// Path is the name of a UNIX socket, or the one of its peer if it has none itself.
+	Path string `json:"path"`
+}
+
+// Type returns the kind of file the stream is connected to. It is empty if the stream is
+// closed or unknown.
+func (s StreamInfo) Type() string {
+	switch s.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+		return "file"
+	case unix.S_IFDIR:
+		return "directory"
+	case unix.S_IFIFO:
+		return "pipe"
+	case unix.S_IFSOCK:
+		return "socket"
+	case unix.S_IFCHR:
+		return "chardev"
+	case unix.S_IFBLK:
+		return "blockdev"
+	}
+	if s.Mode != 0 {
+		return "anon_inode"
+	}
+	return ""
 }
 
 // Credentials are the user and group identifiers of a process. The real ones tell who

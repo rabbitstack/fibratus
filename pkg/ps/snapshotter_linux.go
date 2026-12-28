@@ -360,6 +360,7 @@ func keepProgram(proc, known *pstypes.PS) {
 	proc.Envs = known.Envs
 	proc.ExecTime, proc.ExeInode = known.ExecTime, known.ExeInode
 	proc.IsExeWritable, proc.IsExeMemfd = known.IsExeWritable, known.IsExeMemfd
+	proc.Stdin, proc.Stdout, proc.Stderr = known.Stdin, known.Stdout, known.Stderr
 }
 
 // link connects the process with its parent, unless it already is.

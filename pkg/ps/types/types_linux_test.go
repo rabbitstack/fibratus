@@ -26,6 +26,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func TestPSUUID(t *testing.T) {
@@ -120,6 +121,21 @@ func TestSetSession(t *testing.T) {
 	ps.SetSession(10, 10)
 	assert.Equal(t, uint32(10), ps.SessionID)
 	assert.Empty(t, ps.TTY)
+}
+
+func TestStreamType(t *testing.T) {
+	for mode, want := range map[uint32]string{
+		0:                     "",
+		unix.S_IFREG | 0o644:  "file",
+		unix.S_IFDIR | 0o755:  "directory",
+		unix.S_IFIFO | 0o600:  "pipe",
+		unix.S_IFSOCK | 0o777: "socket",
+		unix.S_IFCHR | 0o666:  "chardev",
+		unix.S_IFBLK | 0o660:  "blockdev",
+		0o600:                 "anon_inode",
+	} {
+		assert.Equal(t, want, StreamInfo{Mode: mode}.Type())
+	}
 }
 
 func TestThreads(t *testing.T) {

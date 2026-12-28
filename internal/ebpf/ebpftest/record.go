@@ -22,6 +22,7 @@ package ebpftest
 import (
 	"encoding/binary"
 	"fmt"
+	"net/netip"
 	"testing"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
@@ -58,6 +59,77 @@ type TaskInfo struct {
 	ExeCtime uint64
 	ExeMtime uint64
 	ExeFlags uint32
+	// Streams are the standard input, output and error.
+	Streams [3]Stream
+}
+
+// The address families whose sockets have an address. This package has to build on all
+// platforms, which number them differently.
+const (
+	afUnix  = 1
+	afInet  = 2
+	afInet6 = 10
+)
+
+// Stream describes what a standard stream is connected to. The mode is zero if the stream
+// is closed, and the family is zero unless it is a socket.
+type Stream struct {
+	Mode             uint16
+	Flags            uint32
+	Ino              uint64
+	Path             string
+	Family, Protocol uint16
+	UnixPath         string
+	Local, Remote    netip.AddrPort
+}
+
+// params returns the fields that are encoded.
+func (s Stream) params() []any {
+	pars := []any{s.Mode}
+	if s.Mode == 0 {
+		return pars
+	}
+	pars = append(pars, s.Flags, s.Ino, s.Path, s.Family)
+	switch s.Family {
+	case 0:
+		return pars
+	case afUnix:
+		return append(pars, s.Protocol, s.UnixPath)
+	case afInet, afInet6:
+		return append(pars, s.Protocol, s.Local.Addr().AsSlice(), s.Local.Port(), s.Remote.Addr().AsSlice(), s.Remote.Port())
+	default:
+		return append(pars, s.Protocol)
+	}
+}
+
+func decodeStream(r *ebpf.EventRecord, off uint16) (Stream, uint16) {
+	s := Stream{Mode: r.ReadUint16(off)}
+	off += 2
+	if s.Mode == 0 {
+		return s, off
+	}
+	s.Flags = r.ReadUint32(off)
+	s.Ino = r.ReadUint64(off + 4)
+	s.Path, off = r.ReadString(off + 12)
+	s.Family = r.ReadUint16(off)
+	off += 2
+	if s.Family == 0 {
+		return s, off
+	}
+	s.Protocol = r.ReadUint16(off)
+	off += 2
+	size := map[uint16]uint16{afInet: 4, afInet6: 16}[s.Family]
+	switch {
+	case s.Family == afUnix:
+		s.UnixPath, off = r.ReadString(off)
+	case size != 0:
+		for _, addr := range []*netip.AddrPort{&s.Local, &s.Remote} {
+			ip, _ := netip.AddrFromSlice(r.ReadBytes(off, size))
+			*addr = netip.AddrPortFrom(ip, r.ReadUint16(off+size))
+			off += size + 2
+		}
+	}
+	return s, off
 }
 
 // DecodeTaskInfo reads the task info the record carries. It is the inverse of
@@ -78,6 +150,10 @@ func DecodeTaskInfo(r *ebpf.EventRecord) TaskInfo {
 	info.ExeCtime = r.ReadUint64(off + 12)
 	info.ExeMtime = r.ReadUint64(off + 20)
 	info.ExeFlags = r.ReadUint32(off + 28)
+	off += 32
+	for i := range info.Streams {
+		info.Streams[i], off = decodeStream(r, off)
+	}
 	return info
 }
 
@@ -128,6 +204,9 @@ func (r Record) Encode() []byte {
 		le.PutUint16(b[30:], uint16(len(b)))
 		b = appendParams(b, info.Exe, Strs(info.Args), info.Cwd, info.CapEffective, info.ParentStartBootTime,
 			info.TTY, info.LoginUID, Strs(info.Envs), info.ExeIno, info.ExeDev, info.ExeCtime, info.ExeMtime, info.ExeFlags)
+		for _, s := range info.Streams {
+			b = appendParams(b, s.params()...)
+		}
 	}
 
 	le.PutUint16(b[28:], uint16(len(b)))

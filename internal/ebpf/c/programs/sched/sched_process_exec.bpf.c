@@ -22,11 +22,9 @@ int BPF_PROG(sched_process_exec, struct task_struct *p, pid_t old_pid,
   preempt__guard();
   struct task_struct *task = bpf_get_current_task_btf();
   struct pt_regs *regs     = (struct pt_regs *)bpf_task_pt_regs(task);
-  u32 nr                   = syscall__native_nr(task, regs);
   struct arena *arena;
+  u32 nr;
 
-  if (nr != NR_EXECVEAT)
-    nr = NR_EXECVE;
   maps__unfilter(task->tgid);
 
   arena = arena__get(EVT_EXECVE);
@@ -36,6 +34,10 @@ int BPF_PROG(sched_process_exec, struct task_struct *p, pid_t old_pid,
   /* === Parameter 1: exe, parameter 2: cmdline ============================ */
   arena__store_task_info(arena, task, task, task->real_parent, true, false);
 
+  /* read last, or the verifier examines all of the above once per number */
+  nr = syscall__native_nr(task, regs);
+  if (nr != NR_EXECVEAT)
+    nr = NR_EXECVE;
   arena__submit_event(arena, task, EVT_EXECVE, nr, 0);
   return 0;
 }
