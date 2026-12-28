@@ -352,7 +352,8 @@ func (m *Manager) close() error {
 
 // RunProgram runs the function of a probe once and waits for its return. The
 // function sees the calling process as the current task. It must be in the
-// syscall section, as all others only run when their hook is hit.
+// syscall section, as all others only run when their hook is hit. In the case of
+// a fentry program, the kernel hits the functions it has for such tests instead.
 func (m *Manager) RunProgram(id ProbeIdentificationPair) error {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

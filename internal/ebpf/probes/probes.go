@@ -61,6 +61,7 @@ func All() []*ebpf.Probe {
 	return slices.Concat(
 		dispatcherProbes(),
 		iteratorProbes(),
+		selfTestProbes(),
 		acceptProbes(),
 		bindProbes(),
 		bpfProbes(),
@@ -163,10 +164,10 @@ func selectorsOf(eventTypes ...uint16) []ebpf.ProbesSelector {
 }
 
 // lifecycleSelectors returns the selectors of the probes the process state
-// depends on.
+// depends on, and of the one that tells whether the kernel runs the hooks.
 func lifecycleSelectors() []ebpf.ProbesSelector {
 	return append([]ebpf.ProbesSelector{
-		allOf(syscallExitDispatcher, TaskIterator.EBPFFuncName),
+		allOf(syscallExitDispatcher, TaskIterator.EBPFFuncName, SelfTest.EBPFFuncName),
 		allOf("sched_process_fork", "sched_process_exec", "sched_process_exit"),
 	}, chdirSelectors()...)
 }

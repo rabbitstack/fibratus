@@ -42,6 +42,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -245,6 +246,21 @@ func TestCloseRightAfterStartingPipeline(t *testing.T) {
 			t.Fatal("Close hangs")
 		}
 	}
+}
+
+// The kernel may stop and start to run the hooks at any time. Each change is logged once.
+func TestVerifyHooks(t *testing.T) {
+	p, _ := newTestProbe(t, testConfig())
+	messages := logtest.NewGlobal()
+	for _, tt := range []struct {
+		selfTests, silent uint64
+		messages          int
+	}{{1, 0, 0}, {2, 0, 0}, {2, 1, 1}, {2, 2, 1}, {3, 2, 2}, {5, 2, 2}, {5, 3, 3}} {
+		p.verifyHooks(tt.selfTests)
+		assert.Equal(t, tt.silent, p.stats.Stream.HooksSilent.Load())
+		assert.Len(t, messages.AllEntries(), tt.messages)
+	}
+	assert.Contains(t, messages.LastEntry().Message, "kernel.ftrace_enabled=")
 }
 
 func TestEnabledTypes(t *testing.T) {

@@ -752,6 +752,19 @@ func TestVerifierEffort(t *testing.T) {
 	}
 }
 
+// Other sensors on the machine make the counter grow too.
+func TestSelfTest(t *testing.T) {
+	c := startCapture(t)
+	var runs uint64
+	for range 3 {
+		require.NoError(t, c.manager.RunProgram(SelfTest))
+		stats, err := c.manager.Stats()
+		require.NoError(t, err)
+		assert.Greater(t, stats.SelfTests, runs)
+		runs = stats.SelfTests
+	}
+}
+
 func TestOnlySelectedSyscallsAreObserved(t *testing.T) {
 	c := startCapture(t, unix.SYS_MEMFD_CREATE)
 

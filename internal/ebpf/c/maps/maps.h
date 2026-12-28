@@ -254,14 +254,16 @@ static __always_inline struct arena *maps__get_arena(u32 slot)
 /* == statistics ========================================================= */
 
 /*
- * Counters of the records that didn't make it. Every CPU has its own, and
- * userspace adds them up. Mirror every change in internal/ebpf/stats.go.
+ * The first counters are about the records that didn't make it. Every CPU has
+ * its own, and userspace adds them up. Mirror every change in
+ * internal/ebpf/stats.go.
  */
 struct stats
 {
   u64 ringbuf_full; /* the ring buffer was full */
   u64 arena_busy;   /* no arena was available */
   u64 state_lost;   /* how many of these the process state depends on */
+  u64 selftests;    /* runs of the self-test */
 };
 
 struct
@@ -294,6 +296,15 @@ static __always_inline void stats__arena_busy(enum event_type type)
   s->arena_busy++;
   if (is_state_event(type))
     s->state_lost++;
+}
+
+static __always_inline void stats__selftest(void)
+{
+  u32 key         = 0;
+  struct stats *s = bpf_map_lookup_elem(&stats, &key);
+
+  if (s)
+    s->selftests++;
 }
 
 /* == syscall table ====================================================== */

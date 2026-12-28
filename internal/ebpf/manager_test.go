@@ -184,6 +184,7 @@ func TestLayoutMatchesObject(t *testing.T) {
 		"ringbuf_full": uint32(unsafe.Offsetof(counters{}.RingbufFull)),
 		"arena_busy":   uint32(unsafe.Offsetof(counters{}.ArenaBusy)),
 		"state_lost":   uint32(unsafe.Offsetof(counters{}.StateLost)),
+		"selftests":    uint32(unsafe.Offsetof(counters{}.SelfTests)),
 	}, stats)
 	assert.Contains(t, spec.Maps, statsMap)
 
