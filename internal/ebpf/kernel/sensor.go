@@ -40,12 +40,19 @@ const (
 // until the sensor was identified.
 var sensorPID atomic.Uint32
 
+// PIDNamespace returns the inode number of the PID namespace the sensor runs in, or zero
+// if it can't be told.
+func PIDNamespace() uint32 {
+	var ns unix.Stat_t
+	if err := unix.Stat("/proc/self/ns/pid", &ns); err != nil {
+		return 0
+	}
+	return uint32(ns.Ino)
+}
+
 // InInitialPIDNamespace reports whether the sensor runs in the initial PID namespace.
 // In there, it knows the processes by the identifiers that the kernel reports.
-func InInitialPIDNamespace() bool {
-	var ns unix.Stat_t
-	return unix.Stat("/proc/self/ns/pid", &ns) == nil && ns.Ino == initialPIDNamespace
-}
+func InInitialPIDNamespace() bool { return PIDNamespace() == initialPIDNamespace }
 
 // InUserNamespace reports whether the sensor runs in another user namespace than the
 // initial one. In there, its capabilities don't count for the kernel as a whole.

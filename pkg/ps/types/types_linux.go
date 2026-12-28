@@ -143,8 +143,13 @@ type PS struct {
 	// CapEffective is the effective capability set as of the last fork or exec.
 	CapEffective uint64 `json:"cap_effective"`
 
-	// Username is the name of the real user. The snapshotter looks it up.
+	// Username is the name of the real user. The snapshotter looks it up. It is empty if
+	// the user has no account on the host, which goes for all users of containers but root.
 	Username string `json:"username"`
+
+	// InContainer reports whether the process runs in a container other than the one of
+	// the sensor. Its user identifiers mean something else than they do on the host.
+	InContainer bool `json:"-"`
 
 	// Envs contains process environment variables indexed by name.
 	Envs map[string]string `json:"envs"`

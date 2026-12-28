@@ -535,6 +535,30 @@ func TestSetCredentials(t *testing.T) {
 	assert.Equal(t, "root", proc.Username, "a state that was handed out never changes")
 }
 
+func TestUsersOfContainer(t *testing.T) {
+	s := NewSnapshotter().(*snapshotter)
+	s.users = &UserResolver{users: map[uint32]string{0: "root", 1000: "alice"}, refreshed: time.Now()}
+	runtime := newProc(10, 1, 1, 5, "/bin/runc")
+	runtime.Credentials.RealUID = 1000
+	s.Put(runtime)
+	assert.Equal(t, "alice", find(t, s, 10).Username)
+
+	child := childOf(runtime, 11, 2, 5, "/bin/runc")
+	child.Credentials.RealUID, child.InContainer = 1000, true
+	s.Fork(child)
+	assert.Empty(t, find(t, s, 11).Username)
+	root := find(t, s, 11).Clone()
+	root.SetCredentials(pstypes.Credentials{})
+	s.Put(root)
+	assert.Equal(t, "root", find(t, s, 11).Username)
+
+	// the process has moved into the container without executing another program
+	found := at(150, newProc(10, 1, 1, 5, "/bin/runc"))
+	found.Credentials.RealUID, found.InContainer = 1000, true
+	s.Merge(newScan(100, 200, found))
+	assert.Empty(t, find(t, s, 10).Username)
+}
+
 // The oldest shell stands for the login, no matter how much of the ancestry is learned
 // from events and how much from a scan.
 func TestLoginShellOfDescendants(t *testing.T) {

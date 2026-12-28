@@ -176,7 +176,7 @@ func (s *snapshotter) creatorOf(child *pstypes.PS) *pstypes.PS {
 	creator := child.Clone()
 	creator.PID, creator.StartBootTime = id.PID, id.StartBootTime
 	creator.StartTime = child.StartTime.Add(-time.Duration(child.StartBootTime - id.StartBootTime))
-	creator.Username = s.users.GetUser(creator.Credentials.RealUID)
+	creator.Username = s.username(creator)
 	creator.Threads = known.Threads
 	keepParent(creator, known)
 	return creator
@@ -316,7 +316,7 @@ func reconcile(known, found *pstypes.PS) *pstypes.PS {
 		proc.Threads.Assign(found.Threads)
 		proc.SetCredentials(found.Credentials)
 		proc.SetSession(found.PGID, found.SessionID)
-		proc.TTY, proc.LoginUID = found.TTY, found.LoginUID
+		proc.TTY, proc.LoginUID, proc.InContainer = found.TTY, found.LoginUID, found.InContainer
 		if known.ExeInode.Ino == 0 {
 			keepProgram(proc, found) // the execution was missed
 		}
@@ -376,7 +376,7 @@ func (s *snapshotter) store(proc *pstypes.PS) {
 	if proc.Threads == nil {
 		proc.Threads = pstypes.NewThreads()
 	}
-	proc.Username = s.users.GetUser(proc.Credentials.RealUID)
+	proc.Username = s.username(proc)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -389,6 +389,16 @@ func (s *snapshotter) store(proc *pstypes.PS) {
 		s.replaced.add(identityOf(former), former)
 	}
 	s.procs[proc.PID] = proc
+}
+
+// username returns the name of the real user. Only the accounts of the host are known, and
+// none of them but root is behind the same identifier in a container.
+func (s *snapshotter) username(proc *pstypes.PS) string {
+	uid := proc.Credentials.RealUID
+	if proc.InContainer && uid != 0 {
+		return ""
+	}
+	return s.users.GetUser(uid)
 }
 
 // isGone reports whether the process has exited recently or a younger one goes by

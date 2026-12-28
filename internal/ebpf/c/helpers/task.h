@@ -135,6 +135,34 @@ static __always_inline u32 extract__loginuid(struct task_struct *task)
   return task->loginuid.val;
 }
 
+/* The file system that the root directory of the task is on. */
+static __always_inline const struct dentry *
+extract__root(const struct task_struct *task)
+{
+  return BPF_CORE_READ(task, fs, root.mnt, mnt_root);
+}
+
+/*
+ * The number of the PID namespace if the task runs in a container, or zero.
+ * The users of a container are not the ones of the host, although they share
+ * the identifiers. A service that merely can't see the other processes doesn't
+ * count, because it runs on the file system of the host. Neither does a task
+ * in a user namespace, whose users the kernel knows by who they are outside.
+ */
+static __always_inline u32 extract__container(struct task_struct *task)
+{
+  const struct pid *pid          = BPF_CORE_READ(task, thread_pid);
+  const u32 level                = task->thread_pid->level;
+  const struct upid *outside     = extract__upid(pid, 0);
+  const struct upid *inside      = extract__upid(pid, level);
+  const struct task_struct *init = BPF_CORE_READ(outside, ns, child_reaper);
+
+  if (!level || task->cred->user_ns->level
+      || extract__root(task) == extract__root(init))
+    return 0;
+  return BPF_CORE_READ(inside, ns, ns.inum);
+}
+
 /* What the task info tells about the executable apart from its path. */
 struct exe
 {
@@ -264,7 +292,10 @@ arena__store_task_info(struct arena *arena, struct task_struct *task,
   /* === Info 13: exe_flags =============================================== */
   arena__store_u32_param(arena, exe.flags);
 
-  /* === Infos 14 to 16: stdin, stdout, stderr ============================ */
+  /* === Info 14: container =============================================== */
+  arena__store_u32_param(arena, extract__container(task));
+
+  /* === Infos 15 to 17: stdin, stdout, stderr ============================ */
   for (fd = 0; fd < 3; fd++)
   {
     struct file *file = with_inherited ? extract__file(task, fd) : NULL;

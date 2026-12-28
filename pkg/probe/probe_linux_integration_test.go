@@ -29,6 +29,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -434,6 +435,7 @@ func TestProbeAllEvents(t *testing.T) {
 		{"executable files", testExecutable},
 		{"standard streams", testStandardStreams},
 		{"identifiers of a user namespace", testUserNamespace},
+		{"users of a container", testUsersOfContainer},
 		{"capabilities", testCapabilities},
 		{"seccomp and keyctl", testSeccompAndKeyctl},
 		{"eBPF objects", testBPFObjects},
@@ -1653,6 +1655,82 @@ assert os.waitpid(child, 0)[1] == 0
 	assert.Equal(t, []string{
 		"chown 1003 2004 0", "chown 20 4 -22", "setgid 2000 2000 2000 0", "setuid 1005 1005 1005 0", "setuid 20 20 20 -22",
 	}, got)
+}
+
+// A container has a PID namespace and a root file system of its own. The accounts of the
+// host don't apply to it, unless its users are the ones of a user namespace.
+func testUsersOfContainer(t *testing.T, _ *Probe, c *eventCollector) {
+	daemon, err := user.LookupId("1")
+	require.NoError(t, err)
+
+	const newUser, newPID = syscall.CLONE_NEWUSER, syscall.CLONE_NEWPID
+	tests := []struct {
+		name      string
+		flags     int
+		otherRoot bool
+		uid       int
+		want      string
+	}{
+		{"service", 0, false, 1, daemon.Username},
+		{"service with another root directory", 0, true, 1, daemon.Username},
+		{"service that can't see the others", newPID, false, 1, daemon.Username},
+		{"container", newPID, true, 1, ""},
+		{"root of a container", newPID, true, 0, "root"},
+		{"container with a user namespace", newPID | newUser, true, 1, daemon.Username},
+	}
+	dir := t.TempDir()
+	args := []string{dir}
+	for _, tt := range tests {
+		args = append(args, fmt.Sprintf("%d %t %d", tt.flags, tt.otherRoot, tt.uid))
+	}
+
+	// the innermost process of each test exits with a status of its own
+	runPython(t, `
+root = sys.argv[1]
+assert libc.unshare(0x20000) == 0                       # CLONE_NEWNS
+assert libc.mount(b"none", b"/", None, ctypes.c_ulong(0x44000), None) == 0 # MS_REC | MS_PRIVATE
+assert libc.mount(b"none", root.encode(), b"tmpfs", ctypes.c_ulong(0), None) == 0
+def in_child(fn):
+    child = os.fork()
+    if child == 0:
+        fn()
+        os._exit(0)
+    os.waitpid(child, 0)
+def map_users(pid, uid):
+    ns = "/proc/%d/ns/user"
+    while os.readlink(ns % pid) == os.readlink(ns % os.getpid()): time.sleep(0.001)
+    with open("/proc/%d/uid_map" % pid, "w") as f: f.write("0 %d 1" % uid)
+def start(flags, other_root, uid, status):
+    if flags & 0x10000000:                              # CLONE_NEWUSER
+        self, mapper = os.getpid(), os.fork()
+        if mapper == 0:
+            map_users(self, uid)
+            os._exit(0)
+        assert libc.unshare(0x10000000) == 0
+        os.waitpid(mapper, 0)
+        uid = 0
+    assert libc.unshare(flags & 0x20000000) == 0        # CLONE_NEWPID
+    def init():
+        if other_root: os.chroot(root)
+        os.setuid(uid)
+        in_child(lambda: os._exit(status))
+    in_child(init)
+for i, arg in enumerate(sys.argv[2:]):
+    flags, other_root, uid = arg.split()
+    in_child(lambda: start(int(flags), other_root == "true", int(uid), 100 + i))
+`, args...)
+
+	for i, tt := range tests {
+		exit := await(t, c, tt.name, func(evt *event.Event) bool {
+			return evt.Type == event.Exit && slices.Contains(evt.PS.Args, dir) &&
+				evt.Params.GetInt64ByName(params.ExitStatus) == int64(100+i)<<8
+		})
+		if tt.name == "service that can't see the others" && !kernel.InInitialPIDNamespace() {
+			continue // the root directory of the test is not the one of the host
+		}
+		assert.Equal(t, uint32(tt.uid), exit.PS.Credentials.RealUID, tt.name)
+		assert.Equal(t, tt.want, exit.PS.Username, tt.name)
+	}
 }
 
 func testCapabilities(t *testing.T, _ *Probe, c *eventCollector) {

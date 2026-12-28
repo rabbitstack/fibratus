@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
+	"github.com/rabbitstack/fibratus/internal/ebpf/kernel"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
@@ -39,10 +40,14 @@ import (
 // for concurrent use.
 type Mapper struct {
 	clock *ebpf.Clock
+	// pidNamespace is the one of the sensor
+	pidNamespace uint32
 }
 
 // NewMapper creates a mapper that converts kernel timestamps with the clock.
-func NewMapper(clock *ebpf.Clock) *Mapper { return &Mapper{clock: clock} }
+func NewMapper(clock *ebpf.Clock) *Mapper {
+	return &Mapper{clock: clock, pidNamespace: kernel.PIDNamespace()}
+}
 
 // Proc builds the process state from a record that carries the task info. That is
 // the case when a process is created, executes a program or is visited by the task
@@ -82,6 +87,8 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 	flags := cur.U32()
 	proc.IsExeWritable = flags&ebpf.ExeFlagWritable != 0
 	proc.IsExeMemfd = flags&ebpf.ExeFlagMemfd != 0
+	container := cur.U32()
+	proc.InContainer = container != 0 && container != m.pidNamespace
 	proc.Stdin, proc.Stdout, proc.Stderr = stream(cur), stream(cur), stream(cur)
 	if err := cur.Err(); err != nil {
 		return nil, fmt.Errorf("decoding task info of process %d: %w", r.Header.PID, err)

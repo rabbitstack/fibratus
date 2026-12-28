@@ -66,6 +66,7 @@ func taskRecord(typ uint16, pars ...any) ebpftest.Record {
 			ExeCtime:            uint64(2 * time.Second),
 			ExeMtime:            uint64(time.Second),
 			ExeFlags:            ebpf.ExeFlagWritable | ebpf.ExeFlagMemfd,
+			Container:           4711,
 			Streams: [3]ebpftest.Stream{
 				{Mode: unix.S_IFCHR | 0o666, Flags: unix.O_RDWR, Ino: 7, Path: "/dev/null"},
 				{},
@@ -108,6 +109,7 @@ func TestMapperProc(t *testing.T) {
 				ExeInode:      pstypes.Inode{Ino: 4711, Dev: 0x100801, Ctime: time.Unix(2, 0), Mtime: time.Unix(1, 0)},
 				IsExeWritable: true,
 				IsExeMemfd:    true,
+				InContainer:   true,
 				ExecTime:      executed,
 				Stdin:         pstypes.StreamInfo{Mode: unix.S_IFCHR | 0o666, Flags: unix.O_RDWR, Ino: 7, Path: "/dev/null"},
 				Stderr: pstypes.StreamInfo{Mode: unix.S_IFSOCK | 0o777, Ino: 8, Path: "socket:[8]", Socket: &pstypes.SocketInfo{
@@ -121,6 +123,18 @@ func TestMapperProc(t *testing.T) {
 				CaptureBootTime:     99,
 			}, proc)
 		})
+	}
+}
+
+// The sensor may run in a container too. The processes next to it aren't strangers.
+func TestMapperContainer(t *testing.T) {
+	m := NewMapper(ebpf.NewClock())
+	for namespace, want := range map[uint32]bool{0: false, m.pidNamespace: false, m.pidNamespace + 1: true} {
+		rec := taskRecord(uint16(event.Execve))
+		rec.TaskInfo.Container = namespace
+		proc, err := m.Proc(rec.Decode(t))
+		require.NoError(t, err)
+		assert.Equal(t, want, proc.InContainer, namespace)
 	}
 }
 

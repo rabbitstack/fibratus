@@ -59,6 +59,9 @@ type TaskInfo struct {
 	ExeCtime uint64
 	ExeMtime uint64
 	ExeFlags uint32
+	// Container is the inode number of the PID namespace if the process runs in a
+	// container.
+	Container uint32
 	// Streams are the standard input, output and error.
 	Streams [3]Stream
 }
@@ -150,7 +153,8 @@ func DecodeTaskInfo(r *ebpf.EventRecord) TaskInfo {
 	info.ExeCtime = r.ReadUint64(off + 12)
 	info.ExeMtime = r.ReadUint64(off + 20)
 	info.ExeFlags = r.ReadUint32(off + 28)
-	off += 32
+	info.Container = r.ReadUint32(off + 32)
+	off += 36
 	for i := range info.Streams {
 		info.Streams[i], off = decodeStream(r, off)
 	}
@@ -203,7 +207,8 @@ func (r Record) Encode() []byte {
 	if info := r.TaskInfo; info != nil {
 		le.PutUint16(b[30:], uint16(len(b)))
 		b = appendParams(b, info.Exe, Strs(info.Args), info.Cwd, info.CapEffective, info.ParentStartBootTime,
-			info.TTY, info.LoginUID, Strs(info.Envs), info.ExeIno, info.ExeDev, info.ExeCtime, info.ExeMtime, info.ExeFlags)
+			info.TTY, info.LoginUID, Strs(info.Envs), info.ExeIno, info.ExeDev, info.ExeCtime, info.ExeMtime, info.ExeFlags,
+			info.Container)
 		for _, s := range info.Streams {
 			b = appendParams(b, s.params()...)
 		}
