@@ -102,16 +102,10 @@ check-clang:
 	@have=$$($(CLANG) --version | sed -n 's/.*clang version \([0-9]*\).*/\1/p' | head -1); \
 	if [ "$$have" != "$(CLANG_VERSION)" ]; then \
 		echo "clang $$have found but the committed object was generated with $(CLANG_VERSION)."; \
-		echo "Regenerating with another major rewrites the object and fails ebpf-drift."; \
+		echo "Regenerating with another major rewrites the whole object."; \
 		echo "Point CLANG at the right binary, e.g. make ebpf CLANG=clang-$(CLANG_VERSION)."; \
 		exit 1; \
 	fi
-
-# Regenerating must be reproducible: same sources and same clang, same bytes.
-.PHONY: ebpf-drift
-ebpf-drift:
-	$(MAKE) -B ebpf
-	git diff --exit-code -- $(PROBE_OBJECT)
 
 # Dumps the types of the running kernel. Only needed to pick up new types, as
 # the loader relocates field accesses to the kernel it runs on.

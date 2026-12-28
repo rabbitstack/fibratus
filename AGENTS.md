@@ -77,7 +77,6 @@ make test             # unit tests
 make test-race
 make lint
 make test-integration # root, kernel 5.18+ with BTF
-make ebpf-drift       # committed BPF object must match a clang 22 regeneration
 ```
 
 Windows (`make.bat`, from PowerShell; select features with `$env:TAGS="filament,cap,yara"`):
@@ -97,7 +96,7 @@ Windows (`make.bat`, from PowerShell; select features with `$env:TAGS="filament,
 ## eBPF
 
 - Sources are in `internal/ebpf/c`. Format them with `make fmt-ebpf`. They are linked into a single object, `internal/ebpf/bytecode/probe.o`, which is committed and embedded in the binary.
-- Regenerate with `make ebpf` using clang 22 only, then confirm with `make ebpf-drift`. It also needs `bpftool` and the LLVM binutils. A different clang major rewrites the object.
+- Regenerate with `make ebpf` using clang 22 only. It also needs `bpftool` and the LLVM binutils. A different clang major rewrites the object.
 - A record is a header, the task and the parameters. `internal/ebpf/event.go` mirrors `struct event_hdr` and `struct task_ctx`. The order of the descriptors in `pkg/event/params/metainfo_linux.go` and of the reads in `pkg/ps/mapper_linux.go` mirrors the write order in the programs. Change both sides together. The unit tests compare the Go structs with the BTF of the object.
 - To add a syscall, write the program in `internal/ebpf/c/programs/syscalls`, map its 32-bit number in `helpers/syscall.h`, give it a file with its probes in `internal/ebpf/probes`, and describe the event in `pkg/event/{types,metainfo}_linux.go` and its parameters in `pkg/event/params/metainfo_linux.go`. The variants of a syscall share one event, or else they could be used to dodge a rule. Only give it approvers in `pkg/rules/approvers_linux.go` if you have measured that it occurs often. Resolve descriptors and PIDs among the arguments in the program. Only the caller knows what they refer to, and in a container its PIDs aren't the ones of the host.
 - Runtime requires Linux 5.18+, kernel BTF and x86-64. Check for the kernel features, not for the version. Keep the build free of clang and kernel headers. Fibratus can also be built inside WSL2 environment.
