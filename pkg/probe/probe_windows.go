@@ -155,6 +155,10 @@ type Probe struct {
 
 	regionProber *va.RegionProber
 
+	signatureStore *signature.Signatures
+	fileMetaStore  *fs.FileMetadataStore
+	devMapper      *fs.DevMapper
+
 	// stats stores probe runtime statistics
 	stats Stats
 }
@@ -440,7 +444,7 @@ func (p *Probe) ProcessEvent(rec *etw.EventRecord, pub TracePublisher) error {
 		p.stats.FileRundowns.Add(1)
 		// the kernel documents this field as the file object, but it is the FCB pointer
 		fcb := rec.ReadUint64(0)
-		path := fs.GetDevMapper().Convert(rec.ConsumeUTF16String(8))
+		path := p.devMapper.Convert(rec.ConsumeUTF16String(8))
 		p.fcbPathSnapshot[fcb] = FileInfo{Path: path, Type: fs.GetFileType(path, 0, 0)}
 		return nil
 	case event.MapViewSectionRundown:
@@ -548,7 +552,7 @@ func (p *Probe) completeIORequest(rec *etw.EventRecord, pub TracePublisher) erro
 	path, ok := p.filePathStringCache.Lookup(pathUTF16)
 	if !ok {
 		n := utf16.Decode(pathUTF16)
-		path = fs.GetDevMapper().Convert(n)
+		path = p.devMapper.Convert(n)
 		p.filePathStringCache.Add(pathUTF16, path)
 	}
 
@@ -1130,13 +1134,13 @@ func (p *Probe) addModule(evt *event.Event) {
 	// workers
 	key := evt.SignatureKey()
 	if signature.IsTrusted(typ, lvl) {
-		signature.GetSignatures().PutSignature(key, typ, lvl)
+		p.signatureStore.PutSignature(key, typ, lvl)
 	} else {
-		signature.GetSignatures().DoRequestAsync(key)
+		p.signatureStore.DoRequestAsync(key)
 	}
 
 	// request module file metadata by queueing async work
-	fs.GetMetadataStore().DoRequestAsync(evt.GetParamAsString(params.ModulePath), evt.IsModuleRundown())
+	p.fileMetaStore.DoRequestAsync(evt.GetParamAsString(params.ModulePath), evt.IsModuleRundown())
 }
 
 // removeModule removes the unloaded module from the process state. The process
@@ -1178,12 +1182,12 @@ func (p *Probe) handleCreateFile(evt *event.Event) {
 	// Invalidate signature cache / file metadata
 	if evt.IsOverwriteDisposition() {
 		path := evt.GetParamAsString(params.FilePath)
-		fs.GetMetadataStore().RemoveFile(path)
-		signature.GetSignatures().RemoveSignature(path)
+		p.fileMetaStore.RemoveFile(path)
+		p.signatureStore.RemoveSignature(path)
 	}
 	// Start async file metadata resolution
 	if evt.IsCreateDisposition() && evt.IsSuccess() {
-		fs.GetMetadataStore().DoRequestDeferred(evt.GetParamAsString(params.FilePath))
+		p.fileMetaStore.DoRequestDeferred(evt.GetParamAsString(params.FilePath))
 	}
 }
 
@@ -1192,8 +1196,8 @@ func (p *Probe) handleCreateFile(evt *event.Event) {
 func (p *Probe) handleModifyFile(evt *event.Event) {
 	path := evt.GetParamAsString(params.FilePath)
 	if path != "" {
-		fs.GetMetadataStore().RemoveFile(path)
-		signature.GetSignatures().RemoveSignature(path)
+		p.fileMetaStore.RemoveFile(path)
+		p.signatureStore.RemoveSignature(path)
 	}
 }
 
@@ -1364,6 +1368,10 @@ func New(ctx context.Context, psnap ps.Snapshotter, config *config.Config, super
 
 		deviceStore: device.NewStore(),
 		supervisor:  supervisor,
+
+		signatureStore: signature.GetSignatures(),
+		fileMetaStore:  fs.GetMetadataStore(),
+		devMapper:      fs.GetDevMapper(),
 	}
 	p.processKiller = NewProcessKiller(NewProcessKillerOS())
 	p.firewall = NewNetworkFirewall()
