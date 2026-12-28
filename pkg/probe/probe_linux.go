@@ -637,7 +637,7 @@ func (p *Probe) handleEvent(evt *event.Event) bool {
 		}
 		evt.PS = p.currentProcess(evt)
 		if evt.IsCreateThread() {
-			p.psnap.AddThread(evt.PS, evt.Tid, p.clock.BootTime(evt.Timestamp))
+			p.psnap.AddThread(evt.PS, evt.Tid, pstypes.Thread{Credentials: ps.CredentialsOf(evt)}, p.clock.BootTime(evt.Timestamp))
 		}
 	case event.Execve:
 		if evt.PS != nil {
@@ -648,18 +648,22 @@ func (p *Probe) handleEvent(evt *event.Event) bool {
 		evt.PS = p.currentProcess(evt)
 	case event.Exit:
 		proc, ok := p.psnap.Exit(ps.IdentityOf(evt))
+		if !ok {
+			return false
+		}
 		if proc == nil {
 			proc = p.mapper.PartialProc(evt)
 		}
 		evt.PS = proc
-		return ok
 	case event.ExitThread:
 		evt.PS = p.currentProcess(evt)
 		p.psnap.RemoveThread(evt.PS, evt.Tid, p.clock.BootTime(evt.Timestamp))
 	case event.Setuid, event.Setgid, event.Setsid, event.Capset:
-		// these are about what the process was when it asked for the change
-		evt.PS = p.findProcess(evt)
-		p.refreshProcess(evt.PS, evt)
+		// these are about what the thread was when it asked for the change
+		proc := p.findProcess(evt)
+		evt.PS = p.psnap.WithCredentials(proc, proc.ThreadCredentials(evt.Tid))
+		p.refreshProcess(proc, evt)
+		return true
 	case event.Chdir:
 		evt.PS = p.currentProcess(evt).Clone()
 		evt.PS.SetCwd(evt.GetParamAsString(params.FilePath), p.clock.BootTime(evt.Timestamp))
@@ -684,6 +688,8 @@ func (p *Probe) handleEvent(evt *event.Event) bool {
 	default:
 		evt.PS = p.currentProcess(evt)
 	}
+	// the event is about the thread, which may act on behalf of another user
+	evt.PS = p.psnap.WithCredentials(evt.PS, ps.CredentialsOf(evt))
 	return true
 }
 
@@ -714,7 +720,8 @@ func (p *Probe) findProcess(evt *event.Event) *pstypes.PS {
 func (p *Probe) refreshProcess(proc *pstypes.PS, evt *event.Event) *pstypes.PS {
 	creds := ps.CredentialsOf(evt)
 	if evt.Tid != evt.PID {
-		// the credentials belong to threads, and the main one stands for the process
+		// every thread has credentials of its own, and the main one stands for the process
+		proc.Threads.Update(evt.Tid, pstypes.Thread{Credentials: creds})
 		creds = proc.Credentials
 	}
 	pgid, sid := evt.Params.GetUint32(params.PGIDIdx), evt.Params.GetUint32(params.SIDIdx)

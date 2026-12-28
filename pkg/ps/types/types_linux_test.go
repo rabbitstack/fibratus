@@ -167,20 +167,41 @@ func TestMarshalStream(t *testing.T) {
 }
 
 func TestThreads(t *testing.T) {
+	alice, bob := Thread{Credentials{RealUID: 1000}}, Thread{Credentials{RealUID: 1001}}
 	threads := NewThreads(2, 3)
-	threads.Add(3)
+	threads.Add(3, alice)
 	assert.Equal(t, 2, threads.Len())
 	assert.True(t, threads.Contains(2))
+	thread, ok := threads.Get(3)
+	assert.True(t, ok)
+	assert.Equal(t, alice, thread)
 
 	threads.Remove(2)
 	threads.Remove(9)
 	assert.Equal(t, 1, threads.Len())
-	assert.False(t, threads.Contains(2))
+	_, ok = threads.Get(2)
+	assert.False(t, ok)
+	threads.Update(2, bob)
+	assert.False(t, threads.Contains(2), "it has exited")
 
 	for tid := range uint32(maxThreads + 10) {
-		threads.Add(tid)
+		threads.Add(tid, alice)
 	}
 	assert.Equal(t, maxThreads, threads.Len())
+	threads.Update(3, bob)
+	thread, _ = threads.Get(3)
+	assert.Equal(t, bob, thread, "the known ones can still change")
+}
+
+func TestThreadCredentials(t *testing.T) {
+	alice, bob := Credentials{RealUID: 1000}, Credentials{RealUID: 1001}
+	ps := &PS{PID: 1, Credentials: alice}
+	assert.Equal(t, alice, ps.ThreadCredentials(2))
+	ps.Threads = NewThreads()
+	ps.Threads.Add(2, Thread{bob})
+	assert.Equal(t, alice, ps.ThreadCredentials(1))
+	assert.Equal(t, bob, ps.ThreadCredentials(2))
+	assert.Equal(t, alice, ps.ThreadCredentials(3))
 }
 
 func TestAssignThreads(t *testing.T) {
@@ -189,13 +210,14 @@ func TestAssignThreads(t *testing.T) {
 	assert.Equal(t, 1, threads.Len())
 	assert.True(t, threads.Contains(3))
 	threads.Assign(NewThreads())
-	threads.Add(4)
+	threads.Add(4, Thread{})
 	assert.Equal(t, 1, threads.Len())
 }
 
 func TestNilThreads(t *testing.T) {
 	var threads *Threads
-	threads.Add(1)
+	threads.Add(1, Thread{})
+	threads.Update(1, Thread{})
 	threads.Remove(1)
 	assert.False(t, threads.Contains(1))
 	assert.Zero(t, threads.Len())
@@ -207,7 +229,8 @@ func TestThreadsConcurrency(t *testing.T) {
 	for i := range uint32(4) {
 		wg.Go(func() {
 			for tid := i * 1000; tid < (i+1)*1000; tid++ {
-				threads.Add(tid)
+				threads.Add(tid, Thread{})
+				threads.Update(tid, Thread{Credentials{RealUID: tid}})
 				_ = threads.Len()
 				if tid%2 == 0 {
 					threads.Remove(tid)

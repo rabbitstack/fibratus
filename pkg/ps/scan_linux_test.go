@@ -59,8 +59,11 @@ func TestScan(t *testing.T) {
 	require.Len(t, scan.procs, 3)
 	assert.Equal(t, "/bin/ls", scan.procs[10].Exe)
 	assert.Equal(t, 2, scan.procs[10].Threads.Len())
-	assert.True(t, scan.procs[10].Threads.Contains(9))
-	assert.True(t, scan.procs[10].Threads.Contains(11))
+	for _, tid := range []uint32{9, 11} {
+		thread, ok := scan.procs[10].Threads.Get(tid)
+		assert.True(t, ok)
+		assert.Equal(t, sampleCredentials, thread.Credentials)
+	}
 	assert.Equal(t, "/bin/ls", scan.procs[20].Exe)
 	assert.Equal(t, 2, scan.procs[20].Threads.Len())
 	assert.Zero(t, scan.procs[40].Threads.Len())

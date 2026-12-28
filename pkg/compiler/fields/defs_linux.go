@@ -31,13 +31,13 @@ func init() {
 	fields[PsParentPid] = FieldInfo{PsParentPid, "parent process id", params.Uint64, []string{"ps.parent.pid = 4"}, nil, nil}
 	fields[PsUUID] = FieldInfo{PsUUID, "unique process identifier", params.Uint64, []string{"ps.uuid > 6000054355"}, nil, nil}
 	fields[PsParentUUID] = FieldInfo{PsParentUUID, "unique parent process identifier", params.Uint64, []string{"ps.parent.uuid > 6000054355"}, nil, nil}
-	fields[PsUID] = FieldInfo{PsUID, "real user identifier of the process", params.Uint32, []string{"ps.uid = 0"}, nil, nil}
-	fields[PsEUID] = FieldInfo{PsEUID, "effective user identifier of the process, which decides what it may do", params.Uint32, []string{"ps.uid != 0 and ps.euid = 0"}, nil, nil}
-	fields[PsSUID] = FieldInfo{PsSUID, "saved user identifier of the process, which it can return to", params.Uint32, []string{"ps.suid = 0"}, nil, nil}
-	fields[PsGID] = FieldInfo{PsGID, "real group identifier of the process", params.Uint32, []string{"ps.gid = 0"}, nil, nil}
-	fields[PsEGID] = FieldInfo{PsEGID, "effective group identifier of the process, which decides what it may do", params.Uint32, []string{"ps.egid = 0"}, nil, nil}
-	fields[PsSGID] = FieldInfo{PsSGID, "saved group identifier of the process, which it can return to", params.Uint32, []string{"ps.sgid = 0"}, nil, nil}
-	fields[PsCapEffective] = FieldInfo{PsCapEffective, "effective capabilities of the process, which only count in its user namespace. It is empty if there are none", params.Slice, []string{"ps.uid != 0 and ps.cap.effective in ('CAP_SYS_ADMIN')"}, nil, nil}
+	fields[PsUID] = FieldInfo{PsUID, "real user identifier of the process, or of the thread if it acts as another user", params.Uint32, []string{"ps.uid = 0"}, nil, nil}
+	fields[PsEUID] = FieldInfo{PsEUID, "effective user identifier, which decides what the process or its acting thread may do", params.Uint32, []string{"ps.uid != 0 and ps.euid = 0"}, nil, nil}
+	fields[PsSUID] = FieldInfo{PsSUID, "saved user identifier, which the process or its acting thread can return to", params.Uint32, []string{"ps.suid = 0"}, nil, nil}
+	fields[PsGID] = FieldInfo{PsGID, "real group identifier of the process, or of the thread if it acts as another group", params.Uint32, []string{"ps.gid = 0"}, nil, nil}
+	fields[PsEGID] = FieldInfo{PsEGID, "effective group identifier, which decides what the process or its acting thread may do", params.Uint32, []string{"ps.egid = 0"}, nil, nil}
+	fields[PsSGID] = FieldInfo{PsSGID, "saved group identifier, which the process or its acting thread can return to", params.Uint32, []string{"ps.sgid = 0"}, nil, nil}
+	fields[PsCapEffective] = FieldInfo{PsCapEffective, "effective capabilities of the process or its acting thread, which only count in its user namespace. It is empty if there are none", params.Slice, []string{"ps.uid != 0 and ps.cap.effective in ('CAP_SYS_ADMIN')"}, nil, nil}
 	fields[PsPGID] = FieldInfo{PsPGID, "process group identifier. It is the process identifier of the group leader", params.Uint32, []string{"ps.pgid = 1024"}, nil, nil}
 	fields[PsSessionID] = FieldInfo{PsSessionID, "session identifier. It is the process identifier of the session leader", params.Uint32, []string{"ps.sessionid = 1024"}, nil, nil}
 	fields[PsTTY] = FieldInfo{PsTTY, "terminal that controls the session of the process. It is empty if there is none", params.String, []string{"ps.tty startswith 'pts/'"}, nil, nil}

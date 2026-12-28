@@ -67,11 +67,7 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 		StartTime:       m.clock.Time(r.Task.StartBootTime),
 		CaptureBootTime: r.Header.Timestamp,
 		ExecID:          r.Task.ExecID,
-		Credentials: pstypes.Credentials{
-			RealUID: r.Task.UID, EffectiveUID: r.Task.EUID, SavedUID: r.Task.SUID,
-			RealGID: r.Task.GID, EffectiveGID: r.Task.EGID, SavedGID: r.Task.SGID,
-			CapEffective: pstypes.CapSet(r.Task.CapEffective),
-		},
+		Credentials:     credentials(&r.Task),
 	}
 
 	// the order is given by arena__store_task_info in the C source
@@ -110,6 +106,15 @@ func IdentityOf(e *event.Event) Identity {
 		id.ExecID = e.PS.ExecID
 	}
 	return id
+}
+
+// credentials returns the ones of the thread that the record is about.
+func credentials(task *ebpf.Task) pstypes.Credentials {
+	return pstypes.Credentials{
+		RealUID: task.UID, EffectiveUID: task.EUID, SavedUID: task.SUID,
+		RealGID: task.GID, EffectiveGID: task.EGID, SavedGID: task.SGID,
+		CapEffective: pstypes.CapSet(task.CapEffective),
+	}
 }
 
 // CredentialsOf returns the credentials of the thread that generated the event.

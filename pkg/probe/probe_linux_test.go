@@ -469,25 +469,79 @@ func TestWorkingDirectory(t *testing.T) {
 	assert.Equal(t, "/unknown", find(t, p, testPID+1).Cwd)
 }
 
-func TestIdentityFollowsMainThread(t *testing.T) {
+// by has the thread act on behalf of the user.
+func by(tid, uid uint32, r ebpftest.Record) ebpftest.Record {
+	r.Header.TID, r.Task.UID = tid, uid
+	return r
+}
+
+// A thread that changes the user leaves the others alone. The main one stands for the
+// process, but the events have the user of the thread that has caused them.
+func TestCredentialsOfThreads(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	h := &recorder{}
 	p.AddEventHandler(h)
-	f.baseline = []ebpftest.Record{procRecord(testPID, 1, second, "su", "/bin/su", "/", "su")}
+	f.baseline = []ebpftest.Record{procRecord(testPID, 1, second, "smbd", "/bin/smbd", "/", "smbd")}
 
-	thread := killRecord(testPID, second, "su")
-	thread.Header.TID, thread.Task.UID = testPID+1, 5
-	leader := killRecord(testPID, second, "su")
-	leader.Task.UID, leader.Task.GID = 1000, 100
+	const main, worker, idle, unknown = testPID, testPID + 1, testPID + 2, testPID + 3
+	kill := killRecord(testPID, second, "smbd")
+	setuid := newRecord(event.Setuid, testPID, 1, second, "smbd", uint32(0), uint32(0), uint32(0))
+	run(t, p, f,
+		threadRecord(testPID, worker, second),
+		threadRecord(testPID, idle, second),
+		by(worker, 1000, setuid),
+		by(worker, 1000, kill),
+		by(main, 0, kill),
+		// nothing has told about this change
+		by(worker, 1001, kill),
+		by(worker, 1002, setuid),
+		by(main, 1000, setuid),
+		by(main, 1000, kill),
+		by(idle, 1000, setuid),
+		// nobody knows who this one was before
+		by(unknown, 7, kill),
+		by(unknown, 8, setuid),
+		by(worker, 1003, exitRecord(testPID, second, "smbd", 0)),
+	)
 
-	run(t, p, f, thread, leader)
+	var got []string
+	for _, evt := range h.all()[2:] {
+		got = append(got, fmt.Sprintf("%s by %d", evt.Type, evt.PS.Credentials.RealUID))
+	}
+	assert.Equal(t, []string{
+		"setuid by 0", "kill by 1000", "kill by 0", "kill by 1001", "setuid by 1001",
+		"setuid by 0", "kill by 1000", "setuid by 0",
+		"kill by 7", "setuid by 1000", "exit by 1003",
+	}, got)
+}
 
-	events := h.all()
-	require.Len(t, events, 2)
-	assert.Zero(t, events[0].PS.Credentials)
-	want := pstypes.Credentials{RealUID: 1000, RealGID: 100}
-	assert.Equal(t, want, events[1].PS.Credentials)
-	assert.Equal(t, want, find(t, p, testPID).Credentials)
+// The state of the process must not end up with the credentials of a thread, no matter
+// what the thread does.
+func TestThreadOfAnotherUserChangesProcess(t *testing.T) {
+	p, f := newTestProbe(t, testConfig())
+	h := &recorder{}
+	p.AddEventHandler(h)
+	f.baseline = []ebpftest.Record{procRecord(testPID, 1, second, "smbd", "/bin/smbd", "/", "smbd")}
+
+	const worker, uid = testPID + 1, 1000
+	munmap := newRecord(event.Munmap, testPID, 1, second, "smbd", uint64(0x1000), uint64(0x1000))
+	run(t, p, f,
+		by(worker, uid, threadRecord(testPID, worker, second)),
+		by(worker, uid, chdirRecord(testPID, second, "/srv")),
+		by(worker, uid, mmapRecord(testPID, 0x1000, 0x1000, 3, unix.MAP_PRIVATE, "/lib/a.so")),
+		by(worker, uid, mmapRecord(testPID, 0x2000, 0x1000, 3, unix.MAP_PRIVATE, "/lib/b.so")),
+		by(worker, uid, munmap),
+	)
+
+	proc := find(t, p, testPID)
+	assert.Zero(t, proc.Credentials)
+	assert.Equal(t, uint32(uid), proc.ThreadCredentials(worker).RealUID)
+	assert.Equal(t, "/srv", proc.Cwd)
+	require.Len(t, proc.Mmaps, 1)
+	assert.Equal(t, "/lib/b.so", proc.Mmaps[0].File)
+	last := h.all()[3].PS
+	assert.Equal(t, uint32(uid), last.Credentials.RealUID)
+	assert.Equal(t, proc.Mmaps, last.Mmaps)
 }
 
 // It is the former user who changes to another one, and likewise for the capabilities and
@@ -510,7 +564,7 @@ func TestChangeOfUserAndSession(t *testing.T) {
 	setsid := newRecord(event.Setsid, testPID, 1, second, "su")
 	setsid.Task = capset.Task
 	setsid.Task.PGID, setsid.Task.SID = testPID, testPID
-	// the group and the session belong to the process, so any thread tells about them
+	// the group and the session belong to the process, so any thread can change them
 	setpgid := killRecord(testPID, second, "su")
 	setpgid.Task, setpgid.Header.TID = setsid.Task, testPID+1
 	setpgid.Task.PGID, setpgid.Task.EUID = 7, 5
@@ -533,7 +587,7 @@ func TestChangeOfUserAndSession(t *testing.T) {
 	assert.Equal(t, []string{
 		"setgid by 0(0):0 0 in 0:0 pts/0", "setuid by 0(0):100 0 in 0:0 pts/0",
 		"capset by 1000(1000):100 0 in 0:0 pts/0", "setsid by 1000(1000):100 1 in 0:0 pts/0",
-		"kill by 1000(1000):100 1 in 7:5000000 ", "kill by 1000(2):100 1 in 7:5000000 ", "kill by 1000(2):100 0 in 7:5000000 ",
+		"kill by 1000(5):100 1 in 7:5000000 ", "kill by 1000(2):100 1 in 7:5000000 ", "kill by 1000(2):100 0 in 7:5000000 ",
 	}, got)
 }
 
@@ -544,12 +598,9 @@ func TestLateLookup(t *testing.T) {
 	h := &recorder{}
 	p.AddEventHandler(h)
 	f.baseline = []ebpftest.Record{procRecord(testPID, 1, second, "curl", "/bin/curl", "/", "curl")}
-	setuid := killRecord(testPID, second, "curl")
-	setuid.Task.UID = 1000
-
 	run(t, p, f,
-		setuid,
-		lookupRecord(testPID, second, "curl"),
+		by(testPID, 1000, killRecord(testPID, second, "curl")),
+		by(testPID, 500, lookupRecord(testPID, second, "curl")),
 		execRecord(testPID, 1, second, "true", "/bin/true", "/", "true"),
 		lookupRecord(testPID, second, "curl"),
 		after(1, exitRecord(testPID, second, "true", 0)),
@@ -559,7 +610,7 @@ func TestLateLookup(t *testing.T) {
 
 	events := h.all()
 	require.Len(t, events, 7)
-	assert.Equal(t, uint32(1000), events[1].PS.Credentials.RealUID)
+	assert.Equal(t, uint32(500), events[1].PS.Credentials.RealUID)
 	assert.Equal(t, "/bin/curl", events[1].GetParamAsString(params.Exe))
 	assert.Equal(t, "/bin/curl", events[3].GetParamAsString(params.Exe))
 	assert.Equal(t, "/bin/true", events[5].GetParamAsString(params.Exe))
@@ -724,23 +775,35 @@ type modelLookup struct {
 }
 
 type modelProc struct {
-	pid, ppid, creator, uid uint32
-	sid                     uint32
-	start, execID           uint64
-	exe, cwd, tty           string
-	ino                     uint64 // every execution runs another file
-	creatorStart            uint64
-	creatorExe              string
-	threads                 []uint32
-	// when the user and the session last changed
+	main               modelThread
+	pid, ppid, creator uint32
+	sid                uint32
+	start, execID      uint64
+	exe, cwd, tty      string
+	ino                uint64 // every execution runs another file
+	creatorStart       uint64
+	creatorExe         string
+	threads            []modelThread // all but the main one
+	// the probe can't tell who created the process if the event was lost
+	creatorUnsure bool
+}
+
+// modelThread is a thread, which may act on behalf of another user than the rest.
+type modelThread struct {
+	tid, uid uint32
+	// when the user last changed. In case of the main thread, this includes the session
 	idsAt uint64
-	// The probe can't tell who created the process if the event was lost. Nor does it
-	// know in which order a scan and the events saw the identifiers change.
-	creatorUnsure, idsUnsure bool
+	// the probe doesn't know in which order a scan and the events saw the changes
+	idsUnsure bool
 }
 
 // merged tells the process that the scan was merged.
-func (proc *modelProc) merged(scan *ps.Scan) { proc.idsUnsure = proc.idsAt >= scan.Start }
+func (proc *modelProc) merged(scan *ps.Scan) {
+	proc.main.idsUnsure = proc.main.idsAt >= scan.Start
+	for i := range proc.threads {
+		proc.threads[i].idsUnsure = proc.threads[i].idsAt >= scan.Start
+	}
+}
 
 // modelIDs is the number of identifiers that processes and threads share. It is small
 // to have them reused often.
@@ -748,28 +811,38 @@ const modelIDs = 48
 
 func newKernelModel(seed uint64) *kernelModel {
 	k := &kernelModel{rnd: rand.New(rand.NewPCG(seed, 0)), now: second, nested: seed%2 != 0, exits: make(map[uint32]uint64)}
-	k.procs = map[uint32]*modelProc{testPID: {pid: testPID, start: 1, execID: 1, exe: "/sbin/init", ino: 1, cwd: "/"}}
+	k.procs = map[uint32]*modelProc{testPID: {
+		pid: testPID, main: modelThread{tid: testPID}, start: 1, execID: 1, exe: "/sbin/init", ino: 1, cwd: "/",
+	}}
 	return k
 }
 
 // owner returns the process that goes by the identifier, or has a thread that does.
 func (k *kernelModel) owner(id uint32) *modelProc {
 	for _, proc := range k.procs {
-		if proc.pid == id || slices.Contains(proc.threads, id) {
+		if proc.pid == id || slices.ContainsFunc(proc.threads, func(thread modelThread) bool { return thread.tid == id }) {
 			return proc
 		}
 	}
 	return nil
 }
 
-func (k *kernelModel) record(proc *modelProc, typ event.Type, pars ...any) ebpftest.Record {
-	rec := newRecord(typ, proc.pid, proc.ppid, proc.start, path.Base(proc.exe), pars...)
-	rec.Header.Timestamp, rec.Task.UID, rec.Task.SID, rec.Task.ExecID = k.now, proc.uid, proc.sid, proc.execID
+// anyThread returns one of the threads, which may be the main one.
+func (k *kernelModel) anyThread(proc *modelProc) *modelThread {
+	if i := k.rnd.IntN(len(proc.threads) + 1); i > 0 {
+		return &proc.threads[i-1]
+	}
+	return &proc.main
+}
+
+func (k *kernelModel) record(proc *modelProc, thread *modelThread, typ event.Type, pars ...any) ebpftest.Record {
+	rec := by(thread.tid, thread.uid, newRecord(typ, proc.pid, proc.ppid, proc.start, path.Base(proc.exe), pars...))
+	rec.Header.Timestamp, rec.Task.SID, rec.Task.ExecID = k.now, proc.sid, proc.execID
 	return rec
 }
 
 func (k *kernelModel) recordTaskInfo(proc *modelProc, typ event.Type, pars ...any) ebpftest.Record {
-	rec := k.record(proc, typ, pars...)
+	rec := k.record(proc, &proc.main, typ, pars...)
 	rec.TaskInfo = &ebpftest.TaskInfo{Exe: proc.exe, Args: []string{proc.exe}, Cwd: proc.cwd, TTY: proc.tty}
 	if typ != event.Clone {
 		rec.TaskInfo.ExeIno = proc.ino
@@ -789,9 +862,8 @@ func (k *kernelModel) visit(id uint32) (rec ebpftest.Record, ok bool) {
 	case proc.pid == id:
 		return k.recordTaskInfo(proc, event.Type(ebpf.RecordProcess)), true
 	}
-	rec = k.record(proc, event.Type(ebpf.RecordThread))
-	rec.Header.TID = id
-	return rec, true
+	i := slices.IndexFunc(proc.threads, func(thread modelThread) bool { return thread.tid == id })
+	return k.record(proc, &proc.threads[i], event.Type(ebpf.RecordThread)), true
 }
 
 // step has a random process do something.
@@ -808,11 +880,12 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 		}
 		child := *proc
 		child.pid, child.ppid = id, proc.pid
+		child.main = modelThread{tid: id, uid: k.anyThread(proc).uid}
 		child.creator, child.creatorStart, child.creatorExe = proc.pid, proc.start, proc.exe
 		// the kernel takes the start time a while before it reports the process, but
 		// after the identifier has become available
 		child.start = max(proc.start+1, k.exits[id]+1, k.now-uint64(k.rnd.IntN(30)))
-		child.threads, child.idsAt, child.creatorUnsure, child.idsUnsure = nil, 0, false, false
+		child.threads, child.creatorUnsure = nil, false
 		k.procs[id] = &child
 		rec := k.recordTaskInfo(&child, event.Clone, uint64(unix.SIGCHLD))
 		rec.Header.Ret = int64(id)
@@ -821,25 +894,27 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 		proc.execID++
 		proc.exe, proc.ino = "/bin/"+strconv.Itoa(k.rnd.IntN(3)), k.now
 		proc.tty = []string{"", "tty1", proc.tty}[k.rnd.IntN(3)]
-		proc.threads, proc.idsAt, proc.idsUnsure = nil, 0, false
+		// the thread that executes the program takes the place of the main one
+		proc.main = modelThread{tid: proc.pid, uid: k.anyThread(proc).uid}
+		proc.threads = nil
 		return proc, k.recordTaskInfo(proc, event.Execve)
 	case 3:
 		proc.cwd = "/" + strconv.Itoa(k.rnd.IntN(3))
-		return proc, k.record(proc, event.Chdir, proc.cwd)
+		return proc, k.record(proc, k.anyThread(proc), event.Chdir, proc.cwd)
 	case 4:
 		if k.owner(id) != nil {
 			break
 		}
-		proc.threads = append(proc.threads, id)
-		rec := k.record(proc, event.Clone, uint64(unix.CLONE_THREAD))
-		rec.Header.TID, rec.Header.Ret = id, int64(id)
+		thread := modelThread{tid: id, uid: k.anyThread(proc).uid}
+		proc.threads = append(slices.Clone(proc.threads), thread)
+		rec := k.record(proc, &thread, event.Clone, uint64(unix.CLONE_THREAD))
+		rec.Header.Ret = int64(id)
 		return proc, rec
 	case 5:
 		if len(proc.threads) == 0 {
 			break
 		}
-		rec := k.record(proc, event.ExitThread)
-		rec.Header.TID = proc.threads[0]
+		rec := k.record(proc, &proc.threads[0], event.ExitThread)
 		proc.threads = proc.threads[1:]
 		return proc, rec
 	case 6, 7:
@@ -853,9 +928,9 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 				child.ppid = testPID
 			}
 		}
-		return proc, k.record(proc, event.Exit)
+		return proc, k.record(proc, k.anyThread(proc), event.Exit)
 	case 8:
-		k.lookups = append(k.lookups, modelLookup{*proc, k.record(proc, event.DNSLookup, lookupParams...)})
+		k.lookups = append(k.lookups, modelLookup{*proc, k.record(proc, k.anyThread(proc), event.DNSLookup, lookupParams...)})
 		if len(k.lookups) < 5 {
 			break
 		}
@@ -865,15 +940,17 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 		done.rec.Header.Timestamp = k.now
 		return &done.proc, done.rec
 	}
-	proc.uid, proc.idsAt, proc.idsUnsure = uint32(k.rnd.IntN(3)), k.now, false
-	if k.rnd.IntN(3) == 0 {
+	proc.threads = slices.Clone(proc.threads)
+	thread := k.anyThread(proc)
+	thread.uid, thread.idsAt, thread.idsUnsure = uint32(k.rnd.IntN(3)), k.now, false
+	if thread == &proc.main && k.rnd.IntN(3) == 0 {
 		// there is no way back into a session
 		proc.sid, proc.tty = uint32(k.now), ""
 	}
 	if k.rnd.IntN(2) == 0 {
-		return proc, k.record(proc, event.Setuid, proc.uid, proc.uid, proc.uid)
+		return proc, k.record(proc, thread, event.Setuid, thread.uid, thread.uid, thread.uid)
 	}
-	return proc, k.record(proc, event.Kill, int32(1), int32(0))
+	return proc, k.record(proc, thread, event.Kill, int32(1), int32(0))
 }
 
 // diff describes how the state of the process differs from the kernel.
@@ -887,9 +964,7 @@ func (k *kernelModel) diff(want *modelProc, got *pstypes.PS) string {
 		return "another executable"
 	case got.Cwd != want.cwd:
 		return "another working directory"
-	case !want.idsUnsure && got.Credentials.RealUID != want.uid:
-		return "another user"
-	case !want.idsUnsure && (got.SessionID != want.sid || got.TTY != want.tty):
+	case !want.main.idsUnsure && (got.SessionID != want.sid || got.TTY != want.tty):
 		return "another session or terminal"
 	case !want.creatorUnsure && got.Ppid != want.creator:
 		return "another parent"
@@ -898,9 +973,13 @@ func (k *kernelModel) diff(want *modelProc, got *pstypes.PS) string {
 	case got.Threads.Len() != len(want.threads):
 		return "another number of threads"
 	}
-	for _, tid := range want.threads {
-		if !got.Threads.Contains(tid) {
+	for _, thread := range want.threads {
+		known, ok := got.Threads.Get(thread.tid)
+		if !ok {
 			return "other threads"
+		}
+		if !thread.idsUnsure && known.Credentials.RealUID != thread.uid {
+			return "another user of a thread"
 		}
 	}
 	return ""
@@ -930,6 +1009,12 @@ func (proc *modelProc) ran(got *pstypes.PS) bool {
 // tellsProgram reports whether the record itself says which program it is about.
 func tellsProgram(rec ebpftest.Record) bool {
 	return rec.TaskInfo != nil || rec.Header.Type == uint16(event.DNSLookup)
+}
+
+// isBy reports whether the event has the user of the thread that has caused it. The change
+// to another user is up to the former one.
+func isBy(rec ebpftest.Record, evt *event.Event) bool {
+	return evt.Type == event.Setuid || evt.PS.Credentials.RealUID == rec.Task.UID
 }
 
 // capture scans the processes and threads one after the other, while they keep
@@ -977,6 +1062,7 @@ func (k *kernelModel) verify(t *testing.T, p *Probe) {
 			t.Fatalf("process %d is missing at %d", pid, k.now)
 		default:
 			require.Emptyf(t, k.diff(want, got), "process %d at %d", pid, k.now)
+			require.Truef(t, want.main.idsUnsure || got.Credentials.RealUID == want.main.uid, "user of process %d at %d", pid, k.now)
 		}
 	}
 }
@@ -1019,6 +1105,7 @@ func TestStateConvergesAfterStart(t *testing.T) {
 		for _, h := range backlog {
 			evt := handle(h.rec)
 			require.Emptyf(t, k.misattributed(&h.proc, evt.PS), "%s of process %d", evt.Type, evt.PID)
+			require.Truef(t, isBy(h.rec, evt), "%s of process %d has another user", evt.Type, evt.PID)
 			// the scan may know about a later execution already
 			if tellsProgram(h.rec) || evt.PS.ExecID <= h.proc.execID {
 				require.Truef(t, h.proc.ran(evt.PS), "%s of process %d blames %s", evt.Type, evt.PID, evt.PS.Exe)
@@ -1055,6 +1142,7 @@ func TestStateConvergesAfterLoss(t *testing.T) {
 				evt := handle(rec)
 				require.Emptyf(t, k.misattributed(proc, evt.PS), "%s at %d", evt.Type, k.now)
 				require.LessOrEqual(t, evt.PS.ExecID, proc.execID)
+				require.Truef(t, isBy(rec, evt), "%s at %d has another user", evt.Type, k.now)
 				if tellsProgram(rec) {
 					require.Truef(t, proc.ran(evt.PS), "%s at %d blames %s", evt.Type, k.now, evt.PS.Exe)
 				}
@@ -1171,6 +1259,36 @@ func TestMalformedRecordIsRejected(t *testing.T) {
 	require.NoError(t, p.Close())
 	assert.Len(t, h.all(), 1)
 	assert.Equal(t, uint64(5), p.stats.EventsMalformed.Load())
+}
+
+// All events are handled on a single goroutine.
+func BenchmarkHandle(b *testing.B) {
+	p, err := New(context.Background(), ps.NewSnapshotter(), testConfig(), nil)
+	require.NoError(b, err)
+	defer p.Close()
+	require.NoError(b, p.ApplyRuleSet(nil))
+	evt := &event.Event{}
+	for _, rec := range []ebpftest.Record{forkRecord(testPID, 1, second, "app"), threadRecord(testPID, testPID+1, second)} {
+		evt.Reset()
+		require.NoError(b, p.parse(evt, rec.Decode(b)))
+		p.Handle(evt)
+	}
+
+	for _, bm := range []struct {
+		name     string
+		tid, uid uint32
+	}{{"main_thread", testPID, 0}, {"other_thread", testPID + 1, 0}, {"other_user", testPID + 1, 1000}} {
+		b.Run(bm.name, func(b *testing.B) {
+			rec := newRecord(event.Openat, testPID, 1, second, "app", "/etc/passwd", int32(unix.AT_FDCWD), uint64(0), uint32(0))
+			rec.Header.TID, rec.Task.UID = bm.tid, bm.uid
+			evt.Reset()
+			require.NoError(b, p.parse(evt, rec.Decode(b)))
+			b.ReportAllocs()
+			for b.Loop() {
+				p.Handle(evt)
+			}
+		})
+	}
 }
 
 func BenchmarkProcessEvent(b *testing.B) {

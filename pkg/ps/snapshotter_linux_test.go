@@ -86,7 +86,7 @@ func TestForkInheritsProgram(t *testing.T) {
 	parent.Args, parent.Cmdline = []string{"bash", "-l"}, "bash -l"
 	observed(parent)
 	s.Put(parent)
-	s.AddThread(parent, 11, 6)
+	s.AddThread(parent, 11, pstypes.Thread{}, 6)
 	parent = s.AddMmap(parent, mmapAt(1, "/lib/a.so"))
 
 	child := childOf(parent, 20, 2, 5, "/bin/bash")
@@ -174,7 +174,7 @@ func TestForkReplacesFormerProcess(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := NewSnapshotter()
 			s.Put(former)
-			s.AddThread(former, 21, 6)
+			s.AddThread(former, 21, pstypes.Thread{}, 6)
 			s.Fork(newProc(20, 10, 5, 6, "/bin/child"))
 
 			child := find(t, s, 20)
@@ -259,8 +259,8 @@ func TestExecDiscardsThreadsAndMappings(t *testing.T) {
 	s := NewSnapshotter()
 	before := newProc(10, 1, 1, 5, "/bin/app")
 	s.Put(before)
-	s.AddThread(before, 11, 6)
-	s.AddThread(before, 12, 6)
+	s.AddThread(before, 11, pstypes.Thread{}, 6)
+	s.AddThread(before, 12, pstypes.Thread{}, 6)
 	before = s.AddMmap(before, mmapAt(1, "/lib/a.so"))
 	s.RemoveThread(before, 10, 6)
 	require.Same(t, before, find(t, s, 10), "the process outlives its main thread")
@@ -388,7 +388,7 @@ func TestFindReplacedProgram(t *testing.T) {
 
 	// it can't change what the process is running now
 	assert.Same(t, malware, s.AddMmap(malware, mmapAt(1, "/lib/late.so")))
-	s.AddThread(malware, 11, 9)
+	s.AddThread(malware, 11, pstypes.Thread{}, 9)
 	assert.Empty(t, find(t, s, 10).Mmaps)
 	assert.Zero(t, find(t, s, 10).Threads.Len())
 
@@ -430,12 +430,12 @@ func TestThreadsOfProcess(t *testing.T) {
 	s := NewSnapshotter()
 	proc := newProc(10, 1, 1, 5, "/bin/app")
 	s.Put(proc)
-	s.AddThread(proc, 11, 6)
+	s.AddThread(proc, 11, pstypes.Thread{}, 6)
 
 	// all states of the process share the threads, no matter which one was found
 	latest, ok := setCwd(s, proc, "/tmp", 2)
 	require.True(t, ok)
-	s.AddThread(latest, 12, 6)
+	s.AddThread(latest, 12, pstypes.Thread{}, 6)
 	s.RemoveThread(proc, 11, 6)
 	assert.Equal(t, 1, proc.Threads.Len())
 	assert.True(t, latest.Threads.Contains(12))
@@ -533,6 +533,24 @@ func TestSetCredentials(t *testing.T) {
 	assert.Equal(t, setuid, alice.Credentials)
 	assert.Empty(t, set(alice, pstypes.Credentials{RealUID: 1001}).Username)
 	assert.Equal(t, "root", proc.Username, "a state that was handed out never changes")
+}
+
+// The state on behalf of a thread is only meant for the events of the thread.
+func TestWithCredentials(t *testing.T) {
+	s := NewSnapshotter().(*snapshotter)
+	s.users = &UserResolver{users: map[uint32]string{0: "root", 1000: "alice"}, refreshed: time.Now()}
+	proc := newProc(10, 1, 1, 5, "/bin/smbd")
+	s.Put(proc)
+
+	alice := pstypes.Credentials{RealUID: 1000}
+	thread := s.WithCredentials(proc, alice)
+	assert.Equal(t, alice, thread.Credentials)
+	assert.Equal(t, "alice", thread.Username)
+	assert.Equal(t, "/bin/smbd", thread.Exe)
+	assert.Same(t, proc.Threads, thread.Threads)
+	assert.Same(t, proc, s.WithCredentials(proc, proc.Credentials))
+	assert.Same(t, proc, find(t, s, 10))
+	assert.Equal(t, "root", proc.Username)
 }
 
 func TestUsersOfContainer(t *testing.T) {
@@ -814,7 +832,7 @@ func TestMergeUserAndSession(t *testing.T) {
 func TestMergeThreads(t *testing.T) {
 	const start, end, tid = 100, 200, 11
 	add := func(time uint64) func(Snapshotter, *pstypes.PS) {
-		return func(s Snapshotter, proc *pstypes.PS) { s.AddThread(proc, tid, time) }
+		return func(s Snapshotter, proc *pstypes.PS) { s.AddThread(proc, tid, pstypes.Thread{}, time) }
 	}
 	remove := func(time uint64) func(Snapshotter, *pstypes.PS) {
 		return func(s Snapshotter, proc *pstypes.PS) { s.RemoveThread(proc, tid, time) }
@@ -852,15 +870,36 @@ func TestMergeThreads(t *testing.T) {
 	}
 }
 
+// A scan knows what the threads are like, except for those that have started since.
+func TestMergeCredentialsOfThreads(t *testing.T) {
+	alice, bob := pstypes.Thread{Credentials: pstypes.Credentials{RealUID: 1000}}, pstypes.Thread{Credentials: pstypes.Credentials{RealUID: 1001}}
+	s := NewSnapshotter()
+	known := newProc(10, 1, 5, 3, "/bin/smbd")
+	s.Put(known)
+	s.AddThread(known, 11, pstypes.Thread{}, 50)
+	s.AddThread(known, 12, pstypes.Thread{}, 150)
+	known.Threads.Update(12, bob)
+
+	found := newProc(10, 1, 5, 3, "/bin/smbd")
+	found.Threads = pstypes.NewThreads()
+	found.Threads.Add(11, alice)
+	s.Merge(newScan(100, 200, found))
+
+	proc := find(t, s, 10)
+	assert.Zero(t, proc.Credentials)
+	assert.Equal(t, alice.Credentials, proc.ThreadCredentials(11))
+	assert.Equal(t, bob.Credentials, proc.ThreadCredentials(12))
+}
+
 // The scan came across a thread that didn't survive the execution of a program, and only
 // then across the process.
 func TestMergeThreadsVisitedBeforeExecution(t *testing.T) {
 	s := NewSnapshotter()
 	former := newProc(10, 1, 5, 3, "/bin/app")
 	s.Put(former)
-	s.AddThread(former, 9, 50)
+	s.AddThread(former, 9, pstypes.Thread{}, 50)
 	s.Exec(at(130, newProc(10, 1, 5, 4, "/bin/app")))
-	s.AddThread(find(t, s, 10), 12, 160)
+	s.AddThread(find(t, s, 10), 12, pstypes.Thread{}, 160)
 
 	found := newProc(10, 1, 5, 4, "/bin/app")
 	found.Threads = pstypes.NewThreads(9)
@@ -909,7 +948,7 @@ func TestMergeThreadsAndDirectory(t *testing.T) {
 			}
 			known.Cwd, known.CaptureBootTime = tt.cwd, tt.cwdAt
 			s.Put(known)
-			s.AddThread(known, 11, 6)
+			s.AddThread(known, 11, pstypes.Thread{}, 6)
 
 			found := at(visited, newProc(10, 1, 5, 4, "/bin/app"))
 			found.Cwd, found.Threads = "/found", pstypes.NewThreads(12)
@@ -947,6 +986,7 @@ func TestConcurrentReads(t *testing.T) {
 					_ = proc.Cwd + proc.Username + proc.String()
 					_ = proc.Ancestors()
 					_ = proc.Threads.Len()
+					_ = proc.ThreadCredentials(pid)
 					for _, m := range proc.Mmaps {
 						_ = m.File
 					}
@@ -960,13 +1000,14 @@ func TestConcurrentReads(t *testing.T) {
 		pid := uint32(i%15) + 2
 		proc := newProc(pid, pid-1, i+2, i, "/bin/app")
 		s.Fork(proc)
-		s.AddThread(proc, uint32(i), i)
+		s.AddThread(proc, uint32(i), pstypes.Thread{}, i)
 		proc = s.AddMmap(proc, mmapAt(i, "/lib/a.so"))
 		proc = s.AddMmap(proc, mmapAt(i+1, "/lib/b.so"))
 		proc = s.RemoveMmaps(proc, i, 4096)
 		proc = proc.Clone()
 		proc.SetCwd("/tmp", i+2)
 		proc.SetCredentials(pstypes.Credentials{RealUID: uint32(i)})
+		proc.Threads.Update(uint32(i), pstypes.Thread{Credentials: proc.Credentials})
 		proc.SetSession(uint32(i), uint32(i))
 		s.Put(proc)
 		s.RemoveThread(proc, uint32(i), i)

@@ -67,9 +67,12 @@ type Snapshotter interface {
 
 	// AddThread adds the thread that started at the given time, in nanoseconds since
 	// boot, to the process.
-	AddThread(proc *pstypes.PS, tid uint32, bootTime uint64)
+	AddThread(proc *pstypes.PS, tid uint32, thread pstypes.Thread, bootTime uint64)
 	// RemoveThread removes the thread that ended at the given time from the process.
 	RemoveThread(proc *pstypes.PS, tid uint32, bootTime uint64)
+	// WithCredentials returns the state of the process on behalf of a thread that has the
+	// given credentials. It doesn't change the process.
+	WithCredentials(proc *pstypes.PS, creds pstypes.Credentials) *pstypes.PS
 	// AddMmap adds the memory mapping to the process and returns the new state.
 	AddMmap(proc *pstypes.PS, mmap pstypes.Mmap) *pstypes.PS
 	// RemoveMmaps removes the memory mappings inside the region from the process and
@@ -216,8 +219,8 @@ func (s *snapshotter) Exit(id Identity) (*pstypes.PS, bool) {
 	return last, true
 }
 
-func (s *snapshotter) AddThread(proc *pstypes.PS, tid uint32, bootTime uint64) {
-	proc.Threads.Add(tid)
+func (s *snapshotter) AddThread(proc *pstypes.PS, tid uint32, thread pstypes.Thread, bootTime uint64) {
+	proc.Threads.Add(tid, thread)
 	s.threads.add(threadChange{proc: instanceOf(proc), time: bootTime, tid: tid, kind: threadStarted})
 }
 
@@ -226,6 +229,16 @@ func (s *snapshotter) AddThread(proc *pstypes.PS, tid uint32, bootTime uint64) {
 func (s *snapshotter) RemoveThread(proc *pstypes.PS, tid uint32, bootTime uint64) {
 	proc.Threads.Remove(tid)
 	s.threads.add(threadChange{proc: instanceOf(proc), time: bootTime, tid: tid, kind: threadEnded})
+}
+
+func (s *snapshotter) WithCredentials(proc *pstypes.PS, creds pstypes.Credentials) *pstypes.PS {
+	if proc.Credentials == creds {
+		return proc
+	}
+	proc = proc.Clone()
+	proc.SetCredentials(creds)
+	proc.Username = s.username(proc)
+	return proc
 }
 
 // AddMmap replaces the mapping at the same address.
@@ -295,7 +308,7 @@ func (s *snapshotter) Merge(scan *Scan) (added, updated, removed int) {
 				updated++
 			}
 			for _, c := range changes[instanceOf(proc)] {
-				c.apply(proc.Threads)
+				c.apply(proc.Threads, known.Threads)
 			}
 			proc = reconcile(known, proc)
 		}
@@ -518,14 +531,18 @@ const (
 	threadsGone
 )
 
-func (c *threadChange) apply(threads *pstypes.Threads) {
+// apply makes up for the change that the scan didn't get to see. The known threads tell
+// what the ones that have started are like by now.
+func (c *threadChange) apply(found, known *pstypes.Threads) {
 	switch c.kind {
 	case threadStarted:
-		threads.Add(c.tid)
+		if thread, ok := known.Get(c.tid); ok {
+			found.Add(c.tid, thread)
+		}
 	case threadEnded:
-		threads.Remove(c.tid)
+		found.Remove(c.tid)
 	case threadsGone:
-		threads.Assign(pstypes.NewThreads())
+		found.Assign(pstypes.NewThreads())
 	}
 }
 

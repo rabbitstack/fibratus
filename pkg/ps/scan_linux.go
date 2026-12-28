@@ -61,7 +61,7 @@ func (s *Scan) Add(rec *ebpf.EventRecord) error {
 		s.threads[id] = pstypes.NewThreads()
 	}
 	if rec.Header.TID != rec.Header.PID {
-		s.threads[id].Add(rec.Header.TID)
+		s.threads[id].Add(rec.Header.TID, pstypes.Thread{Credentials: credentials(&rec.Task)})
 	}
 
 	if rec.Header.Type != ebpf.RecordProcess {

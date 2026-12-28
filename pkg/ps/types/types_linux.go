@@ -115,8 +115,8 @@ type PS struct {
 	// with the PID, it identifies the process even if the PID gets reused.
 	StartBootTime uint64 `json:"start_boot_time"`
 
-	// Credentials tell on whose behalf the process acts. Every thread has its own, and
-	// the ones of the main thread count.
+	// Credentials tell on whose behalf the process acts. They are the ones of the main
+	// thread, unless the state belongs to an event that another thread has caused.
 	Credentials Credentials `json:"credentials"`
 
 	// PGID is the process group. It goes by the PID of the process that created it, so
@@ -406,37 +406,60 @@ func (ps *PS) Ancestors() []string {
 	return ancestors
 }
 
-// Threads is a set of thread identifiers. It is safe for concurrent use. A nil set
-// is empty and stays so.
-type Threads struct {
-	mu   sync.RWMutex
-	tids map[uint32]struct{}
+// ThreadCredentials returns the credentials that the thread has as far as they are known.
+// Otherwise, it is assumed to have the ones of the main thread.
+func (ps *PS) ThreadCredentials(tid uint32) Credentials {
+	if thread, ok := ps.Threads.Get(tid); ok {
+		return thread.Credentials
+	}
+	return ps.Credentials
 }
 
-// NewThreads creates a set with the given threads.
+// Thread is what tells a thread from the others of the process.
+type Thread struct {
+	// Credentials tell on whose behalf the thread acts. A syscall only changes the ones of
+	// the thread that makes it. It is the C library that makes the others follow.
+	Credentials Credentials
+}
+
+// Threads holds threads by their identifiers. It is safe for concurrent use. A nil value
+// has no threads and stays so.
+type Threads struct {
+	mu   sync.RWMutex
+	tids map[uint32]Thread
+}
+
+// NewThreads returns threads that have the given identifiers.
 func NewThreads(tids ...uint32) *Threads {
 	t := &Threads{}
 	for _, tid := range tids {
-		t.Add(tid)
+		t.Add(tid, Thread{})
 	}
 	return t
 }
 
-// Add adds the thread. It is discarded if the process already has the maximum
-// number of threads.
-func (t *Threads) Add(tid uint32) {
+// Add adds the thread or replaces the one with the same identifier. It is discarded if
+// the process already has the maximum number of threads.
+func (t *Threads) Add(tid uint32, thread Thread) {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.tids) >= maxThreads {
+	if _, ok := t.tids[tid]; !ok && len(t.tids) >= maxThreads {
 		return
 	}
 	if t.tids == nil {
-		t.tids = make(map[uint32]struct{})
+		t.tids = make(map[uint32]Thread)
 	}
-	t.tids[tid] = struct{}{}
+	t.tids[tid] = thread
+}
+
+// Update replaces the thread if there is one with the identifier.
+func (t *Threads) Update(tid uint32, thread Thread) {
+	if known, ok := t.Get(tid); ok && known != thread {
+		t.Add(tid, thread)
+	}
 }
 
 // Remove removes the thread.
@@ -457,14 +480,20 @@ func (t *Threads) Assign(other *Threads) {
 	t.tids = other.tids
 }
 
-// Contains reports whether the thread belongs to the process.
-func (t *Threads) Contains(tid uint32) bool {
+// Get returns the thread with the identifier. It reports false if there is none.
+func (t *Threads) Get(tid uint32) (Thread, bool) {
 	if t == nil {
-		return false
+		return Thread{}, false
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	_, ok := t.tids[tid]
+	thread, ok := t.tids[tid]
+	return thread, ok
+}
+
+// Contains reports whether there is a thread with the identifier.
+func (t *Threads) Contains(tid uint32) bool {
+	_, ok := t.Get(tid)
 	return ok
 }
 

@@ -415,6 +415,7 @@ func TestProbeAllEvents(t *testing.T) {
 		{"main thread exits first", testMainThreadExitsFirst},
 		{"io_uring worker exits last", testWorkerExitsLast},
 		{"working directory of a thread", testWorkingDirectoryOfThread},
+		{"credentials of a thread", testCredentialsOfThread},
 		{"files", testFileEvents},
 		{"path resolution", testResolvesPaths},
 		{"directories and links", testDirectoriesAndLinks},
@@ -2070,6 +2071,70 @@ os.close(os.open("/etc/hostname", os.O_RDONLY))
 		}
 	}
 	assert.Equal(t, []string{"/tmp", "/tmp", "/etc"}, cwds)
+}
+
+// A server may have a thread act on behalf of a client, which leaves the other threads
+// alone. It takes the C library to change them all.
+func testCredentialsOfThread(t *testing.T, p *Probe, c *eventCollector) {
+	daemon, err := user.LookupId("1")
+	require.NoError(t, err)
+	cmd, resume := startPython(t, `
+def mark(): os.close(os.open("/etc/hostname", os.O_RDONLY))
+def impersonate():
+    syscall(117, 1, 1, 0)                # setresuid
+    mark(); done.set(); back.wait()
+    syscall(117, 0, 0, 0)
+    mark()
+done, back = threading.Event(), threading.Event()
+worker = threading.Thread(target=impersonate); worker.start()
+done.wait(); mark()
+sys.stdin.read()
+back.set(); worker.join()
+
+changed = threading.Event()
+worker = threading.Thread(target=lambda: (changed.wait(), mark())); worker.start()
+os.setuid(1)
+mark()
+changed.set(); worker.join()
+`)
+	pid := cmd.Process.Pid
+	setuid := await(t, c, "setuid", of(event.Setuid, pid))
+	running, err := p.scan()
+	require.NoError(t, err)
+	scanned := ps.NewSnapshotter()
+	scanned.Merge(running)
+	for _, psnap := range []ps.Snapshotter{p.psnap, scanned} {
+		proc, ok := psnap.Find(setuid.PID)
+		require.True(t, ok)
+		assert.Zero(t, proc.Credentials.EffectiveUID)
+		assert.Equal(t, uint32(1), proc.ThreadCredentials(setuid.Tid).EffectiveUID)
+	}
+
+	resume()
+	require.NoError(t, cmd.Wait())
+	var got []string
+	for _, evt := range eventsOf(t, c, pid, event.Setuid, event.Openat) {
+		if evt.Type == event.Openat && evt.GetParamAsString(params.FilePath) != "/etc/hostname" {
+			continue
+		}
+		thread := "worker"
+		if evt.Tid == evt.PID {
+			thread = "main"
+		}
+		creds := evt.PS.Credentials
+		got = append(got, fmt.Sprintf("%s %s %s:%d privileged=%t", thread, evt.Type, evt.PS.Username, creds.EffectiveUID, creds.CapEffective != 0))
+	}
+	assert.Equal(t, []string{
+		"worker setuid root:0 privileged=true",
+		"worker openat " + daemon.Username + ":1 privileged=false",
+		"main openat root:0 privileged=true",
+		"worker setuid " + daemon.Username + ":1 privileged=false",
+		"worker openat root:0 privileged=true",
+		"worker setuid root:0 privileged=true",
+		"main setuid root:0 privileged=true",
+		"main openat " + daemon.Username + ":1 privileged=false",
+		"worker openat " + daemon.Username + ":1 privileged=false",
+	}, got)
 }
 
 // A process lives for as long as any of its threads does.
