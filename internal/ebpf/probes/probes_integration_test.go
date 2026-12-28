@@ -23,6 +23,7 @@ package probes
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"slices"
@@ -164,6 +165,11 @@ func TestTaskIterator(t *testing.T) {
 	require.NoError(t, err)
 	exe, err := os.Executable()
 	require.NoError(t, err)
+	loginUID := uint64(math.MaxUint32)
+	if b, err := os.ReadFile("/proc/self/loginuid"); err == nil {
+		loginUID, err = strconv.ParseUint(string(b), 10, 32)
+		require.NoError(t, err)
+	}
 
 	// every run has to start over
 	for range 3 {
@@ -198,6 +204,7 @@ func TestTaskIterator(t *testing.T) {
 		assert.NotZero(t, task.ExecID)
 		assert.NotZero(t, self.ParentStartBootTime)
 		assert.LessOrEqual(t, self.ParentStartBootTime, task.StartBootTime)
+		assert.Equal(t, uint32(loginUID), self.LoginUID)
 	}
 }
 

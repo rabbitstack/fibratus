@@ -78,6 +78,9 @@
 #define CLONE_VFORK 0x00004000
 #define CLONE_THREAD 0x00010000
 
+/* stands for no user at all */
+#define INVALID_UID 0xffffffff
+
 #define PF_EXITING 0x00000004
 #define PF_IO_WORKER 0x00000010
 #define PF_KTHREAD 0x00200000

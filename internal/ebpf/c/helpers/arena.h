@@ -216,6 +216,19 @@ static __always_inline void arena__store_kernel_str_param(struct arena *arena,
                     PATH_BUF_LEN + 1);
 }
 
+/* Same as above, but cuts the string if it exceeds the size, including NUL. */
+static __always_inline void arena__store_kernel_strn_param(struct arena *arena,
+                                                           const void *str,
+                                                           const u32 cap)
+{
+  u32 pos = arena__pos(arena);
+
+  arena__commit_str(arena,
+                    pos,
+                    bpf_probe_read_kernel_str(&arena->data[pos], cap, str),
+                    cap);
+}
+
 /* == blobs ============================================================== */
 
 /* Reserves room for the length and returns the position of the content. */

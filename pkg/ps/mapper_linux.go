@@ -72,6 +72,8 @@ func (m *Mapper) Proc(r *ebpf.EventRecord) (*pstypes.PS, error) {
 	proc.Cwd = cur.Str()
 	proc.CapEffective = cur.U64()
 	proc.ParentStartBootTime = cur.U64()
+	proc.TTY = ttyName(cur.Str())
+	proc.LoginUID = cur.U32()
 	proc.Envs = envs(cur.Strs())
 	if err := cur.Err(); err != nil {
 		return nil, fmt.Errorf("decoding task info of process %d: %w", r.Header.PID, err)
@@ -115,6 +117,7 @@ func (m *Mapper) PartialProc(e *event.Event) *pstypes.PS {
 		Credentials:     CredentialsOf(e),
 		PGID:            e.Params.GetUint32(params.PGIDIdx),
 		SessionID:       e.Params.GetUint32(params.SIDIdx),
+		LoginUID:        pstypes.NoLoginUID,
 		StartBootTime:   start,
 		StartTime:       m.clock.Time(start),
 		CaptureBootTime: m.clock.BootTime(e.Timestamp),
@@ -130,6 +133,15 @@ func (m *Mapper) Mmap(e *event.Event) pstypes.Mmap {
 		Type:        "file",
 		File:        e.GetParamAsString(params.FilePath),
 	}
+}
+
+// ttyName turns the name that the kernel has for a terminal into the path below /dev. The
+// pseudoterminals are the only ones that have a directory of their own.
+func ttyName(name string) string {
+	if n, ok := strings.CutPrefix(name, "pts"); ok {
+		return "pts/" + n
+	}
+	return name
 }
 
 // envs indexes the environment variables by name. The first definition wins if

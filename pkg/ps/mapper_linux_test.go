@@ -57,6 +57,8 @@ func taskRecord(typ uint16, pars ...any) ebpftest.Record {
 			Cwd:                 "/root",
 			CapEffective:        1 << 21,
 			ParentStartBootTime: 3,
+			TTY:                 "pts12",
+			LoginUID:            1000,
 			Envs:                []string{"HOME=/root", "EMPTY=", "bogus", "HOME=/evil", "A=b=c"},
 		},
 	}
@@ -82,6 +84,8 @@ func TestMapperProc(t *testing.T) {
 				Credentials:         sampleCredentials,
 				PGID:                9,
 				SessionID:           8,
+				TTY:                 "pts/12",
+				LoginUID:            1000,
 				CapEffective:        1 << 21,
 				ExecID:              5,
 				ParentStartBootTime: 3,
@@ -90,6 +94,12 @@ func TestMapperProc(t *testing.T) {
 				CaptureBootTime:     99,
 			}, proc)
 		})
+	}
+}
+
+func TestTTYName(t *testing.T) {
+	for name, want := range map[string]string{"": "", "tty1": "tty1", "ttyS0": "ttyS0", "pts0": "pts/0", "pts107": "pts/107"} {
+		assert.Equal(t, want, ttyName(name))
 	}
 }
 
@@ -151,6 +161,7 @@ func TestMapperPartialProc(t *testing.T) {
 
 	want := &pstypes.PS{
 		PID: 10, Ppid: 1, Name: "sshd", Credentials: sampleCredentials, PGID: 9, SessionID: 8,
+		LoginUID:        pstypes.NoLoginUID,
 		StartBootTime:   uint64(time.Second),
 		StartTime:       clock.Time(uint64(time.Second)),
 		CaptureBootTime: 99,

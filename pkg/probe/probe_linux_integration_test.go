@@ -391,6 +391,7 @@ func TestProbeAllEvents(t *testing.T) {
 		{"memory protection", testMemoryProtection},
 		{"users and groups", testUsersAndGroups},
 		{"process groups and sessions", testSessions},
+		{"terminals and logins", testLogin},
 		{"identifiers of a user namespace", testUserNamespace},
 		{"capabilities", testCapabilities},
 		{"seccomp and keyctl", testSeccompAndKeyctl},
@@ -1364,6 +1365,63 @@ mark()
 		"parent setsid group=inherited session=inherited",
 		"parent openat group=own session=own",
 	}, got)
+}
+
+// The script does what a login does. It gets a terminal, records who has logged in and
+// starts a shell.
+func testLogin(t *testing.T, p *Probe, c *eventCollector) {
+	marker := "/login-" + strconv.Itoa(os.Getpid())
+	runPython(t, `
+import pty
+child, terminal = pty.fork()
+if child == 0:
+    if os.path.exists("/proc/self/loginuid"):
+        with open("/proc/self/loginuid", "w") as f: f.write("1000")
+    name = os.ttyname(0)
+    os.execlp("sh", "sh", "-c", "test -e %s%s; setsid test -e /detached%s" % (sys.argv[1], name, sys.argv[1]), name)
+while True:
+    try: os.read(terminal, 100)
+    except OSError: break
+assert os.waitpid(child, 0)[1] >> 8 == 1
+`, marker)
+
+	started := func(cmdline string) *pstypes.PS {
+		return await(t, c, cmdline, func(evt *event.Event) bool {
+			return evt.Type == event.Execve && evt.Params.GetInt64ByName(params.Retval) == 0 &&
+				strings.HasPrefix(evt.GetParamAsString(params.Cmdline), cmdline)
+		}).PS
+	}
+	shell := started("sh -c test -e " + marker)
+	terminal := strings.TrimPrefix(shell.Args[3], "/dev/")
+	assert.Contains(t, terminal, "pts/")
+	assert.Equal(t, terminal, shell.TTY)
+	assert.Equal(t, shell.PID, shell.SessionID)
+	assert.Equal(t, shell.PID, shell.PGID)
+
+	// the tests may have been started by a shell themselves
+	loginShellID := find(t, p, os.Getpid()).LoginShellID
+	if loginShellID == 0 {
+		loginShellID = shell.PID
+	}
+	assert.Equal(t, loginShellID, shell.LoginShellID)
+
+	loginUID := uint32(1000)
+	if _, err := os.Stat("/proc/self/loginuid"); err != nil {
+		loginUID = pstypes.NoLoginUID
+	}
+	assert.Equal(t, loginUID, shell.LoginUID)
+
+	child := started("setsid test -e /detached" + marker)
+	assert.Equal(t, shell.PID, child.Ppid)
+	assert.Equal(t, terminal, child.TTY)
+	assert.Equal(t, shell.PID, child.SessionID)
+	assert.Equal(t, shell.PID, child.PGID, "there is no job control without a user")
+
+	detached := started("test -e /detached" + marker)
+	assert.Empty(t, detached.TTY)
+	assert.Equal(t, detached.PID, detached.SessionID)
+	assert.Equal(t, loginUID, detached.LoginUID)
+	assert.Equal(t, loginShellID, detached.LoginShellID)
 }
 
 // Root in a container is somebody else on the host. If the kernel can't translate an

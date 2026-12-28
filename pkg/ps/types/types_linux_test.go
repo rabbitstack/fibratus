@@ -73,6 +73,55 @@ func TestSetParentBoundsAncestors(t *testing.T) {
 	assert.Len(t, child.Ancestors(), 1)
 }
 
+func TestLoginShell(t *testing.T) {
+	var parent *PS
+	for _, tt := range []struct {
+		name, exe string
+		want      uint32
+	}{
+		{"systemd", "/usr/lib/systemd/systemd", 0},
+		{"sshd", "/usr/sbin/sshd", 0},
+		{"backup.sh", "/usr/bin/bash", 3}, // goes by the name of the script
+		{"sudo", "/usr/bin/sudo", 3},
+		{"bash", "/usr/bin/bash", 3},
+		{"vim", "/usr/bin/vim", 3},
+	} {
+		child := &PS{PID: 1, Name: tt.name, Exe: tt.exe}
+		if parent != nil {
+			child.PID = parent.PID + 1
+		}
+		child.SetParent(parent)
+		assert.Equal(t, tt.want, child.LoginShellID, tt.name)
+		parent = child
+	}
+
+	// the shell counts even if the chain of the ancestors doesn't reach back to it
+	for range maxAncestors * 2 {
+		child := &PS{Name: "daemon", Exe: "/bin/daemon"}
+		child.SetParent(parent)
+		parent = child
+	}
+	assert.NotContains(t, parent.Ancestors(), "backup.sh (3)")
+	assert.Equal(t, uint32(3), parent.LoginShellID)
+
+	parent.PID = 9
+	parent.SetParent(nil)
+	assert.Zero(t, parent.LoginShellID)
+	parent.Name, parent.Exe = "ash", "/bin/busybox"
+	parent.SetParent(&PS{Name: "flash", Exe: "/bin/flash"})
+	assert.Equal(t, uint32(9), parent.LoginShellID)
+}
+
+func TestSetSession(t *testing.T) {
+	ps := &PS{PID: 10, PGID: 10, SessionID: 1, TTY: "pts/0"}
+	ps.SetSession(11, 1)
+	assert.Equal(t, uint32(11), ps.PGID)
+	assert.Equal(t, "pts/0", ps.TTY)
+	ps.SetSession(10, 10)
+	assert.Equal(t, uint32(10), ps.SessionID)
+	assert.Empty(t, ps.TTY)
+}
+
 func TestThreads(t *testing.T) {
 	threads := NewThreads(2, 3)
 	threads.Add(3)

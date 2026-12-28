@@ -479,7 +479,9 @@ func TestChangeOfUserAndSession(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())
 	h := &recorder{}
 	p.AddEventHandler(h)
-	f.baseline = []ebpftest.Record{procRecord(testPID, 1, second, "su", "/bin/su", "/", "su")}
+	su := procRecord(testPID, 1, second, "su", "/bin/su", "/", "su")
+	su.TaskInfo.TTY = "pts0"
+	f.baseline = []ebpftest.Record{su}
 
 	setgid := newRecord(event.Setgid, testPID, 1, second, "su", uint32(100), uint32(100), uint32(100))
 	setgid.Task.GID = 100
@@ -502,12 +504,12 @@ func TestChangeOfUserAndSession(t *testing.T) {
 	var got []string
 	for _, evt := range h.all() {
 		creds := evt.PS.Credentials
-		got = append(got, fmt.Sprintf("%s by %d(%d):%d in %d:%d", evt.Type, creds.RealUID, creds.EffectiveUID, creds.RealGID,
-			evt.PS.PGID, evt.PS.SessionID))
+		got = append(got, fmt.Sprintf("%s by %d(%d):%d in %d:%d %s", evt.Type, creds.RealUID, creds.EffectiveUID, creds.RealGID,
+			evt.PS.PGID, evt.PS.SessionID, evt.PS.TTY))
 	}
 	assert.Equal(t, []string{
-		"setgid by 0(0):0 in 0:0", "setuid by 0(0):100 in 0:0", "setsid by 1000(1000):100 in 0:0",
-		"kill by 1000(1000):100 in 7:5000000", "kill by 1000(2):100 in 7:5000000",
+		"setgid by 0(0):0 in 0:0 pts/0", "setuid by 0(0):100 in 0:0 pts/0", "setsid by 1000(1000):100 in 0:0 pts/0",
+		"kill by 1000(1000):100 in 7:5000000 ", "kill by 1000(2):100 in 7:5000000 ",
 	}, got)
 }
 
@@ -699,20 +701,21 @@ type modelLookup struct {
 
 type modelProc struct {
 	pid, ppid, creator, uid uint32
+	sid                     uint32
 	start, execID           uint64
-	exe, cwd                string
+	exe, cwd, tty           string
 	creatorStart            uint64
 	creatorExe              string
 	threads                 []uint32
-	// when the user last changed
-	uidAt uint64
+	// when the user and the session last changed
+	idsAt uint64
 	// The probe can't tell who created the process if the event was lost. Nor does it
-	// know in which order a scan and the events saw the user change.
-	creatorUnsure, uidUnsure bool
+	// know in which order a scan and the events saw the identifiers change.
+	creatorUnsure, idsUnsure bool
 }
 
 // merged tells the process that the scan was merged.
-func (proc *modelProc) merged(scan *ps.Scan) { proc.uidUnsure = proc.uidAt >= scan.Start }
+func (proc *modelProc) merged(scan *ps.Scan) { proc.idsUnsure = proc.idsAt >= scan.Start }
 
 // modelIDs is the number of identifiers that processes and threads share. It is small
 // to have them reused often.
@@ -736,13 +739,13 @@ func (k *kernelModel) owner(id uint32) *modelProc {
 
 func (k *kernelModel) record(proc *modelProc, typ event.Type, pars ...any) ebpftest.Record {
 	rec := newRecord(typ, proc.pid, proc.ppid, proc.start, path.Base(proc.exe), pars...)
-	rec.Header.Timestamp, rec.Task.UID, rec.Task.ExecID = k.now, proc.uid, proc.execID
+	rec.Header.Timestamp, rec.Task.UID, rec.Task.SID, rec.Task.ExecID = k.now, proc.uid, proc.sid, proc.execID
 	return rec
 }
 
 func (k *kernelModel) recordTaskInfo(proc *modelProc, typ event.Type, pars ...any) ebpftest.Record {
 	rec := k.record(proc, typ, pars...)
-	rec.TaskInfo = &ebpftest.TaskInfo{Exe: proc.exe, Args: []string{proc.exe}, Cwd: proc.cwd}
+	rec.TaskInfo = &ebpftest.TaskInfo{Exe: proc.exe, Args: []string{proc.exe}, Cwd: proc.cwd, TTY: proc.tty}
 	if parent := k.procs[proc.ppid]; parent != nil {
 		rec.TaskInfo.ParentStartBootTime = parent.start
 	}
@@ -781,7 +784,7 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 		// the kernel takes the start time a while before it reports the process, but
 		// after the identifier has become available
 		child.start = max(proc.start+1, k.exits[id]+1, k.now-uint64(k.rnd.IntN(30)))
-		child.threads, child.uidAt, child.creatorUnsure, child.uidUnsure = nil, 0, false, false
+		child.threads, child.idsAt, child.creatorUnsure, child.idsUnsure = nil, 0, false, false
 		k.procs[id] = &child
 		rec := k.recordTaskInfo(&child, event.Clone, uint64(unix.SIGCHLD))
 		rec.Header.Ret = int64(id)
@@ -789,7 +792,8 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 	case 2:
 		proc.execID++
 		proc.exe = "/bin/" + strconv.Itoa(k.rnd.IntN(3))
-		proc.threads, proc.uidAt, proc.uidUnsure = nil, 0, false
+		proc.tty = []string{"", "tty1", proc.tty}[k.rnd.IntN(3)]
+		proc.threads, proc.idsAt, proc.idsUnsure = nil, 0, false
 		return proc, k.recordTaskInfo(proc, event.Execve)
 	case 3:
 		proc.cwd = "/" + strconv.Itoa(k.rnd.IntN(3))
@@ -833,7 +837,11 @@ func (k *kernelModel) step() (*modelProc, ebpftest.Record) {
 		done.rec.Header.Timestamp = k.now
 		return &done.proc, done.rec
 	}
-	proc.uid, proc.uidAt, proc.uidUnsure = uint32(k.rnd.IntN(3)), k.now, false
+	proc.uid, proc.idsAt, proc.idsUnsure = uint32(k.rnd.IntN(3)), k.now, false
+	if k.rnd.IntN(3) == 0 {
+		// there is no way back into a session
+		proc.sid, proc.tty = uint32(k.now), ""
+	}
 	if k.rnd.IntN(2) == 0 {
 		return proc, k.record(proc, event.Setuid, proc.uid, proc.uid, proc.uid)
 	}
@@ -849,8 +857,10 @@ func (k *kernelModel) diff(want *modelProc, got *pstypes.PS) string {
 		return "another program"
 	case got.Cwd != want.cwd:
 		return "another working directory"
-	case !want.uidUnsure && got.Credentials.RealUID != want.uid:
+	case !want.idsUnsure && got.Credentials.RealUID != want.uid:
 		return "another user"
+	case !want.idsUnsure && (got.SessionID != want.sid || got.TTY != want.tty):
+		return "another session or terminal"
 	case !want.creatorUnsure && got.Ppid != want.creator:
 		return "another parent"
 	case got.Parent != nil && (got.Parent.PID != got.Ppid || got.Parent.StartBootTime >= got.StartBootTime):

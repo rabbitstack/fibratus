@@ -133,7 +133,33 @@ static __always_inline struct file *extract__exe_file(struct task_struct *task)
   return mm ? BPF_CORE_READ(mm, exe_file) : NULL;
 }
 
+/*
+ * The user who has logged in, no matter who the task has become since. The
+ * kernel only keeps track if it supports auditing.
+ */
+static __always_inline u32 extract__loginuid(struct task_struct *task)
+{
+  if (!bpf_core_field_exists(task->loginuid))
+    return INVALID_UID;
+  return task->loginuid.val;
+}
+
 /* == parameters ========================================================= */
+
+/*
+ * Appends the name of the terminal that controls the session. The kernel takes
+ * it away from the process when somebody hangs up.
+ */
+static __always_inline void arena__store_tty_param(struct arena *arena,
+                                                   struct task_struct *task)
+{
+  struct tty_struct *tty = BPF_CORE_READ(task, signal, tty);
+
+  if (tty)
+    arena__store_kernel_strn_param(arena, tty->name, sizeof(tty->name));
+  else
+    arena__store_empty_param(arena);
+}
 
 /*
  * Appends the task info, which tells what the process is running. Fork, exec
@@ -187,7 +213,13 @@ arena__store_task_info(struct arena *arena, struct task_struct *task,
   /* === Info 5: parent_start_boottime ==================================== */
   arena__store_u64_param(arena, extract__start_boottime(parent));
 
-  /* === Info 6: envs ===================================================== */
+  /* === Info 6: tty ====================================================== */
+  arena__store_tty_param(arena, task);
+
+  /* === Info 7: loginuid ================================================= */
+  arena__store_u32_param(arena, extract__loginuid(task));
+
+  /* === Info 8: envs ===================================================== */
   arena__store_user_range_param(arena,
                                 owner,
                                 envs[0],

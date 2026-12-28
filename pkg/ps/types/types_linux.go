@@ -24,6 +24,9 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/fnv"
+	"math"
+	"path"
+	"slices"
 	"sync"
 	"time"
 
@@ -38,6 +41,13 @@ const (
 	// maxThreads bounds the threads retained per process.
 	maxThreads = 1 << 15
 )
+
+// NoLoginUID is the login user of the processes that don't stem from a login, such as
+// services.
+const NoLoginUID = math.MaxUint32
+
+// shells are the names of the programs that count as a shell.
+var shells = []string{"ash", "bash", "csh", "dash", "fish", "ksh", "mksh", "pwsh", "rbash", "sh", "tcsh", "zsh"}
 
 // PS is the state of a process as of some point in time. It never changes once it
 // was handed to the snapshotter, so it can be read without locking. Changes are
@@ -88,6 +98,19 @@ type PS struct {
 	// SessionID is the session. It goes by the PID of the process that created it, such
 	// as the login shell.
 	SessionID uint32 `json:"session_id"`
+
+	// TTY is the terminal that controls the session, such as pts/0. It is empty if there
+	// is none, as is the case for services. Nothing tells that a process has acquired a
+	// terminal until it forks or executes a program.
+	TTY string `json:"tty"`
+
+	// LoginUID is the user who logged in, no matter who the process has become since by
+	// means of su or the like. It is NoLoginUID if the process doesn't stem from a login.
+	LoginUID uint32 `json:"login_uid"`
+
+	// LoginShellID is the PID of the oldest shell among the process and its ancestors, or
+	// zero if there is none. It tells which processes belong to the same login.
+	LoginShellID uint32 `json:"login_shell_id"`
 
 	// CapEffective is the effective capability set as of the last fork or exec.
 	CapEffective uint64 `json:"cap_effective"`
@@ -154,15 +177,27 @@ func (ps *PS) SetCredentials(creds Credentials) {
 	ps.Credentials, ps.Username = creds, ""
 }
 
-// SetSession moves the process to another process group and session.
+// SetSession moves the process to another process group and session. A new session
+// starts out without a terminal.
 func (ps *PS) SetSession(pgid, sessionID uint32) {
+	if ps.SessionID != sessionID {
+		ps.TTY = ""
+	}
 	ps.PGID, ps.SessionID = pgid, sessionID
 }
 
-// SetParent links the process to its parent. If the chain of the ancestors gets
-// too long, only the nearest ones are kept. The states of the ancestors belong to
-// other processes too, so the chain is cut on a copy.
+// SetParent links the process to its parent, which also gives away the login shell. If
+// the chain of the ancestors gets too long, only the nearest ones are kept. The states of
+// the ancestors belong to other processes too, so the chain is cut on a copy.
 func (ps *PS) SetParent(parent *PS) {
+	ps.LoginShellID = 0
+	if parent != nil {
+		ps.LoginShellID = parent.LoginShellID
+	}
+	if ps.LoginShellID == 0 && ps.isShell() {
+		ps.LoginShellID = ps.PID
+	}
+
 	if parent == nil {
 		ps.Parent, ps.ancestors = nil, 0
 		return
@@ -186,6 +221,12 @@ func (ps *PS) withAncestors(n int) *PS {
 		cur.Parent = cur.Parent.Clone()
 		n--
 	}
+}
+
+// isShell reports whether the process runs a shell. The name tells which one it is if a
+// single executable implements them all, such as busybox. A script has a name of its own.
+func (ps *PS) isShell() bool {
+	return slices.Contains(shells, ps.Name) || slices.Contains(shells, path.Base(ps.Exe))
 }
 
 // IsPartial reports whether it is unknown what the process is running, because its

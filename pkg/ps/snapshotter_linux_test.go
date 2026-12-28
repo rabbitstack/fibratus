@@ -79,6 +79,7 @@ func TestForkInheritsProgram(t *testing.T) {
 
 	child := childOf(parent, 20, 2, 5, "/bin/bash")
 	child.Name, child.Args, child.Cmdline, child.Cwd = "[kworker]", []string{"[kworker]"}, "[kworker]", "/tmp"
+	child.TTY, child.LoginUID = "pts/0", 1000
 	s.Fork(child)
 
 	child = find(t, s, 20)
@@ -89,6 +90,8 @@ func TestForkInheritsProgram(t *testing.T) {
 	assert.Equal(t, map[string]string{"HOME": "/root"}, child.Envs)
 	assert.Equal(t, parent.Mmaps, child.Mmaps)
 	assert.Equal(t, "/tmp", child.Cwd)
+	assert.Equal(t, "pts/0", child.TTY)
+	assert.Equal(t, uint32(1000), child.LoginUID)
 	assert.Zero(t, child.Threads.Len(), "only the thread that forks is duplicated")
 
 	// from here on, the address spaces are apart
@@ -517,6 +520,37 @@ func TestSetCredentials(t *testing.T) {
 	assert.Equal(t, "root", proc.Username, "a state that was handed out never changes")
 }
 
+// The oldest shell stands for the login, no matter how much of the ancestry is learned
+// from events and how much from a scan.
+func TestLoginShellOfDescendants(t *testing.T) {
+	s := NewSnapshotter()
+	s.Merge(newScan(100, 200,
+		newProc(30, 20, 3, 6, "/usr/bin/sudo"),
+		newProc(20, 10, 2, 5, "/usr/bin/bash"),
+		newProc(10, 1, 1, 4, "/usr/sbin/sshd"),
+	))
+	assert.Zero(t, find(t, s, 10).LoginShellID)
+	assert.Equal(t, uint32(20), find(t, s, 20).LoginShellID)
+	assert.Equal(t, uint32(20), find(t, s, 30).LoginShellID)
+
+	s.Fork(childOf(find(t, s, 30), 40, 300, 6, "/usr/bin/sudo"))
+	assert.Equal(t, uint32(20), find(t, s, 40).LoginShellID)
+	s.Exec(newProc(40, 30, 300, 7, "/usr/bin/zsh"))
+	assert.Equal(t, uint32(20), find(t, s, 40).LoginShellID)
+
+	s.Fork(childOf(find(t, s, 10), 50, 301, 4, "/usr/sbin/sshd"))
+	assert.Zero(t, find(t, s, 50).LoginShellID)
+	s.Exec(newProc(50, 10, 301, 5, "/usr/bin/zsh"))
+	assert.Equal(t, uint32(50), find(t, s, 50).LoginShellID)
+	// the shell may give way to another program
+	s.Exec(newProc(50, 10, 301, 6, "/usr/bin/top"))
+	assert.Zero(t, find(t, s, 50).LoginShellID)
+
+	// the creator is only known from its child
+	s.Fork(childOf(newProc(60, 1, 5, 2, "/usr/bin/dash"), 61, 302, 2, "/usr/bin/dash"))
+	assert.Equal(t, uint32(60), find(t, s, 61).LoginShellID)
+}
+
 func TestFindParent(t *testing.T) {
 	s := NewSnapshotter()
 	parent := newProc(10, 1, 5, 1, "/bin/sh")
@@ -709,12 +743,15 @@ func TestMergeUserAndSession(t *testing.T) {
 	s.Put(newProc(10, 1, 5, 3, "/bin/su"))
 	found := at(150, newProc(10, 1, 5, 3, "/bin/su"))
 	found.Credentials, found.PGID, found.SessionID = sampleCredentials, 9, 8
+	found.TTY, found.LoginUID = "pts/0", 1000
 	s.Merge(newScan(100, 200, found))
 
 	proc := find(t, s, 10)
 	assert.Equal(t, sampleCredentials, proc.Credentials)
 	assert.Equal(t, uint32(9), proc.PGID)
 	assert.Equal(t, uint32(8), proc.SessionID)
+	assert.Equal(t, "pts/0", proc.TTY)
+	assert.Equal(t, uint32(1000), proc.LoginUID)
 }
 
 // The scan visits the threads one after the other. It doesn't know what has happened to

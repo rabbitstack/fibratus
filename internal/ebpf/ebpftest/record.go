@@ -49,6 +49,8 @@ type TaskInfo struct {
 	CapEffective uint64
 	// ParentStartBootTime is the start time of the process that PPID refers to.
 	ParentStartBootTime uint64
+	TTY                 string
+	LoginUID            uint32
 	Envs                []string
 }
 
@@ -62,7 +64,9 @@ func DecodeTaskInfo(r *ebpf.EventRecord) TaskInfo {
 	info.Cwd, off = r.ReadString(off)
 	info.CapEffective = r.ReadUint64(off)
 	info.ParentStartBootTime = r.ReadUint64(off + 8)
-	info.Envs, _ = r.ReadStrings(off + 16)
+	info.TTY, off = r.ReadString(off + 16)
+	info.LoginUID = r.ReadUint32(off)
+	info.Envs, _ = r.ReadStrings(off + 4)
 	return info
 }
 
@@ -111,7 +115,8 @@ func (r Record) Encode() []byte {
 	b = appendParams(b, r.Params...)
 	if info := r.TaskInfo; info != nil {
 		le.PutUint16(b[30:], uint16(len(b)))
-		b = appendParams(b, info.Exe, Strs(info.Args), info.Cwd, info.CapEffective, info.ParentStartBootTime, Strs(info.Envs))
+		b = appendParams(b, info.Exe, Strs(info.Args), info.Cwd, info.CapEffective, info.ParentStartBootTime,
+			info.TTY, info.LoginUID, Strs(info.Envs))
 	}
 
 	le.PutUint16(b[28:], uint16(len(b)))

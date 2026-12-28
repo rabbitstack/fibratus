@@ -153,12 +153,12 @@ func NewSnapshotter() Snapshotter {
 // lost, or a scan found the child before the events caught up with it.
 func (s *snapshotter) Fork(child *pstypes.PS) {
 	parent := s.creatorOf(child)
-	child.SetParent(parent)
 	// The child runs the program of its parent. A program can overwrite its name,
 	// arguments and environment, so the ones from the time of the execution count.
 	child.Name, child.Args, child.Cmdline = parent.Name, parent.Args, parent.Cmdline
 	child.Envs = parent.Envs
 	child.Mmaps = slices.Clip(parent.Mmaps)
+	child.SetParent(parent)
 	s.store(child)
 }
 
@@ -316,6 +316,7 @@ func reconcile(known, found *pstypes.PS) *pstypes.PS {
 		proc.Threads.Assign(found.Threads)
 		proc.SetCredentials(found.Credentials)
 		proc.SetSession(found.PGID, found.SessionID)
+		proc.TTY, proc.LoginUID = found.TTY, found.LoginUID
 	default:
 		// an execution was missed
 		proc = found.Clone()
