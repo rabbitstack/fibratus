@@ -32,7 +32,34 @@ func init() {
 	fields[PsUUID] = FieldInfo{PsUUID, "unique process identifier", params.Uint64, []string{"ps.uuid > 6000054355"}, nil, nil}
 	fields[PsParentUUID] = FieldInfo{PsParentUUID, "unique parent process identifier", params.Uint64, []string{"ps.parent.uuid > 6000054355"}, nil, nil}
 	fields[PsUID] = FieldInfo{PsUID, "real user identifier of the process", params.Uint32, []string{"ps.uid = 0"}, nil, nil}
+	fields[PsEUID] = FieldInfo{PsEUID, "effective user identifier of the process, which decides what it may do", params.Uint32, []string{"ps.uid != 0 and ps.euid = 0"}, nil, nil}
+	fields[PsSUID] = FieldInfo{PsSUID, "saved user identifier of the process, which it can return to", params.Uint32, []string{"ps.suid = 0"}, nil, nil}
 	fields[PsGID] = FieldInfo{PsGID, "real group identifier of the process", params.Uint32, []string{"ps.gid = 0"}, nil, nil}
+	fields[PsEGID] = FieldInfo{PsEGID, "effective group identifier of the process, which decides what it may do", params.Uint32, []string{"ps.egid = 0"}, nil, nil}
+	fields[PsSGID] = FieldInfo{PsSGID, "saved group identifier of the process, which it can return to", params.Uint32, []string{"ps.sgid = 0"}, nil, nil}
+	fields[PsPGID] = FieldInfo{PsPGID, "process group identifier. It is the process identifier of the group leader", params.Uint32, []string{"ps.pgid = 1024"}, nil, nil}
+	fields[PsSessionID] = FieldInfo{PsSessionID, "session identifier. It is the process identifier of the session leader", params.Uint32, []string{"ps.sessionid = 1024"}, nil, nil}
+	fields[PsTTY] = FieldInfo{PsTTY, "terminal that controls the session of the process. It is empty if there is none", params.String, []string{"ps.tty startswith 'pts/'"}, nil, nil}
+	fields[PsLoginUID] = FieldInfo{PsLoginUID, "identifier of the user who logged in, no matter who the process has become since. It is negative if the process doesn't stem from a login", params.Int64, []string{"ps.loginuid >= 1000 and ps.uid = 0"}, nil, nil}
+	fields[PsLoginShellID] = FieldInfo{PsLoginShellID, "process identifier of the oldest shell among the process and its ancestors. It is zero if there is none", params.Uint32, []string{"ps.loginshellid = 1024"}, nil, nil}
+	fields[PsExeIno] = FieldInfo{PsExeIno, "inode number of the process executable. It is zero if the file is unknown", params.Uint64, []string{"ps.exe.ino = 131074"}, nil, nil}
+	fields[PsExeCtime] = FieldInfo{PsExeCtime, "last change of the content or the attributes of the process executable, in seconds since the epoch", params.Int64, []string{"ps.exe.ctime > 1767225600"}, nil, nil}
+	fields[PsExeMtime] = FieldInfo{PsExeMtime, "last change of the content of the process executable, in seconds since the epoch. In contrast to ps.exe.ctime, anyone who owns the file can set it", params.Int64, []string{"ps.exe.mtime < 1767225600"}, nil, nil}
+	fields[PsExeAge] = FieldInfo{PsExeAge, "seconds between the last change of the process executable and its execution. Nothing matches if the execution was not observed", params.Int64, []string{"ps.exe.age < 60"}, nil, nil}
+	fields[PsIsExeWritable] = FieldInfo{PsIsExeWritable, "indicates if the real user was able to alter the process executable at the time of its execution", params.Bool, []string{"ps.is_exe_writable = true"}, nil, nil}
+	fields[PsIsExeMemfd] = FieldInfo{PsIsExeMemfd, "indicates if the process executable only exists in memory, because memfd_create has created it", params.Bool, []string{"ps.is_exe_memfd = true"}, nil, nil}
+	fields[PsStdinType] = FieldInfo{PsStdinType, "kind of file the standard input was connected to when the program was executed, that is file, directory, pipe, socket, chardev, blockdev or anon_inode", params.String, []string{"ps.stdin.type = 'socket'"}, nil, nil}
+	fields[PsStdinPath] = FieldInfo{PsStdinPath, "path of the file the standard input was connected to when the program was executed", params.String, []string{"ps.stdin.path = '/dev/null'"}, nil, nil}
+	fields[PsStdinIP] = FieldInfo{PsStdinIP, "remote IP address of the socket the standard input was connected to when the program was executed", params.IP, []string{"ps.stdin.ip = 172.17.0.3"}, nil, nil}
+	fields[PsStdinPort] = FieldInfo{PsStdinPort, "remote port of the socket the standard input was connected to when the program was executed", params.Uint16, []string{"ps.stdin.port in (4444, 9001)"}, nil, nil}
+	fields[PsStdoutType] = FieldInfo{PsStdoutType, "kind of file the standard output was connected to when the program was executed, that is file, directory, pipe, socket, chardev, blockdev or anon_inode", params.String, []string{"ps.stdout.type = 'socket'"}, nil, nil}
+	fields[PsStdoutPath] = FieldInfo{PsStdoutPath, "path of the file the standard output was connected to when the program was executed", params.String, []string{"ps.stdout.path = '/dev/null'"}, nil, nil}
+	fields[PsStdoutIP] = FieldInfo{PsStdoutIP, "remote IP address of the socket the standard output was connected to when the program was executed", params.IP, []string{"ps.stdout.ip = 172.17.0.3"}, nil, nil}
+	fields[PsStdoutPort] = FieldInfo{PsStdoutPort, "remote port of the socket the standard output was connected to when the program was executed", params.Uint16, []string{"ps.stdout.port in (4444, 9001)"}, nil, nil}
+	fields[PsStderrType] = FieldInfo{PsStderrType, "kind of file the standard error was connected to when the program was executed, that is file, directory, pipe, socket, chardev, blockdev or anon_inode", params.String, []string{"ps.stderr.type = 'socket'"}, nil, nil}
+	fields[PsStderrPath] = FieldInfo{PsStderrPath, "path of the file the standard error was connected to when the program was executed", params.String, []string{"ps.stderr.path = '/dev/null'"}, nil, nil}
+	fields[PsStderrIP] = FieldInfo{PsStderrIP, "remote IP address of the socket the standard error was connected to when the program was executed", params.IP, []string{"ps.stderr.ip = 172.17.0.3"}, nil, nil}
+	fields[PsStderrPort] = FieldInfo{PsStderrPort, "remote port of the socket the standard error was connected to when the program was executed", params.Uint16, []string{"ps.stderr.port in (4444, 9001)"}, nil, nil}
 	fields[PsParentArgs] = FieldInfo{PsParentArgs, "parent process command line arguments", params.Slice, []string{"ps.parent.args in ('-c', 'bash')"}, nil, nil}
 	fields[PsParentCwd] = FieldInfo{PsParentCwd, "parent process current working directory", params.String, []string{"ps.parent.cwd = '/home/user'"}, nil, nil}
 	fields[PsParentUsername] = FieldInfo{PsParentUsername, "parent process username", params.String, []string{"ps.parent.username = 'root'"}, nil, nil}

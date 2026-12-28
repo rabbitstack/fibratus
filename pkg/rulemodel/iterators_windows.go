@@ -33,7 +33,6 @@ import (
 
 var procAttrs = eval.Attributes[*pstypes.PS]{
 	fields.SIDSegment:                 attr(func(p *pstypes.PS) any { return p.SID }),
-	fields.SessionIDSegment:           attr(func(p *pstypes.PS) any { return p.SessionID }),
 	fields.DomainSegment:              attr(func(p *pstypes.PS) any { return p.Domain }),
 	fields.TokenIntegrityLevelSegment: attr(func(p *pstypes.PS) any { return p.TokenIntegrityLevel }),
 	fields.TokenIsElevatedSegment:     attr(func(p *pstypes.PS) any { return p.IsTokenElevated }),

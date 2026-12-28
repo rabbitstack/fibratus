@@ -239,6 +239,15 @@ func (s StreamInfo) Type() string {
 	return ""
 }
 
+// Remote returns the address of the other end if the stream is a connected IP socket, or
+// the zero value otherwise.
+func (s StreamInfo) Remote() netip.AddrPort {
+	if s.Socket == nil {
+		return netip.AddrPort{}
+	}
+	return s.Socket.Remote
+}
+
 // Credentials are the user and group identifiers of a process. The real ones tell who
 // started it, the effective ones decide what it may do, and the saved ones are those it
 // can return to.

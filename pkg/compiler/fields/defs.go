@@ -115,8 +115,60 @@ const (
 	PsParentUUID Field = "ps.parent.uuid"
 	// PsUID represents the real user identifier of the process
 	PsUID Field = "ps.uid"
+	// PsEUID represents the effective user identifier of the process
+	PsEUID Field = "ps.euid"
+	// PsSUID represents the saved user identifier of the process
+	PsSUID Field = "ps.suid"
 	// PsGID represents the real group identifier of the process
 	PsGID Field = "ps.gid"
+	// PsEGID represents the effective group identifier of the process
+	PsEGID Field = "ps.egid"
+	// PsSGID represents the saved group identifier of the process
+	PsSGID Field = "ps.sgid"
+	// PsPGID represents the process group identifier
+	PsPGID Field = "ps.pgid"
+	// PsTTY represents the terminal that controls the session of the process
+	PsTTY Field = "ps.tty"
+	// PsLoginUID represents the identifier of the user who logged in
+	PsLoginUID Field = "ps.loginuid"
+	// PsLoginShellID represents the process identifier of the login shell
+	PsLoginShellID Field = "ps.loginshellid"
+	// PsExeIno represents the inode number of the executable
+	PsExeIno Field = "ps.exe.ino"
+	// PsExeCtime represents the last change of the content or the attributes of the executable
+	PsExeCtime Field = "ps.exe.ctime"
+	// PsExeMtime represents the last change of the content of the executable
+	PsExeMtime Field = "ps.exe.mtime"
+	// PsExeAge represents the time between the last change of the executable and its execution
+	PsExeAge Field = "ps.exe.age"
+	// PsIsExeWritable represents the field that indicates if the real user can alter the executable
+	PsIsExeWritable Field = "ps.is_exe_writable"
+	// PsIsExeMemfd represents the field that indicates if the executable only exists in memory
+	PsIsExeMemfd Field = "ps.is_exe_memfd"
+	// PsStdinType represents the kind of file the standard input is connected to
+	PsStdinType Field = "ps.stdin.type"
+	// PsStdinPath represents the path of the file the standard input is connected to
+	PsStdinPath Field = "ps.stdin.path"
+	// PsStdinIP represents the remote IP address of the socket the standard input is connected to
+	PsStdinIP Field = "ps.stdin.ip"
+	// PsStdinPort represents the remote port of the socket the standard input is connected to
+	PsStdinPort Field = "ps.stdin.port"
+	// PsStdoutType represents the kind of file the standard output is connected to
+	PsStdoutType Field = "ps.stdout.type"
+	// PsStdoutPath represents the path of the file the standard output is connected to
+	PsStdoutPath Field = "ps.stdout.path"
+	// PsStdoutIP represents the remote IP address of the socket the standard output is connected to
+	PsStdoutIP Field = "ps.stdout.ip"
+	// PsStdoutPort represents the remote port of the socket the standard output is connected to
+	PsStdoutPort Field = "ps.stdout.port"
+	// PsStderrType represents the kind of file the standard error is connected to
+	PsStderrType Field = "ps.stderr.type"
+	// PsStderrPath represents the path of the file the standard error is connected to
+	PsStderrPath Field = "ps.stderr.path"
+	// PsStderrIP represents the remote IP address of the socket the standard error is connected to
+	PsStderrIP Field = "ps.stderr.ip"
+	// PsStderrPort represents the remote port of the socket the standard error is connected to
+	PsStderrPort Field = "ps.stderr.port"
 	// PsSignal represents the POSIX signal
 	PsSignal Field = "ps.signal"
 	// PsTargetPID represents the target process identifier of kill, ptrace, or process_vm operations

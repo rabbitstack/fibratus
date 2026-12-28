@@ -43,13 +43,14 @@ func attr[T any](get func(T) any) func(*eval.Context, T) any {
 // only the platform has.
 func newProcessAttrs() eval.Attributes[*pstypes.PS] {
 	attrs := eval.Attributes[*pstypes.PS]{
-		fields.PIDSegment:      attr(func(p *pstypes.PS) any { return p.PID }),
-		fields.NameSegment:     attr(func(p *pstypes.PS) any { return p.Name }),
-		fields.ExeSegment:      attr(func(p *pstypes.PS) any { return p.Exe }),
-		fields.CmdlineSegment:  attr(func(p *pstypes.PS) any { return p.Cmdline }),
-		fields.ArgsSegment:     attr(func(p *pstypes.PS) any { return p.Args }),
-		fields.CwdSegment:      attr(func(p *pstypes.PS) any { return p.Cwd }),
-		fields.UsernameSegment: attr(func(p *pstypes.PS) any { return p.Username }),
+		fields.PIDSegment:       attr(func(p *pstypes.PS) any { return p.PID }),
+		fields.NameSegment:      attr(func(p *pstypes.PS) any { return p.Name }),
+		fields.ExeSegment:       attr(func(p *pstypes.PS) any { return p.Exe }),
+		fields.CmdlineSegment:   attr(func(p *pstypes.PS) any { return p.Cmdline }),
+		fields.ArgsSegment:      attr(func(p *pstypes.PS) any { return p.Args }),
+		fields.CwdSegment:       attr(func(p *pstypes.PS) any { return p.Cwd }),
+		fields.UsernameSegment:  attr(func(p *pstypes.PS) any { return p.Username }),
+		fields.SessionIDSegment: attr(func(p *pstypes.PS) any { return p.SessionID }),
 	}
 	maps.Copy(attrs, procAttrs)
 	return attrs

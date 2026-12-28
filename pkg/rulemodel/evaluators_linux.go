@@ -22,11 +22,13 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 )
 
 func init() {
@@ -57,11 +59,284 @@ func init() {
 	RegisterEvaluator(&eval.Uint32Evaluator{
 		Get: func(ctx *eval.Context) uint32 {
 			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Credentials.EffectiveUID
+			}
+			return ctx.Evt.Params.GetUint32ByName(params.EUID)
+		},
+		Field: fields.PsEUID,
+	})
+
+	RegisterEvaluator(&eval.Uint32Evaluator{
+		Get: func(ctx *eval.Context) uint32 {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Credentials.SavedUID
+			}
+			return ctx.Evt.Params.GetUint32ByName(params.SUID)
+		},
+		Field: fields.PsSUID,
+	})
+
+	RegisterEvaluator(&eval.Uint32Evaluator{
+		Get: func(ctx *eval.Context) uint32 {
+			if ps := ctx.Evt.PS; ps != nil {
 				return ps.Credentials.RealGID
 			}
 			return ctx.Evt.Params.GetUint32ByName(params.GID)
 		},
 		Field: fields.PsGID,
+	})
+
+	RegisterEvaluator(&eval.Uint32Evaluator{
+		Get: func(ctx *eval.Context) uint32 {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Credentials.EffectiveGID
+			}
+			return ctx.Evt.Params.GetUint32ByName(params.EGID)
+		},
+		Field: fields.PsEGID,
+	})
+
+	RegisterEvaluator(&eval.Uint32Evaluator{
+		Get: func(ctx *eval.Context) uint32 {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Credentials.SavedGID
+			}
+			return ctx.Evt.Params.GetUint32ByName(params.SGID)
+		},
+		Field: fields.PsSGID,
+	})
+
+	RegisterEvaluator(&eval.Uint32Evaluator{
+		Get: func(ctx *eval.Context) uint32 {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.PGID
+			}
+			return ctx.Evt.Params.GetUint32ByName(params.PGID)
+		},
+		Field: fields.PsPGID,
+	})
+
+	RegisterEvaluator(&eval.Uint32Evaluator{
+		Get: func(ctx *eval.Context) uint32 {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.SessionID
+			}
+			return ctx.Evt.Params.GetUint32ByName(params.SID)
+		},
+		Field: fields.PsSessionID,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.TTY
+			}
+			return ""
+		},
+		Field: fields.PsTTY,
+	})
+
+	RegisterEvaluator(&eval.Int64Evaluator{
+		Get: func(ctx *eval.Context) int64 {
+			if ps := ctx.Evt.PS; ps != nil && ps.LoginUID != pstypes.NoLoginUID {
+				return int64(ps.LoginUID)
+			}
+			return -1
+		},
+		Field: fields.PsLoginUID,
+	})
+
+	RegisterEvaluator(&eval.Uint32Evaluator{
+		Get: func(ctx *eval.Context) uint32 {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.LoginShellID
+			}
+			return 0
+		},
+		Field: fields.PsLoginShellID,
+	})
+
+	RegisterEvaluator(&eval.Uint64Evaluator{
+		Get: func(ctx *eval.Context) uint64 {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.ExeInode.Ino
+			}
+			return 0
+		},
+		Field: fields.PsExeIno,
+	})
+
+	RegisterEvaluator(&eval.AnyEvaluator{
+		Get: func(ctx *eval.Context) any {
+			if ps := ctx.Evt.PS; ps != nil && ps.ExeInode.Ino != 0 {
+				return ps.ExeInode.Ctime.Unix()
+			}
+			return nil
+		},
+		Field: fields.PsExeCtime,
+	})
+
+	RegisterEvaluator(&eval.AnyEvaluator{
+		Get: func(ctx *eval.Context) any {
+			if ps := ctx.Evt.PS; ps != nil && ps.ExeInode.Ino != 0 {
+				return ps.ExeInode.Mtime.Unix()
+			}
+			return nil
+		},
+		Field: fields.PsExeMtime,
+	})
+
+	RegisterEvaluator(&eval.AnyEvaluator{
+		Get: func(ctx *eval.Context) any {
+			// Without a value, an unknown age doesn't pass for the one of a new file.
+			ps := ctx.Evt.PS
+			if ps == nil || ps.ExeInode.Ino == 0 || ps.ExecTime.IsZero() {
+				return nil
+			}
+			// The clocks of the file system and the events are not exactly the same.
+			return max(0, int64(ps.ExecTime.Sub(ps.ExeInode.Ctime)/time.Second))
+		},
+		Field: fields.PsExeAge,
+	})
+
+	RegisterEvaluator(&eval.BoolEvaluator{
+		Get: func(ctx *eval.Context) bool {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.IsExeWritable
+			}
+			return false
+		},
+		Field: fields.PsIsExeWritable,
+	})
+
+	RegisterEvaluator(&eval.BoolEvaluator{
+		Get: func(ctx *eval.Context) bool {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.IsExeMemfd
+			}
+			return false
+		},
+		Field: fields.PsIsExeMemfd,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Stdin.Type()
+			}
+			return ""
+		},
+		Field: fields.PsStdinType,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Stdin.Path
+			}
+			return ""
+		},
+		Field: fields.PsStdinPath,
+	})
+
+	RegisterEvaluator(&eval.IPEvaluator{
+		Get: func(ctx *eval.Context) net.IP {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Stdin.Remote().Addr().AsSlice()
+			}
+			return nil
+		},
+		Field: fields.PsStdinIP,
+	})
+
+	RegisterEvaluator(&eval.Uint16Evaluator{
+		Get: func(ctx *eval.Context) uint16 {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Stdin.Remote().Port()
+			}
+			return 0
+		},
+		Field: fields.PsStdinPort,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Stdout.Type()
+			}
+			return ""
+		},
+		Field: fields.PsStdoutType,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Stdout.Path
+			}
+			return ""
+		},
+		Field: fields.PsStdoutPath,
+	})
+
+	RegisterEvaluator(&eval.IPEvaluator{
+		Get: func(ctx *eval.Context) net.IP {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Stdout.Remote().Addr().AsSlice()
+			}
+			return nil
+		},
+		Field: fields.PsStdoutIP,
+	})
+
+	RegisterEvaluator(&eval.Uint16Evaluator{
+		Get: func(ctx *eval.Context) uint16 {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Stdout.Remote().Port()
+			}
+			return 0
+		},
+		Field: fields.PsStdoutPort,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Stderr.Type()
+			}
+			return ""
+		},
+		Field: fields.PsStderrType,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Stderr.Path
+			}
+			return ""
+		},
+		Field: fields.PsStderrPath,
+	})
+
+	RegisterEvaluator(&eval.IPEvaluator{
+		Get: func(ctx *eval.Context) net.IP {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Stderr.Remote().Addr().AsSlice()
+			}
+			return nil
+		},
+		Field: fields.PsStderrIP,
+	})
+
+	RegisterEvaluator(&eval.Uint16Evaluator{
+		Get: func(ctx *eval.Context) uint16 {
+			if ps := ctx.Evt.PS; ps != nil {
+				return ps.Stderr.Remote().Port()
+			}
+			return 0
+		},
+		Field: fields.PsStderrPort,
 	})
 
 	RegisterEvaluator(&eval.StringEvaluator{

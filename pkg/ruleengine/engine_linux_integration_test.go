@@ -106,6 +106,22 @@ func TestDetections(t *testing.T) {
 			alert:  "true was started by sh",
 		},
 		{
+			name: "shell on a socket",
+			condition: fmt.Sprintf(`evt.name = 'execve' and ps.name in ('sh', 'bash') and ps.stdin.type = 'socket' and
+				ps.stdin.ip = 127.0.0.1 and ps.stdin.port = %d and ps.cmdline contains '%s'`, port, dir),
+			output: "%ps.name is controlled from %ps.stdin.ip:%ps.stdin.port",
+			script: fmt.Sprintf("exec 3<>/dev/tcp/127.0.0.1/%d; sh -c ': %s' <&3", port, dir),
+			alert:  fmt.Sprintf("sh is controlled from 127.0.0.1:%d", port),
+		},
+		{
+			name: "execution of a new file",
+			condition: fmt.Sprintf(`evt.name = 'execve' and ps.exe startswith '%s/' and ps.exe.age < 60 and
+				ps.is_exe_writable`, dir),
+			output: "%ps.exe is new: %ps.exe.age",
+			script: fmt.Sprintf("cp /bin/true %[1]s/copy; %[1]s/copy", dir),
+			alert:  dir + "/copy is new: 0",
+		},
+		{
 			// the process stays the same, but it runs another program
 			name: "execution of a dropped script",
 			condition: fmt.Sprintf(`sequence

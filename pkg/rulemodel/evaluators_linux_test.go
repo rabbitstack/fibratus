@@ -22,7 +22,9 @@ package rulemodel
 
 import (
 	"net"
+	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
@@ -121,6 +123,79 @@ func TestDNSFieldEvaluatorsLinux(t *testing.T) {
 		{`dns.rcode = ''`, true},
 		{`dns.answers in ('')`, false},
 	})
+}
+
+func TestProcessStateFieldEvaluatorsLinux(t *testing.T) {
+	executed := time.Unix(1767225600, 0)
+	ps := linuxProcess()
+	ps.Credentials = pstypes.Credentials{RealUID: 1000, SavedUID: 1001, RealGID: 2000, EffectiveGID: 2001, SavedGID: 2002}
+	ps.PGID, ps.SessionID, ps.TTY = 4200, 4100, "pts/3"
+	ps.LoginUID, ps.LoginShellID = 1000, 4101
+	ps.ExecTime = executed
+	ps.ExeInode = pstypes.Inode{Ino: 131074, Ctime: executed.Add(-90 * time.Second), Mtime: executed.Add(-time.Hour)}
+	ps.IsExeWritable = true
+	ps.Stdin = pstypes.StreamInfo{Mode: unix.S_IFSOCK | 0777, Path: "socket:[4711]", Socket: &pstypes.SocketInfo{
+		Family: unix.AF_INET, Remote: netip.MustParseAddrPort("203.0.113.7:4444"),
+	}}
+	ps.Stdout = pstypes.StreamInfo{Mode: unix.S_IFSOCK | 0777, Path: "socket:[4712]", Socket: &pstypes.SocketInfo{
+		Family: unix.AF_INET6, Remote: netip.MustParseAddrPort("[2001:db8::7]:9001"),
+	}}
+	ps.Stderr = pstypes.StreamInfo{Mode: unix.S_IFREG | 0644, Path: "/tmp/errors"}
+	ps.Parent.SessionID = 1
+
+	openat := newEvent(event.Openat, nil)
+	openat.PS = ps
+	runFieldTests(t, openat, []fieldTest{
+		{`ps.uid = 1000 and ps.euid = 0 and ps.suid = 1001`, true},
+		{`ps.gid = 2000 and ps.egid = 2001 and ps.sgid = 2002`, true},
+		{`ps.pgid = 4200 and ps.sessionid = 4100 and ps.loginshellid = 4101`, true},
+		{`ps.tty = 'pts/3'`, true},
+		{`ps.loginuid = 1000 and ps.loginuid != ps.euid`, true},
+		{`ps.exe.ino = 131074`, true},
+		{`ps.exe.ctime = 1767225510 and ps.exe.mtime = 1767222000`, true},
+		{`ps.exe.mtime < ps.exe.ctime`, true},
+		{`ps.exe.age = 90 and ps.exe.age in (60, 90)`, true},
+		{`ps.exe.age < 60`, false},
+		{`ps.is_exe_writable and ps.is_exe_memfd = false`, true},
+		{`ps.stdin.type = 'socket' and ps.stdin.path = 'socket:[4711]'`, true},
+		{`ps.stdin.ip = 203.0.113.7 and ps.stdin.port = 4444`, true},
+		{`cidr_contains(ps.stdin.ip, '203.0.113.0/24')`, true},
+		{`ps.stdout.type = 'socket' and ps.stdout.path = 'socket:[4712]'`, true},
+		{`ps.stdout.ip in ('2001:db8::7') and ps.stdout.port in (9000, 9001)`, true},
+		{`ps.stderr.type = 'file' and ps.stderr.path = '/tmp/errors'`, true},
+		{`ps.stderr.port = 0 and not cidr_contains(ps.stderr.ip, '0.0.0.0/0', '::/0')`, true},
+		{`foreach(ps._ancestors, $proc, $proc.sessionid = 1)`, true},
+	})
+
+	ps = &pstypes.PS{IsExeMemfd: true, ExecTime: executed, ExeInode: pstypes.Inode{Ino: 1, Ctime: executed.Add(time.Millisecond)}}
+	ps.Stderr = pstypes.StreamInfo{Mode: unix.S_IFSOCK, Socket: &pstypes.SocketInfo{
+		Family: unix.AF_INET, Remote: netip.MustParseAddrPort("203.0.113.8:4445"),
+	}}
+	runFieldTests(t, &event.Event{Type: event.Openat, PS: ps}, []fieldTest{
+		{`ps.is_exe_memfd`, true},
+		{`ps.exe.age = 0`, true},
+		{`ps.stderr.ip = 203.0.113.8 and ps.stderr.port = 4445`, true},
+	})
+
+	// an unknown file isn't a new one, and an unknown user isn't root
+	unknown := []fieldTest{
+		{`ps.loginuid < 0`, true},
+		{`ps.loginshellid = 0 and ps.tty = ''`, true},
+		{`ps.exe.ino = 0`, true},
+		{`ps.exe.ctime >= 0 or ps.exe.mtime >= 0 or ps.exe.age >= 0`, false},
+		{`ps.is_exe_writable or ps.is_exe_memfd`, false},
+		{`ps.stdin.type = '' and ps.stdin.path = ''`, true},
+		{`ps.stdout.type = '' and ps.stdout.path = ''`, true},
+		{`ps.stderr.type = '' and ps.stderr.path = ''`, true},
+	}
+	runFieldTests(t, &event.Event{Type: event.Openat, PS: &pstypes.PS{LoginUID: pstypes.NoLoginUID}}, unknown)
+
+	stateless := newEvent(event.Execve, map[string]params.Value{
+		params.EUID: params.U32(1), params.SUID: params.U32(2), params.EGID: params.U32(3), params.SGID: params.U32(4),
+		params.PGID: params.U32(5), params.SID: params.U32(6),
+	})
+	runFieldTests(t, stateless, append(unknown,
+		fieldTest{`ps.euid = 1 and ps.suid = 2 and ps.egid = 3 and ps.sgid = 4 and ps.pgid = 5 and ps.sessionid = 6`, true}))
 }
 
 func TestProcessFieldEvaluatorsLinux(t *testing.T) {
