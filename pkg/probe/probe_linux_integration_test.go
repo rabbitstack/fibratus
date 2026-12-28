@@ -427,6 +427,7 @@ func TestProbeAllEvents(t *testing.T) {
 		{"lookups", testLookups},
 		{"memory and process control", testMemoryAndControlEvents},
 		{"memory protection", testMemoryProtection},
+		{"files of an overlay", testOverlay},
 		{"users and groups", testUsersAndGroups},
 		{"process groups and sessions", testSessions},
 		{"terminals and logins", testLogin},
@@ -1326,6 +1327,36 @@ syscall(11, 1, 4096)
 		"munmap 1 4096 -22 11",
 	}, got)
 	assert.Equal(t, map[event.Type]bool{event.Mprotect: true, event.Munmap: false}, mapped)
+}
+
+// The files of a container usually belong to an overlay. The kernel may map the ones of the
+// layers instead, but nobody knows them by their path in there.
+func testOverlay(t *testing.T, _ *Probe, c *eventCollector) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	pid := runPython(t, `
+os.chdir(sys.argv[1])
+for d in ("upper", "lower", "root"): os.mkdir(d)
+os.close(os.open("lower/mapped", os.O_CREAT))
+os.truncate("lower/mapped", 4096)
+assert libc.unshare(0x20000) == 0                       # CLONE_NEWNS
+def mount(type, target, flags, data):
+    return libc.mount(b"none", target, type, ctypes.c_ulong(flags), data)
+assert mount(None, b"/", 0x44000, None) == 0            # MS_REC | MS_PRIVATE
+assert mount(b"overlay", b"root", 0, b"lowerdir=upper:lower") == 0
+libc.mmap.restype = ctypes.c_void_p
+addr = libc.mmap(None, 4096, 1, 2, os.open("root/mapped", os.O_RDONLY), 0)
+assert syscall(10, addr, 4096, 5) == 0                  # mprotect
+`, dir)
+
+	var got []string
+	for _, evt := range eventsOf(t, c, pid, event.Mmap, event.Mprotect) {
+		if path := evt.GetParamAsString(params.FilePath); strings.HasSuffix(path, "/mapped") {
+			got = append(got, evt.Type.String()+strings.TrimPrefix(path, dir))
+		}
+	}
+	assert.Equal(t, []string{"mmap/root/mapped", "mprotect/root/mapped"}, got)
 }
 
 // The arguments don't tell what the process ends up with. The process state belongs to

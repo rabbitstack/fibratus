@@ -26,7 +26,8 @@ static __always_inline int submit_mprotect(const struct syscall *sc)
   region = bpf_map_lookup_elem(&pending_regions, &key);
 
   /* === Parameter 1: file_path ============================================ */
-  arena__store_file_param(arena, region ? (struct file *)region->file : NULL);
+  arena__store_mapped_file_param(arena,
+                                 region ? (struct file *)region->file : NULL);
   if (!approval__check_str(&approval,
                            ATTR_FILE_PATH,
                            arena,

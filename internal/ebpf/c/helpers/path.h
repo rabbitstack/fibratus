@@ -245,6 +245,39 @@ static __always_inline void arena__store_file_param(struct arena *arena,
     arena__store_empty_param(arena);
 }
 
+/*
+ * The path by which a process knows the file it has mapped. Since Linux 6.8,
+ * overlayfs maps the file of a layer in place of its own. The path of that one
+ * leads nowhere, because the mount of the layer is internal. The kernel keeps
+ * the other path for /proc/<pid>/maps.
+ */
+static __always_inline const struct path *mapped_file__path(struct file *file)
+{
+  struct backing_file *backing = (struct backing_file *)file;
+  struct dentry *dentry        = BPF_CORE_READ(file, f_path.dentry);
+  struct mount *mount          = mount__of(BPF_CORE_READ(file, f_path.mnt));
+
+  /*
+   * The flag of these files differs between kernels. Shared memory has an
+   * internal mount too, but it is not in a directory.
+   */
+  if (bpf_core_field_exists(backing->user_path)
+      && IS_ERR(BPF_CORE_READ(mount, mnt_ns))
+      && dentry != BPF_CORE_READ(dentry, d_parent))
+    return &backing->user_path;
+  return &file->f_path;
+}
+
+/* Appends the file behind a mapping, or an empty string for NULL. */
+static __always_inline void arena__store_mapped_file_param(struct arena *arena,
+                                                           struct file *file)
+{
+  if (file)
+    arena__store_path_param(arena, mapped_file__path(file));
+  else
+    arena__store_empty_param(arena);
+}
+
 static __always_inline void arena__store_cwd_param(struct arena *arena,
                                                    struct task_struct *task)
 {

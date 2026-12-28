@@ -20,6 +20,9 @@
 
 #define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
 
+/* Whether the kernel stores an error in place of the pointer. */
+#define IS_ERR(ptr) ((u64)(ptr) >= -4095ULL)
+
 /*
  * Every source ends up with a copy of the static functions it includes, unless
  * they are inlined. Callbacks never are. The Go loader rejects duplicate names
