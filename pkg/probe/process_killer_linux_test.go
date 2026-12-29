@@ -311,7 +311,10 @@ func TestGetProcessesLinux(t *testing.T) {
 }
 
 func TestIsProtectedProcessLinux(t *testing.T) {
-	const journald = "/usr/lib/systemd/systemd-journald"
+	const (
+		journald   = "/usr/lib/systemd/systemd-journald"
+		nixSystemd = "/nix/store/1b9p07z77phvv2hf6gm9f28syp39f1ag-systemd-259.3"
+	)
 	proc := func(name, exe string, uid uint32, username string) *pstypes.PS {
 		return &pstypes.PS{
 			PID: killPID, StartBootTime: testStartNs, Name: name, Exe: exe, Username: username,
@@ -329,6 +332,10 @@ func TestIsProtectedProcessLinux(t *testing.T) {
 		proc("dbus-daemon", "/usr/bin/dbus-daemon", 995, "messagebus"),
 		proc("dbus-broker", "/usr/bin/dbus-broker", 81, "dbus"),
 		proc("dbus-broker-lau", "/usr/bin/dbus-broker-launch", 0, "root"),
+		proc("systemd-journal", nixSystemd+"/lib/systemd/systemd-journald", 0, "root"),
+		proc("systemd-logind", nixSystemd+"/lib/systemd/systemd-logind", 0, "root"),
+		proc("systemd-udevd", nixSystemd+"/bin/udevadm", 0, "root"),
+		proc("dbus-broker", "/nix/store/0c5y1zfqkhr8sbqqxbvhvsmzbyzfvlwh-dbus-broker-37/bin/dbus-broker", 4, "messagebus"),
 	}
 	for _, p := range critical {
 		assert.True(t, k.isProtected(p), p.Exe)
@@ -337,6 +344,10 @@ func TestIsProtectedProcessLinux(t *testing.T) {
 		proc("systemd-journal", "/tmp/systemd-journald", 0, "root"),
 		proc("systemd-journal", "/tmp/usr/lib/systemd/systemd-journald", 0, "root"),
 		proc("systemd-journal", "", 0, "root"),
+		proc("systemd-journal", nixSystemd+"/lib/systemd/systemd-journald", 1000, "user"),
+		proc("systemd-journal", nixSystemd+"/tmp/lib/systemd/systemd-journald", 0, "root"),
+		proc("systemd-journal", "/tmp"+nixSystemd+"/lib/systemd/systemd-journald", 0, "root"),
+		proc("bash", nixSystemd, 0, "root"),
 		// a user can have a mount namespace with anything at this path
 		proc("systemd-journal", journald, 1000, "user"),
 		proc("dbus-daemon", "/usr/bin/dbus-daemon", 1000, "user"),

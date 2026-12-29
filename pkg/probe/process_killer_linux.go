@@ -179,7 +179,7 @@ func (k *processKiller) isProtected(proc *pstypes.PS) bool {
 // them by means of a mount namespace.
 func isCoreDaemon(proc *pstypes.PS) bool {
 	isRoot := proc.Credentials.RealUID == 0
-	switch strings.TrimPrefix(proc.Exe, "/usr") {
+	switch trimInstallPrefix(proc.Exe) {
 	case "/lib/systemd/systemd-journald", "/lib/systemd/systemd-logind", "/lib/systemd/systemd-udevd":
 		return isRoot
 	case "/bin/udevadm":
@@ -189,6 +189,18 @@ func isCoreDaemon(proc *pstypes.PS) bool {
 		return isRoot || proc.Username == "messagebus" || proc.Username == "dbus"
 	}
 	return false
+}
+
+// trimInstallPrefix removes /usr or the package directory of the Nix store, which only
+// root and the Nix daemon can write to.
+func trimInstallPrefix(exe string) string {
+	if pkg, ok := strings.CutPrefix(exe, "/nix/store/"); ok {
+		if i := strings.IndexByte(pkg, '/'); i > 0 {
+			return pkg[i:]
+		}
+		return exe
+	}
+	return strings.TrimPrefix(exe, "/usr")
 }
 
 func openPidfd(pid uint32) (int, error) {
