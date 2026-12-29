@@ -91,6 +91,8 @@ func hold(t testing.TB, path string, access, code uint32, in, out []byte) (asked
 		return err == windows.ERROR_IO_PENDING
 	}, 10*time.Second, 10*time.Millisecond)
 
+	// a test that still waits then fails instead of hanging
+	const limit = 30 * time.Second
 	release = sync.OnceFunc(func() {
 		_ = windows.CloseHandle(file)
 		// the request ends with the file, and writes to its buffers until then
@@ -99,6 +101,10 @@ func hold(t testing.TB, path string, access, code uint32, in, out []byte) (asked
 		runtime.KeepAlive(ov)
 		_ = windows.CloseHandle(asked)
 	})
-	t.Cleanup(release)
+	timer := time.AfterFunc(limit, release)
+	t.Cleanup(func() {
+		timer.Stop()
+		release()
+	})
 	return asked, release
 }

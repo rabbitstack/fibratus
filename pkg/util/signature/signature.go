@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"expvar"
 	"runtime"
 	"slices"
@@ -161,6 +162,10 @@ var once sync.Once
 // sigTTL maximum time for the signature to remain in the
 // internal store before it is purged.
 var sigTTL = 10 * time.Minute
+
+// heldTTL is how long the signature remains in the store if
+// another program held back the file or its catalog.
+var heldTTL = 10 * time.Second
 
 // GetSignatures creates a new signatures singleton.
 func GetSignatures() *Signatures {
@@ -386,8 +391,13 @@ func (s *Signatures) resolve(key Key) *Signature {
 		}
 
 		sig := newUncheckedSignature(key.Path)
-		if err := sig.check(); err != nil {
+		err := sig.check()
+		if err != nil {
 			signatureCheckErrors.Add(err.Error(), 1)
+		}
+		if errors.Is(err, sys.ErrFileHeld) {
+			// holding back a file for a moment must not make it look unsigned for long
+			time.AfterFunc(heldTTL, func() { s.RemoveSignature(key.Path) })
 		}
 
 		// store and count once per check, not once per sharer
@@ -535,11 +545,11 @@ func (s *Signature) check() error {
 	// maybe the signature is in the catalog?
 	catalog := sys.NewCatalog()
 	defer catalog.Close()
-	if err := catalog.Open(f); err != nil {
-		return ErrNoSignature
+	err = catalog.Open(f)
+	if errors.Is(err, sys.ErrFileHeld) {
+		return err
 	}
-
-	if !catalog.IsCatalogSigned() {
+	if err != nil || !catalog.IsCatalogSigned() {
 		return ErrNoSignature
 	}
 	s.setExists()

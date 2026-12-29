@@ -24,10 +24,40 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/rabbitstack/fibratus/pkg/util/testutil/oplock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCatalogHeldBack(t *testing.T) {
+	t.Cleanup(func() { oplockBackoffEnd.Store(0) })
+	f, err := OpenFile(filepath.Join(os.Getenv("windir"), "notepad.exe"))
+	require.NoError(t, err)
+	defer f.Close()
+	c := NewCatalog()
+	require.NoError(t, c.Open(f))
+	path := c.catalogInfo.CatalogFile()
+	require.NoError(t, c.Close())
+
+	release := oplock.Hold(t, path)
+	defer release()
+	start := time.Now()
+	c = NewCatalog()
+	defer c.Close()
+	err = c.Open(f)
+	require.Less(t, time.Since(start), 10*oplockTimeout)
+	if err != nil {
+		require.ErrorIs(t, err, ErrFileHeld)
+		return
+	}
+	// updates come with catalogs of their own, so Windows may find another one
+	require.NotEqual(t, path, c.catalogInfo.CatalogFile())
+	status, err := c.Verify(f.Name())
+	require.NoError(t, err)
+	require.Equal(t, SignatureTrusted, status)
+}
 
 func TestIsCatalogSigned(t *testing.T) {
 	executable, err := os.Executable()

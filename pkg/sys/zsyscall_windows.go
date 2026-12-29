@@ -59,6 +59,7 @@ var (
 	procSymLoadModuleExW                     = moddbghelp.NewProc("SymLoadModuleExW")
 	procSymSetOptions                        = moddbghelp.NewProc("SymSetOptions")
 	procSymUnloadModule64                    = moddbghelp.NewProc("SymUnloadModule64")
+	procCancelSynchronousIo                  = modkernel32.NewProc("CancelSynchronousIo")
 	procCreateThread                         = modkernel32.NewProc("CreateThread")
 	procFreeConsole                          = modkernel32.NewProc("FreeConsole")
 	procGetConsoleProcessList                = modkernel32.NewProc("GetConsoleProcessList")
@@ -176,6 +177,14 @@ func SymSetOptions(opts uint32) (options uint32) {
 
 func SymUnloadModule(handle windows.Handle, baseDLL uint64) {
 	syscall.SyscallN(procSymUnloadModule64.Addr(), uintptr(handle), uintptr(baseDLL))
+	return
+}
+
+func CancelSynchronousIo(thread windows.Handle) (err error) {
+	r1, _, e1 := syscall.SyscallN(procCancelSynchronousIo.Addr(), uintptr(thread))
+	if r1 == 0 {
+		err = errnoErr(e1)
+	}
 	return
 }
 

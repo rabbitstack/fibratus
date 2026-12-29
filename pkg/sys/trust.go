@@ -354,6 +354,7 @@ type Cat struct {
 	admin       windows.Handle
 	catalog     windows.Handle
 	file        *os.File
+	catalogFile *os.File
 	catalogInfo CatalogInfo
 
 	hash []byte
@@ -399,14 +400,25 @@ func (c *Cat) Open(f *os.File) error {
 		return errors.New("invalid catalog hash size")
 	}
 
-	// enumerate catalogs that contain the hash; none means not catalog-signed
-	c.catalog = CryptCatalogAdminEnumCatalogFromHash(c.admin, &c.hash[0], c.size, 0, nil)
+	// enumerate catalogs that contain the hash; none means not catalog-signed. This
+	// opens the catalog, which every user can hold back
+	canceled := LimitFileWait(func() {
+		c.catalog = CryptCatalogAdminEnumCatalogFromHash(c.admin, &c.hash[0], c.size, 0, nil)
+	})
 	if c.catalog == 0 {
+		if canceled {
+			return ErrFileHeld
+		}
 		return ErrNoCatalog
 	}
 
 	c.catalogInfo.Size = uint32(unsafe.Sizeof(c.catalogInfo)) // 524
-	return CryptCatalogInfoFromContext(c.catalog, &c.catalogInfo, 0)
+	if err := CryptCatalogInfoFromContext(c.catalog, &c.catalogInfo, 0); err != nil {
+		return err
+	}
+	// nobody can hold back a file that is open already, so WinVerifyTrust won't wait
+	c.catalogFile, err = OpenFile(c.catalogInfo.CatalogFile())
+	return err
 }
 
 // IsCatalogSigned determines if the file is catalog-signed.
@@ -487,14 +499,8 @@ func lookupCert(k certKey) (*certEntry, bool) {
 	return e, true
 }
 
-func parseCatalogCert(path string) (*Cert, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	crt, err := io.ReadAll(f)
+func parseCatalogCert(f *os.File, size int64) (*Cert, error) {
+	crt, err := io.ReadAll(io.NewSectionReader(f, 0, size))
 	if err != nil {
 		return nil, err
 	}
@@ -523,15 +529,14 @@ func parseCatalogCert(path string) (*Cert, error) {
 
 // ParseCertificate parses the catalog certificate.
 func (c *Cat) ParseCertificate() (*Cert, error) {
-	path := c.catalogInfo.CatalogFile()
-	fi, err := os.Stat(path)
+	fi, err := c.catalogFile.Stat()
 	if err != nil {
 		return nil, err
 	}
 
 	size := fi.Size()
 	mtime := fi.ModTime().Unix()
-	key := certKey{strings.ToLower(path), size, mtime}
+	key := certKey{strings.ToLower(c.catalogInfo.CatalogFile()), size, mtime}
 
 	if e, ok := lookupCert(key); ok {
 		return e.cert, e.err
@@ -541,7 +546,7 @@ func (c *Cat) ParseCertificate() (*Cert, error) {
 		if e, ok := lookupCert(key); ok {
 			return e, e.err
 		}
-		cert, err := parseCatalogCert(path)
+		cert, err := parseCatalogCert(c.catalogFile, size)
 		e := &certEntry{cert: cert, err: err}
 		if err != nil {
 			var pathErr *fs.PathError
@@ -559,6 +564,9 @@ func (c *Cat) ParseCertificate() (*Cert, error) {
 }
 
 func (c *Cat) Close() error {
+	if c.catalogFile != nil {
+		defer c.catalogFile.Close()
+	}
 	if c.admin != 0 {
 		defer CryptCatalogAdminReleaseContext(c.admin, 0)
 	}
