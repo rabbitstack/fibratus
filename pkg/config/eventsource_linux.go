@@ -42,6 +42,10 @@ type EventSourceConfig struct {
 	EnableNetEvents    bool `json:"enable-net" yaml:"enable-net"`
 	EnableMemEvents    bool `json:"enable-mem" yaml:"enable-mem"`
 	EnableDNSEvents    bool `json:"enable-dns" yaml:"enable-dns"`
+
+	// StackEnrichment indicates if the callstack is collected. With rules, this is only
+	// done for the events whose rules refer to it.
+	StackEnrichment bool `json:"stack-enrichment" yaml:"stack-enrichment"`
 }
 
 func (c *EventSourceConfig) AddFlags(flags *pflag.FlagSet) {
@@ -49,6 +53,7 @@ func (c *EventSourceConfig) AddFlags(flags *pflag.FlagSet) {
 	flags.Bool(enableNetEvents, true, "Determines whether network events are collected")
 	flags.Bool(enableMemEvents, true, "Determines whether memory events are collected")
 	flags.Bool(enableDNSEvents, true, "Determines whether DNS events are collected")
+	flags.Bool(stackEnrichment, true, "Indicates if stack enrichment is enabled")
 	flags.StringSlice(excludedEvents, nil, "A list of event names to drop")
 	flags.StringSlice(excludedProcesses, nil, "A list of image names to drop")
 }
@@ -58,6 +63,7 @@ func (c *EventSourceConfig) initFromViper(v *viper.Viper) {
 	c.EnableNetEvents = v.GetBool(enableNetEvents)
 	c.EnableMemEvents = v.GetBool(enableMemEvents)
 	c.EnableDNSEvents = v.GetBool(enableDNSEvents)
+	c.StackEnrichment = v.GetBool(stackEnrichment)
 	c.ExcludedEvents = v.GetStringSlice(excludedEvents)
 	c.ExcludedProcesses = v.GetStringSlice(excludedProcesses)
 	c.Init()
@@ -85,6 +91,8 @@ func (c *EventSourceConfig) IsFieldEnabled(f fields.Field) bool {
 		return c.EnableNetEvents || c.EnableFileIOEvents || c.EnableDNSEvents
 	case f.IsDNSField():
 		return c.EnableDNSEvents
+	case f.IsCallstackField():
+		return c.StackEnrichment
 	case f.IsFileField(), f.IsMountField():
 		return c.EnableFileIOEvents
 	case f.IsMemField(), f.IsMemfdField():

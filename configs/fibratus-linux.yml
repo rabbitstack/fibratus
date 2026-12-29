@@ -26,6 +26,10 @@ eventsource:
   # Collects mmap, munmap, mprotect, memfd_create, process_vm_read, and process_vm_write.
   enable-mem: true
 
+  # Collects the callstack of execve, clone, connect, mmap, mprotect, and memfd_create.
+  # In the sensor, this is only done for the events whose rules refer to the callstack.
+  stack-enrichment: true
+
   # Drops events before they reach the aggregator, by event name or by the
   # image name of the process that produced them.
   #blacklist:

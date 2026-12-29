@@ -304,6 +304,29 @@ func TestEnabledTypes(t *testing.T) {
 	})
 }
 
+func TestWantsCallstack(t *testing.T) {
+	cfg := testConfig()
+	p, _ := newTestProbe(t, cfg)
+	wanted := func() (types []event.Type) {
+		for _, typ := range event.AllTypes() {
+			if p.wantsCallstack(p.GetRuleSet(), typ) {
+				types = append(types, typ)
+			}
+		}
+		return types
+	}
+	assert.Empty(t, wanted(), "it is disabled")
+
+	cfg.EventSource.StackEnrichment = true
+	all := []event.Type{event.Execve, event.Clone, event.Connect, event.Mmap, event.Mprotect, event.MemfdCreate}
+	assert.ElementsMatch(t, all, wanted(), "there are no rules")
+
+	applyRules(t, p, "evt.name = 'connect'")
+	assert.Empty(t, wanted())
+	applyRules(t, p, "evt.name in ('openat', 'mprotect') and thread.callstack.is_unbacked", "evt.name = 'connect'")
+	assert.Equal(t, []event.Type{event.Mprotect}, wanted())
+}
+
 // Processes captured out of order still have to be connected to their parents.
 func TestRunningProcesses(t *testing.T) {
 	p, f := newTestProbe(t, testConfig())

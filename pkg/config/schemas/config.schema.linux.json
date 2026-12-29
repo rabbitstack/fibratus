@@ -250,6 +250,9 @@
         "enable-dns": {
           "type": "boolean"
         },
+        "stack-enrichment": {
+          "type": "boolean"
+        },
         "blacklist": {
           "type": "object",
           "properties": {

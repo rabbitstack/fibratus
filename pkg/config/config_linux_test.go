@@ -40,6 +40,8 @@ func TestDefaults(t *testing.T) {
 	// nothing beyond what socket permissions allow.
 	assert.Equal(t, "unix:///var/run/fibratus.sock", c.API.Transport)
 
+	assert.True(t, c.EventSource.StackEnrichment)
+
 	assert.Equal(t, filepath.Join("/etc", "fibratus", "fibratus.yml"), configFilePath)
 	assert.Equal(t, []string{filepath.Join("/etc", "fibratus", "rules", "*")}, rulesPaths)
 	assert.Equal(t, []string{filepath.Join("/etc", "fibratus", "rules", "macros", "*")}, macrosPaths)

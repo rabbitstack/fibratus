@@ -35,6 +35,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/ruleengine"
 	"github.com/rabbitstack/fibratus/pkg/rulemodel"
 	"github.com/rabbitstack/fibratus/pkg/rules"
+	"github.com/rabbitstack/fibratus/pkg/symbolize"
 	"github.com/rabbitstack/fibratus/pkg/util/multierror"
 	log "github.com/sirupsen/logrus"
 )
@@ -109,6 +110,12 @@ func (s *Sensor) Run() error {
 	if err := s.init(); err != nil {
 		return err
 	}
+
+	// the symbolizer has to precede the rule engine
+	// for the callstack to be available to the rules
+	if s.config.EventSource.StackEnrichment {
+		s.probe.AddEventHandler(symbolize.NewSymbolizer())
+	}
 	if s.engine != nil {
 		s.probe.AddEventHandler(s.engine)
 	}
@@ -179,6 +186,9 @@ func (c *CLI) Run(args []string) error {
 	fltr, err := filter.NewFromCLI(args, filter.WithPSnapshotter(c.psnap))
 	if err != nil {
 		return err
+	}
+	if cfg.EventSource.StackEnrichment {
+		c.probe.AddEventHandler(symbolize.NewSymbolizer())
 	}
 	if fltr != nil {
 		c.probe.AddEventHandler(filter.NewEvalEventHandler(fltr))

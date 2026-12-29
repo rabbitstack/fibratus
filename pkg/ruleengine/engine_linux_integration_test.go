@@ -37,6 +37,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/probe"
 	"github.com/rabbitstack/fibratus/pkg/rulemodel"
+	"github.com/rabbitstack/fibratus/pkg/symbolize"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -50,6 +51,7 @@ func startSensor(t *testing.T, p policy.Provider) (*RuleEngine, *fakeAlerts) {
 	cfg := &config.Config{}
 	cfg.EventSource.EnableFileIOEvents = true
 	cfg.EventSource.EnableNetEvents = true
+	cfg.EventSource.StackEnrichment = true
 	cfg.EventSource.Init()
 
 	psnap := testSnapshotter()
@@ -59,6 +61,7 @@ func startSensor(t *testing.T, p policy.Provider) (*RuleEngine, *fakeAlerts) {
 	e := newTestEngine(t, true, p, pr, alerts, WithModel(rulemodel.New(rulemodel.WithProcessSnapshotter(psnap))))
 	startEngine(t, e)
 	require.NoError(t, pr.Init())
+	pr.AddEventHandler(symbolize.NewSymbolizer())
 	pr.AddEventHandler(e)
 	require.NoError(t, pr.Start())
 	t.Cleanup(func() { assert.NoError(t, pr.Close()) })
@@ -122,6 +125,15 @@ func TestDetections(t *testing.T) {
 			alert:  dir + "/copy is new: 0",
 		},
 		{
+			// it takes a moment until the symbols are there
+			name: "caller of a function",
+			condition: fmt.Sprintf(`evt.name = 'execve' and ps.name = 'true' and ps.cmdline contains 'called %s' and
+				thread.callstack.symbols in ('libc.so.6!execve') and thread.callstack.final_user_module.name = 'bash'`, dir),
+			output: "%ps.name was executed by %thread.callstack.final_user_module.name",
+			script: fmt.Sprintf("while /bin/true called %s; do sleep 0.1; done", dir),
+			alert:  "true was executed by bash",
+		},
+		{
 			// the process stays the same, but it runs another program
 			name: "execution of a dropped script",
 			condition: fmt.Sprintf(`sequence
@@ -158,9 +170,10 @@ func TestDetections(t *testing.T) {
 	for _, d := range detections {
 		t.Run(d.name, func(t *testing.T) {
 			t.Parallel()
-			cmd := exec.Command("bash", "-c", d.script)
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", d.script)
 			cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: d.cloneflags}
-			require.NoError(t, cmd.Run())
+			require.NoError(t, cmd.Start())
+			t.Cleanup(func() { _ = cmd.Wait() })
 			awaitAlert(t, alerts, d.alert)
 		})
 	}

@@ -41,7 +41,6 @@ const (
 	enableDNSEvents      = "eventsource.enable-dns"
 	enableDeviceIOEvents = "eventsource.enable-device-io"
 	enableWin32kEvents   = "eventsource.enable-win32k"
-	stackEnrichment      = "eventsource.stack-enrichment"
 	bufferSize           = "eventsource.buffer-size"
 	minBuffers           = "eventsource.min-buffers"
 	maxBuffers           = "eventsource.max-buffers"

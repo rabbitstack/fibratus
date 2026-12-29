@@ -27,6 +27,7 @@ import (
 
 const excludedEvents = "eventsource.blacklist.events"
 const excludedProcesses = "eventsource.blacklist.images"
+const stackEnrichment = "eventsource.stack-enrichment"
 
 // EventDroppingConfig defines the dropped event types bitmap and the processes exclusion map.
 type EventDroppingConfig struct {

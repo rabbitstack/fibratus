@@ -144,12 +144,13 @@ func TestStatsJSON(t *testing.T) {
 	s.ProcessesMissed.Store(5)
 	s.ProcessResyncs.Store(6)
 	s.Stream.Events.Store(7)
-	s.Stream.store(ebpf.Stats{RingbufFull: 8, ArenaBusy: 9, StateLost: 10, Skipped: 11})
+	s.Stream.store(ebpf.Stats{RingbufFull: 8, ArenaBusy: 9, StateLost: 10, Skipped: 11, CallstackFailed: 12})
 	want := `{
 		"events.processed": 1, "events.excluded": 2, "events.unknown": 3, "events.malformed": 4,
 		"processes.missed": 5, "process.resyncs": 6,
 		"stream": {
-			"events": 7, "ringbuf.full": 8, "arena.busy": 9, "state.lost": 10, "runs.skipped": 11
+			"events": 7, "ringbuf.full": 8, "arena.busy": 9, "state.lost": 10, "runs.skipped": 11,
+			"callstacks.failed": 12
 		}%s
 	}`
 	b, err := json.Marshal(&s)

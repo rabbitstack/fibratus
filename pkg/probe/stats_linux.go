@@ -60,6 +60,8 @@ type StreamStats struct {
 	ArenaBusy   atomic.Uint64 // records lost for the lack of memory to assemble them
 	StateLost   atomic.Uint64 // how many of the lost records the process state depends on
 	RunsSkipped atomic.Uint64 // runs of the programs that the kernel left out
+
+	CallstacksFailed atomic.Uint64 // callstacks that are missing or have gaps
 }
 
 // store records a sample of the counters of the programs.
@@ -68,6 +70,7 @@ func (s *StreamStats) store(c ebpf.Stats) {
 	s.ArenaBusy.Store(c.ArenaBusy)
 	s.StateLost.Store(c.StateLost)
 	s.RunsSkipped.Store(c.Skipped)
+	s.CallstacksFailed.Store(c.CallstackFailed)
 }
 
 // load returns the number of records that were lost, and the number of all records,
@@ -83,6 +86,8 @@ type StreamStatsJSON struct {
 	ArenaBusy   uint64 `json:"arena.busy"`
 	StateLost   uint64 `json:"state.lost"`
 	RunsSkipped uint64 `json:"runs.skipped"`
+
+	CallstacksFailed uint64 `json:"callstacks.failed"`
 }
 
 func (s *StreamStats) snapshot() StreamStatsJSON {
@@ -92,6 +97,8 @@ func (s *StreamStats) snapshot() StreamStatsJSON {
 		ArenaBusy:   s.ArenaBusy.Load(),
 		StateLost:   s.StateLost.Load(),
 		RunsSkipped: s.RunsSkipped.Load(),
+
+		CallstacksFailed: s.CallstacksFailed.Load(),
 	}
 }
 

@@ -23,6 +23,7 @@ package probe
 import (
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -42,7 +43,9 @@ import (
 	"github.com/rabbitstack/fibratus/internal/ebpf"
 	"github.com/rabbitstack/fibratus/internal/ebpf/kernel"
 	"github.com/rabbitstack/fibratus/internal/ebpf/probes"
+	"github.com/rabbitstack/fibratus/pkg/callstack"
 	"github.com/rabbitstack/fibratus/pkg/config"
+	"github.com/rabbitstack/fibratus/pkg/elf/elftest"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/health"
@@ -51,6 +54,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/rules"
+	"github.com/rabbitstack/fibratus/pkg/symbolize"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -142,6 +146,7 @@ func testConfig() *config.Config {
 	cfg.EventSource.EnableNetEvents = true
 	cfg.EventSource.EnableMemEvents = true
 	cfg.EventSource.EnableDNSEvents = true
+	cfg.EventSource.StackEnrichment = true
 	cfg.EventSource.Init()
 	return cfg
 }
@@ -173,6 +178,9 @@ func startProbe(t *testing.T, cfg *config.Config, rules ...string) (*Probe, *eve
 	p, err := New(context.Background(), ps.NewSnapshotter(), cfg, nil)
 	require.NoError(t, err)
 	p.resyncInterval = time.Second
+	if cfg.EventSource.StackEnrichment {
+		p.AddEventHandler(symbolize.NewSymbolizer())
+	}
 	collector := &eventCollector{}
 	p.AddEventHandler(collector)
 	if rules != nil {
@@ -431,6 +439,8 @@ func TestProbeAllEvents(t *testing.T) {
 		{"memory and process control", testMemoryAndControlEvents},
 		{"memory protection", testMemoryProtection},
 		{"files of an overlay", testOverlay},
+		{"callstacks", testCallstacks},
+		{"callstacks in a container", testCallstacksInContainer},
 		{"users and groups", testUsersAndGroups},
 		{"process groups and sessions", testSessions},
 		{"terminals and logins", testLogin},
@@ -1372,6 +1382,103 @@ os.execv("root/program", ["program", "-c", ""])
 	assert.Equal(t, "none", proc.ExeInode.Device)
 }
 
+// createMemfd returns the machine code of a function that creates a memfd.
+func createMemfd(name string) []byte {
+	code := []byte{
+		0xb8, unix.SYS_MEMFD_CREATE & 0xff, unix.SYS_MEMFD_CREATE >> 8, 0, 0, // mov eax, nr
+		0x48, 0x8d, 0x3d, 5, 0, 0, 0, // lea rdi, [name]
+		0x31, 0xf6, 0x0f, 0x05, 0xc3, // xor esi, esi; syscall; ret
+	}
+	return append(append(code, name...), 0)
+}
+
+// callFunctions maps code and calls it. The sensor may still be reading the symbols when the
+// first events arrive, so the calls are repeated until the test has seen enough.
+const callFunctions = `
+import select
+libc.mmap.restype = ctypes.c_void_p
+def function(prot, flags, fd, offset):
+    addr = libc.mmap(None, 4096, prot, flags, fd, ctypes.c_long(offset))
+    return addr, ctypes.CFUNCTYPE(ctypes.c_int)(addr)
+def repeat(*fns):
+    while not select.select([0], [], [], 0.05)[0]:
+        for fn in fns: os.close(fn())
+`
+
+// createdBy matches the creation of a memfd by the function.
+func createdBy(pid int, symbol string) func(*event.Event) bool {
+	return func(evt *event.Event) bool {
+		return of(event.MemfdCreate, pid)(evt) && innermost(evt).Symbol == symbol
+	}
+}
+
+func innermost(evt *event.Event) callstack.Frame {
+	return evt.Callstack.FrameAt(evt.Callstack.Depth() - 1)
+}
+
+func testCallstacks(t *testing.T, _ *Probe, c *eventCollector) {
+	cmd, stop := startPython(t, callFunctions+`
+addr, payload = function(7, 0x22, -1, 0)                # MAP_PRIVATE | MAP_ANONYMOUS
+code = bytes.fromhex(sys.argv[1])
+ctypes.memmove(addr, code, len(code))
+repeat(lambda: libc.memfd_create(b"library", 0), payload)
+`, hex.EncodeToString(createMemfd("payload")))
+	defer stop()
+
+	library := await(t, c, "memfd_create", createdBy(cmd.Process.Pid, "memfd_create"))
+	assert.Equal(t, "library", library.GetParamAsString(params.MemfdName))
+	frame := innermost(library)
+	assert.Contains(t, frame.Module, "/libc.so.6")
+	assert.Equal(t, "RX", frame.Protection)
+	caller := library.Callstack.FinalUserFrame()
+	require.NotNil(t, caller)
+	assert.NotEqual(t, frame.Module, caller.Module)
+
+	payload := await(t, c, "payload", func(evt *event.Event) bool {
+		return of(event.MemfdCreate, cmd.Process.Pid)(evt) && innermost(evt).IsUnbacked()
+	})
+	assert.Equal(t, "payload", payload.GetParamAsString(params.MemfdName))
+	assert.Equal(t, "RWX", innermost(payload).Protection)
+	assert.Equal(t, innermost(payload), *payload.Callstack.FinalUserFrame())
+}
+
+// The path of the library means nothing outside of the container, but the layer that the
+// library is in belongs to the host.
+func testCallstacksInContainer(t *testing.T, _ *Probe, c *eventCollector) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	for _, name := range []string{"lower/old", "upper", "root"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, name), 0o755))
+	}
+	symbols := []elftest.Symbol{elftest.Func("payload", elftest.CodeAddress, 0x20)}
+	library := make([]byte, elftest.CodeOffset+elftest.CodeSize)
+	copy(library, elftest.Object{Dynsym: symbols}.Build())
+	copy(library[elftest.CodeOffset:], createMemfd("container"))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "lower/library.so"), library, 0o600))
+
+	cmd, stop := startPython(t, callFunctions+`
+dir = sys.argv[1].encode()
+assert libc.unshare(0x20000) == 0                       # CLONE_NEWNS
+def mount(type, target, flags, data):
+    return libc.mount(b"none", target, type, ctypes.c_ulong(flags), data)
+assert mount(None, b"/", 0x44000, None) == 0            # MS_REC | MS_PRIVATE
+os.chdir(dir + b"/root")
+assert mount(b"overlay", dir + b"/root", 0, b"lowerdir=%s/upper:%s/lower" % (dir, dir)) == 0
+os.chdir(dir + b"/root")
+assert syscall(155, b".", b"old") == 0                  # pivot_root
+_, payload = function(5, 2, os.open("/library.so", os.O_RDONLY), 4096)
+repeat(payload)
+`, dir)
+	defer stop()
+
+	evt := await(t, c, "memfd", of(event.MemfdCreate, cmd.Process.Pid))
+	assert.Equal(t, "/library.so", innermost(evt).Module)
+	if evt.PID != uint32(cmd.Process.Pid) {
+		t.Skip("requires the initial PID namespace")
+	}
+	await(t, c, "payload", createdBy(cmd.Process.Pid, "payload"))
+}
+
 // The arguments don't tell what the process ends up with. The process state belongs to
 // the user who asks for the change.
 func testUsersAndGroups(t *testing.T, _ *Probe, c *eventCollector) {
@@ -1943,6 +2050,9 @@ subprocess.run(["true", "vforked"])
 	assert.Equal(t, await(t, c, "exit of the parent", of(event.Exit, parent)).PID, execve.PS.Parent.PID)
 	assert.Contains(t, clone.PS.Exe, "python")
 	assert.NotEmpty(t, clone.GetParamAsString(params.CloneFlags))
+	caller := clone.Callstack.FinalUserFrame()
+	require.NotNil(t, caller)
+	assert.Contains(t, caller.Module, "python")
 }
 
 // The daemon outlives the process that created it, which must stay its parent.
@@ -2495,6 +2605,7 @@ mem.write(sys.argv[1].encode() + bytes(1))
 call32 = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint)(addr)
 assert call32(5, addr + 1024, os.O_RDWR, 0) >= 0
 assert call32(10, addr + 1024, 0, 0) == 0
+assert call32(356, addr + 1024, 0, 0) >= 0
 `, path)
 	if err := cmd.Run(); err != nil {
 		t.Skipf("no support for 32-bit syscalls: %v", err)
@@ -2506,6 +2617,10 @@ assert call32(10, addr + 1024, 0, 0) == 0
 		})
 		assert.Equal(t, nr, evt.GetParamAsString(params.SyscallID))
 	}
+	// the calling convention is another one, so there is only the origin
+	memfd := await(t, c, "memfd_create", of(event.MemfdCreate, cmd.Process.Pid))
+	require.Equal(t, 1, memfd.Callstack.Depth())
+	assert.True(t, memfd.Callstack[0].IsUnbacked())
 }
 
 func testLargeArguments(t *testing.T, _ *Probe, c *eventCollector) {
@@ -2563,6 +2678,7 @@ os.rmdir("last", dir_fd=dir)
 func TestProbeApplyRuleSet(t *testing.T) {
 	p, c := startProbe(t, testConfig(), "evt.name in ('clone', 'mkdir')")
 	dir := t.TempDir()
+	var callstacks []event.Type
 	observed := func() []event.Type {
 		// a lookup is reported at once if the query is sent again
 		pid := runPython(t, `
@@ -2572,16 +2688,23 @@ os.mkdir(sys.argv[1] + "/dir")
 os.rmdir(sys.argv[1] + "/dir")
 `, dir)
 		var types []event.Type
+		callstacks = nil
 		for _, e := range eventsOf(t, c, pid) {
 			types = append(types, e.Type)
+			if !e.Callstack.IsEmpty() {
+				callstacks = append(callstacks, e.Type)
+			}
 		}
 		return types
 	}
 
 	assert.Equal(t, []event.Type{event.Clone, event.Mkdir, event.Exit}, observed())
-	applyRules(t, p, "evt.name in ('clone', 'execve', 'rmdir')", "evt.name = 'dns' and dns.name iendswith '.ORG'")
+	assert.Empty(t, callstacks)
+	applyRules(t, p, "evt.name in ('clone', 'rmdir')", "evt.name = 'execve' and thread.callstack.is_unbacked",
+		"evt.name = 'dns' and dns.name iendswith '.ORG'")
 	want := []event.Type{event.Clone, event.Execve, event.DNSLookup, event.Rmdir, event.Exit}
 	assert.Equal(t, want, observed())
+	assert.Equal(t, []event.Type{event.Execve}, callstacks)
 
 	// there are no descriptors left for the approvers, so the rules stay as they are
 	current := p.GetRuleSet()

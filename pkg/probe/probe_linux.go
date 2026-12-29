@@ -251,12 +251,16 @@ func (p *Probe) enableEvents() error {
 	types, missing := p.enabledTypes(rs)
 	enabled := new([event.MaxEvent]bool)
 	events := make(map[uint16][]approver.Approver, len(types))
+	var callstacks []uint16
 	for _, t := range types {
 		enabled[t] = true
 		events[uint16(t)] = kernelApprovers(approvers, t)
+		if p.wantsCallstack(rs, t) {
+			callstacks = append(callstacks, uint16(t))
+		}
 	}
 	p.enabledEventTypes.Store(enabled)
-	if err := probes.Enable(p.manager, events); err != nil {
+	if err := probes.Enable(p.manager, events, callstacks...); err != nil {
 		return err
 	}
 	p.approvers.Store(&approvers)
@@ -306,6 +310,13 @@ func (p *Probe) enabledTypes(rs *rules.RuleSet) (enabled, missing []event.Type) 
 		}
 	}
 	return enabled, missing
+}
+
+// wantsCallstack reports whether the events of the type should come with a callstack.
+// Collecting it takes several times as long as the rest of the event, so it takes a rule
+// that refers to it. Without a rule set, the events are there to be looked at.
+func (p *Probe) wantsCallstack(rs *rules.RuleSet, t event.Type) bool {
+	return p.config.EventSource.StackEnrichment && t.HasCallstack() && (rs == nil || rs.ReadsCallstack(t))
 }
 
 // Start attaches the programs, captures the state of the running processes and

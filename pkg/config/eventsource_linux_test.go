@@ -37,6 +37,7 @@ func TestEventSourceConfig(t *testing.T) {
 	c := NewWithOpts(WithRun())
 	require.NoError(t, c.flags.Parse([]string{
 		"--eventsource.enable-fileio=false",
+		"--eventsource.stack-enrichment=false",
 		"--eventsource.blacklist.events=execve",
 		"--eventsource.blacklist.images=systemd",
 	}))
@@ -44,6 +45,7 @@ func TestEventSourceConfig(t *testing.T) {
 	require.NoError(t, c.Init())
 
 	require.False(t, c.EventSource.EnableFileIOEvents)
+	require.False(t, c.EventSource.StackEnrichment)
 	require.True(t, c.EventSource.HasDropType(event.Execve))
 	require.True(t, c.EventSource.HasDropProcess(&pstypes.PS{Name: "systemd"}))
 }
@@ -59,6 +61,7 @@ func TestValidateEventSource(t *testing.T) {
   enable-net: true
   enable-mem: true
   enable-dns: true
+  stack-enrichment: true
   blacklist:
     images:
       - systemd
@@ -81,6 +84,7 @@ func TestEventSourceIsFieldEnabled(t *testing.T) {
 		net    = &EventSourceConfig{EnableNetEvents: true}
 		mem    = &EventSourceConfig{EnableMemEvents: true}
 		dns    = &EventSourceConfig{EnableDNSEvents: true}
+		stacks = &EventSourceConfig{StackEnrichment: true}
 	)
 	tests := []struct {
 		fields []fields.Field
@@ -88,9 +92,9 @@ func TestEventSourceIsFieldEnabled(t *testing.T) {
 		sources []*EventSourceConfig
 	}{
 		{[]fields.Field{fields.PsName, fields.PsSetuidUID, fields.PsCapsetEffective, fields.PsSeccompFlags, fields.PsKeyctlOperation,
-			fields.ModuleName, fields.ModuleParams, fields.BPFCmd, fields.BPFProgName,
+			fields.ModuleName, fields.ModuleParams, fields.BPFCmd, fields.BPFProgName, fields.ThreadTID,
 			fields.FilePath, fields.FilePathStem, fields.FileName, fields.FileExtension},
-			[]*EventSourceConfig{none, fileIO, net, mem, dns}},
+			[]*EventSourceConfig{none, fileIO, net, mem, dns, stacks}},
 		{[]fields.Field{fields.FilePathTarget, fields.FileDirFD, fields.FileFDTarget, fields.FileFlags, fields.FileMode, fields.FileUID, fields.FileGID, fields.MountTarget},
 			[]*EventSourceConfig{fileIO}},
 		{[]fields.Field{fields.FileFD}, []*EventSourceConfig{fileIO, mem}},
@@ -100,10 +104,11 @@ func TestEventSourceIsFieldEnabled(t *testing.T) {
 		{[]fields.Field{fields.NetUnixPath}, []*EventSourceConfig{net}},
 		{[]fields.Field{fields.MemBaseAddress, fields.MemProtectionOld, fields.MemMmapFD, fields.MemfdName}, []*EventSourceConfig{mem}},
 		{[]fields.Field{fields.DNSName, fields.DNSRcode}, []*EventSourceConfig{dns}},
+		{[]fields.Field{fields.ThreadCallstack, fields.ThreadCallstackSummary, fields.ThreadCallstackFinalUserModuleName}, []*EventSourceConfig{stacks}},
 	}
 	for _, tt := range tests {
 		for _, f := range tt.fields {
-			for _, c := range []*EventSourceConfig{none, fileIO, net, mem, dns} {
+			for _, c := range []*EventSourceConfig{none, fileIO, net, mem, dns, stacks} {
 				require.Equal(t, slices.Contains(tt.sources, c), c.IsFieldEnabled(f), "%s with %+v", f, c)
 			}
 		}

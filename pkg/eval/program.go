@@ -197,6 +197,14 @@ func (p *Program) GetFields() []Field {
 	return p.fields
 }
 
+// GetOutputFields returns the fields that the text of the interpolation refers to.
+func (p *Program) GetOutputFields() []Field {
+	if p.interpolation == nil {
+		return nil
+	}
+	return p.interpolation.fields
+}
+
 // GetBoundFields returns the unique fields the expression references
 // through the bound variables of the sequence steps.
 func (p *Program) GetBoundFields() []Field {

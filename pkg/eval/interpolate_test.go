@@ -132,6 +132,19 @@ func TestInterpolateFields(t *testing.T) {
 	}
 }
 
+func TestGetOutputFields(t *testing.T) {
+	names := func(opts ...Option) (names []fields.Field) {
+		p, err := NewProgram("output", `evt.name = 'x'`, append(opts, WithModel(newFakeModel()))...)
+		require.NoError(t, err)
+		for _, f := range p.GetOutputFields() {
+			names = append(names, f.Name)
+		}
+		return names
+	}
+	assert.Empty(t, names())
+	assert.ElementsMatch(t, []fields.Field{fields.PsName, fields.FilePath}, names(WithInterpolation("%ps.name wrote %2.file.path and %1.ps.name.")))
+}
+
 func FuzzModifiers(f *testing.F) {
 	f.Add("%1.ps.name (%evt.arg[cmdline]) wrote %2.file.path.stem.")
 	f.Add("%ps.name%ps.name is at 100%.")

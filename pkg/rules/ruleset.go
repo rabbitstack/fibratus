@@ -363,6 +363,19 @@ func (rs *RuleSet) discard(name string, p *policy.Policy, reason string) {
 	rs.discarded = append(rs.discarded, DiscardedRule{Name: name, Source: source, Reason: reason})
 }
 
+// ReadsCallstack reports whether any rule that is scoped to the event type refers to the
+// callstack, be it in the condition or in the text of the alert.
+func (rs *RuleSet) ReadsCallstack(t event.Type) bool {
+	bucket := rs.GetBucket(t)
+	if bucket == nil {
+		return false
+	}
+	isCallstack := func(f eval.Field) bool { return f.Name.IsCallstackField() }
+	return slices.ContainsFunc(bucket.rules, func(r *Rule) bool {
+		return slices.ContainsFunc(r.prog.GetFields(), isCallstack) || slices.ContainsFunc(r.prog.GetOutputFields(), isCallstack)
+	})
+}
+
 // AddListener adds a listener on the rule set.
 func (rs *RuleSet) AddListener(listener RuleSetListener) {
 	rs.listenersLock.Lock()
