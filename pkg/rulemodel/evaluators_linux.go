@@ -32,6 +32,13 @@ import (
 )
 
 func init() {
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			return ctx.Evt.Callstack.Protections()
+		},
+		Field: fields.ThreadCallstackProtections,
+	})
+
 	RegisterEvaluator(&eval.Int64Evaluator{
 		Get: func(ctx *eval.Context) int64 {
 			return ctx.Evt.Params.GetInt64ByName(params.Retval)

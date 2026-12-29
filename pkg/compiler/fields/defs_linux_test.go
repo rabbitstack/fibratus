@@ -69,6 +69,20 @@ func TestFields(t *testing.T) {
 	require.Equal(t, params.Slice, PsCapEffective.Type())
 	require.Equal(t, params.Slice, MemProtectionOld.Type())
 	require.Equal(t, params.String, BPFCmd.Type())
+	require.Equal(t, params.Slice, ThreadCallstackModules.Type())
+	require.Equal(t, params.Bool, ThreadCallstackIsUnbacked.Type())
+}
+
+func TestCallstackFields(t *testing.T) {
+	for _, f := range []Field{ThreadCallstack, ThreadCallstackSummary, ThreadCallstackFinalUserSymbolName} {
+		require.True(t, f.IsCallstackField(), f)
+	}
+	for _, f := range []Field{ThreadTID, ThreadPID, PsMmaps} {
+		require.False(t, f.IsCallstackField(), f)
+	}
+	arg := fields[ThreadCallstackModules].Argument
+	require.True(t, arg.Validate("12"))
+	require.False(t, arg.Validate("libc.so.6"))
 }
 
 func TestExcludesWindowsOnlyFields(t *testing.T) {
@@ -78,6 +92,7 @@ func TestExcludesWindowsOnlyFields(t *testing.T) {
 		DNSOptions, FileObject, FileOperation, FileIsDLL,
 		MemPageType, MemAllocType, MemProtectionMask, ThreadTEB,
 		EvtIsDirectSyscall, EvtIsIndirectSyscall,
+		ThreadCallstackKernelSummary, ThreadCallstackAllocationSizes, ThreadCallstackFinalUserModuleSignatureTrusted,
 	}
 	for _, field := range unavailable {
 		require.False(t, IsField(string(field)), "%s should be unavailable on Linux", field)

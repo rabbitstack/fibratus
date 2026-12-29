@@ -125,4 +125,14 @@ func init() {
 	fields[BPFMapName] = FieldInfo{BPFMapName, "name of the eBPF map", params.String, []string{"bpf.map.name = 'events'"}, nil, nil}
 	fields[ThreadTID] = FieldInfo{ThreadTID, "thread identifier", params.Uint64, []string{"thread.tid = 1024"}, nil, nil}
 	fields[ThreadPID] = FieldInfo{ThreadPID, "thread group identifier of the thread", params.Uint64, []string{"thread.pid = 1024"}, nil, nil}
+	fields[ThreadCallstackSummary] = FieldInfo{ThreadCallstackSummary, "callstack summary", params.String, []string{"thread.callstack.summary startswith 'libc.so.6|unbacked'"}, nil, nil}
+	fields[ThreadCallstackDetail] = FieldInfo{ThreadCallstackDetail, "detailed information of each stack frame", params.String, []string{"thread.callstack.detail contains 'libc.so.6!connect'"}, nil, nil}
+	fields[ThreadCallstackModules] = FieldInfo{ThreadCallstackModules, "list of modules comprising the callstack. It is unbacked if the code has no file, and a question mark if that is unknown", params.Slice, []string{"thread.callstack.modules in ('/usr/lib/x86_64-linux-gnu/libcurl.so.4.8.0')", "base(thread.callstack.modules[1]) = 'libc.so.6'"}, nil, &Argument{Optional: true, Pattern: "[0-9]+", ValidationFunc: isNumber}}
+	fields[ThreadCallstackSymbols] = FieldInfo{ThreadCallstackSymbols, "list of symbols comprising the callstack", params.Slice, []string{"thread.callstack.symbols in ('libc.so.6!connect')"}, nil, &Argument{Optional: true, Pattern: "[0-9]+", ValidationFunc: isNumber}}
+	fields[ThreadCallstackProtections] = FieldInfo{ThreadCallstackProtections, "memory protection of each frame", params.Slice, []string{"thread.callstack.protections in ('RWX', 'WX')"}, nil, nil}
+	fields[ThreadCallstackIsUnbacked] = FieldInfo{ThreadCallstackIsUnbacked, "indicates if any frame is in memory without a file", params.Bool, []string{"thread.callstack.is_unbacked"}, nil, nil}
+	fields[ThreadCallstackAddresses] = FieldInfo{ThreadCallstackAddresses, "list of all stack return addresses", params.Slice, []string{"thread.callstack.addresses in ('7ffb5c1d0396')"}, nil, nil}
+	fields[ThreadCallstackFinalUserModuleName] = FieldInfo{ThreadCallstackFinalUserModuleName, "name of the module that asked for the syscall. The C library and the loader are left out. It is empty if the module is unknown", params.String, []string{"thread.callstack.final_user_module.name = 'unbacked'"}, nil, nil}
+	fields[ThreadCallstackFinalUserModulePath] = FieldInfo{ThreadCallstackFinalUserModulePath, "path of the module that asked for the syscall", params.String, []string{"thread.callstack.final_user_module.path startswith '/tmp/'"}, nil, nil}
+	fields[ThreadCallstackFinalUserSymbolName] = FieldInfo{ThreadCallstackFinalUserSymbolName, "name of the function that asked for the syscall", params.String, []string{"thread.callstack.final_user_symbol.name = 'Curl_connect'"}, nil, nil}
 }

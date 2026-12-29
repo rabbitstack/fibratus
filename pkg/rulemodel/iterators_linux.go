@@ -19,8 +19,17 @@
 package rulemodel
 
 import (
+	"github.com/rabbitstack/fibratus/pkg/callstack"
+	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 )
 
 var procAttrs eval.Attributes[*pstypes.PS]
+
+// beginFrames does nothing, because the record has all there is to know about the frames.
+func beginFrames(*eval.Context, []fields.Segment) (func(), bool) { return nil, true }
+
+var frameAttrs = eval.Attributes[callstack.Frame]{
+	fields.ProtectionSegment: attr(func(f callstack.Frame) any { return f.Protection }),
+}

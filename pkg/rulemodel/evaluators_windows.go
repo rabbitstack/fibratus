@@ -66,36 +66,11 @@ const (
 	regSetValueDataIdx  = 7
 )
 
-// finalFrames are the final user and kernel frames of the callstack.
-type finalFrames struct {
-	user, kernel *callstack.Frame
-}
-
-// finalFramesResolver finds the final frames of the callstack of the event, so
-// they are found once for all the fields that describe them.
-var finalFramesResolver = eval.NewResolver("callstack.final_frames", func(e *event.Event) finalFrames {
-	return finalFrames{user: e.Callstack.FinalUserFrame(), kernel: e.Callstack.FinalKernelFrame()}
-})
-
-func callstackOf(ctx *eval.Context) finalFrames { return finalFramesResolver.Of(ctx, ctx.Evt) }
-
-// callstackModulesResolver and callstackSymbolsResolver build the modules and
-// the symbols of the callstack once per event. Many rules of the same bucket
-// read them, and each build walks every frame.
-var (
-	callstackModulesResolver = eval.NewResolver("callstack.modules", func(e *event.Event) []string {
-		return e.Callstack.Modules()
-	})
-	callstackSymbolsResolver = eval.NewResolver("callstack.symbols", func(e *event.Event) []string {
-		return e.Callstack.Symbols()
-	})
-)
-
 // finalUserSignature resolves the signature of the module that backs the final
 // user frame. It returns nil if there is no frame, no module or no signature,
 // and when the process state is missing.
 func finalUserSignature(ctx *eval.Context) *signature.Signature {
-	frame := callstackOf(ctx).user
+	frame := finalUserFrameOf(ctx)
 	if frame == nil || frame.ModuleAddress.IsZero() || ctx.Evt.PS == nil || ctx.Resolvers == nil {
 		return nil
 	}
@@ -665,43 +640,11 @@ func init() {
 
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
-			return ctx.CachedString(fields.ThreadCallstackSummary, func(c *eval.Context) string {
-				return c.Evt.Callstack.Summary(callstack.UserSummary)
-			})
-		},
-		Field: fields.ThreadCallstackSummary,
-	})
-
-	RegisterEvaluator(&eval.StringEvaluator{
-		Get: func(ctx *eval.Context) string {
 			return ctx.CachedString(fields.ThreadCallstackKernelSummary, func(c *eval.Context) string {
 				return c.Evt.Callstack.Summary(callstack.KernelSummary)
 			})
 		},
 		Field: fields.ThreadCallstackKernelSummary,
-	})
-
-	RegisterEvaluator(&eval.StringEvaluator{
-		Get: func(ctx *eval.Context) string {
-			return ctx.CachedString(fields.ThreadCallstackDetail, func(c *eval.Context) string {
-				return c.Evt.Callstack.String()
-			})
-		},
-		Field: fields.ThreadCallstackDetail,
-	})
-
-	RegisterEvaluator(&eval.StringSliceEvaluator{
-		Get: func(ctx *eval.Context) []string {
-			return ctx.Evt.Callstack.Addresses()
-		},
-		Field: fields.ThreadCallstackAddresses,
-	})
-
-	RegisterEvaluator(&eval.BoolEvaluator{
-		Get: func(ctx *eval.Context) bool {
-			return ctx.Evt.Callstack.ContainsUnbacked()
-		},
-		Field: fields.ThreadCallstackIsUnbacked,
 	})
 
 	RegisterEvaluator(&eval.FieldEvaluator[[]uint64]{
@@ -732,93 +675,9 @@ func init() {
 		Field: fields.ThreadCallstackCallsiteTrailingAssembly,
 	})
 
-	Register(&eval.IteratorEvaluator[callstack.Frame]{Iter: frameIterator, Attrs: newFrameAttrs(), Begin: beginFrames}, fields.ThreadCallstack)
-
-	RegisterArgEvaluator(fields.ThreadCallstackModules, func(arg string) (eval.Evaluator, error) {
-		// an absent argument is the negative index
-		n := -1
-		if arg != "" {
-			var err error
-			n, err = strconv.Atoi(arg)
-			if err != nil {
-				return nil, fmt.Errorf("the argument must be a number: %w", err)
-			}
-		}
-		if n < 0 {
-			return &eval.StringSliceEvaluator{
-				Get: func(ctx *eval.Context) []string {
-					return callstackModulesResolver.Of(ctx, ctx.Evt)
-				},
-				Field: fields.ThreadCallstackModules,
-			}, nil
-		}
-		return &eval.StringEvaluator{
-			Get: func(ctx *eval.Context) string {
-				return ctx.Evt.Callstack.FrameAt(n).Module
-			},
-			Field: fields.ThreadCallstackModules,
-		}, nil
-	})
-
-	RegisterArgEvaluator(fields.ThreadCallstackSymbols, func(arg string) (eval.Evaluator, error) {
-		// an absent argument is the negative index
-		n := -1
-		if arg != "" {
-			var err error
-			n, err = strconv.Atoi(arg)
-			if err != nil {
-				return nil, fmt.Errorf("the argument must be a number: %w", err)
-			}
-		}
-		if n < 0 {
-			return &eval.StringSliceEvaluator{
-				Get: func(ctx *eval.Context) []string {
-					return callstackSymbolsResolver.Of(ctx, ctx.Evt)
-				},
-				Field: fields.ThreadCallstackSymbols,
-			}, nil
-		}
-		return &eval.StringEvaluator{
-			Get: func(ctx *eval.Context) string {
-				return ctx.Evt.Callstack.FrameAt(n).Symbol
-			},
-			Field: fields.ThreadCallstackSymbols,
-		}, nil
-	})
-
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
-			if frame := callstackOf(ctx).user; frame != nil {
-				return filepath.Base(frame.Module)
-			}
-			return ""
-		},
-		Field: fields.ThreadCallstackFinalUserModuleName,
-	})
-
-	RegisterEvaluator(&eval.StringEvaluator{
-		Get: func(ctx *eval.Context) string {
-			if frame := callstackOf(ctx).user; frame != nil {
-				return frame.Module
-			}
-			return ""
-		},
-		Field: fields.ThreadCallstackFinalUserModulePath,
-	})
-
-	RegisterEvaluator(&eval.StringEvaluator{
-		Get: func(ctx *eval.Context) string {
-			if frame := callstackOf(ctx).user; frame != nil {
-				return frame.Symbol
-			}
-			return ""
-		},
-		Field: fields.ThreadCallstackFinalUserSymbolName,
-	})
-
-	RegisterEvaluator(&eval.StringEvaluator{
-		Get: func(ctx *eval.Context) string {
-			if frame := callstackOf(ctx).kernel; frame != nil {
+			if frame := ctx.Evt.Callstack.FinalKernelFrame(); frame != nil {
 				return filepath.Base(frame.Module)
 			}
 			return ""
@@ -828,7 +687,7 @@ func init() {
 
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
-			if frame := callstackOf(ctx).kernel; frame != nil {
+			if frame := ctx.Evt.Callstack.FinalKernelFrame(); frame != nil {
 				return frame.Module
 			}
 			return ""
@@ -838,7 +697,7 @@ func init() {
 
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
-			if frame := callstackOf(ctx).kernel; frame != nil {
+			if frame := ctx.Evt.Callstack.FinalKernelFrame(); frame != nil {
 				return frame.Symbol
 			}
 			return ""

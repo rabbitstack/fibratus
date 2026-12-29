@@ -21,6 +21,7 @@ package rulemodel
 import (
 	"maps"
 
+	"github.com/rabbitstack/fibratus/pkg/callstack"
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
@@ -89,3 +90,22 @@ var mmapIterator = eval.Iterated(func(ctx *eval.Context) []pstypes.Mmap {
 	}
 	return ctx.Evt.PS.Mmaps
 })
+
+// frameIterator walks over the frames of the callstack of the event.
+var frameIterator = eval.Iterated(func(ctx *eval.Context) []callstack.Frame {
+	return ctx.Evt.Callstack
+})
+
+// newFrameAttrs returns the attributes of the stack frame. Besides the ones every
+// platform has, there are the ones that only the platform has.
+func newFrameAttrs() eval.Attributes[callstack.Frame] {
+	attrs := eval.Attributes[callstack.Frame]{
+		fields.AddressSegment:    attr(func(f callstack.Frame) any { return f.Addr.String() }),
+		fields.OffsetSegment:     attr(func(f callstack.Frame) any { return f.Offset }),
+		fields.IsUnbackedSegment: attr(func(f callstack.Frame) any { return f.IsUnbacked() }),
+		fields.ModuleSegment:     attr(func(f callstack.Frame) any { return f.Module }),
+		fields.SymbolSegment:     attr(func(f callstack.Frame) any { return f.Module + "!" + f.Symbol }),
+	}
+	maps.Copy(attrs, frameAttrs)
+	return attrs
+}

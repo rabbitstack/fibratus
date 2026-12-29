@@ -75,14 +75,17 @@ func FieldWarnings(p *eval.Program, enabled func(fields.Field) bool) []FieldWarn
 }
 
 // canOccur reports whether any of the event types in the scope can carry
-// the value of the field, given the process state and the callstack are present.
+// the value of the field, given the process state is present.
 func canOccur(f fields.Field, scope eval.Scope) bool {
 	accessor := accessibleFor(f)
 	if accessor == nil {
 		return true
 	}
 	return slices.ContainsFunc(scope, func(t event.Type) bool {
-		e := &event.Event{Type: t, PS: &pstypes.PS{}, Callstack: callstack.Callstack{{}}}
+		e := &event.Event{Type: t, PS: &pstypes.PS{}}
+		if t.HasCallstack() {
+			e.Callstack = callstack.Callstack{{}}
+		}
 		return accessor(e)
 	})
 }

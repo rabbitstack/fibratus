@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rabbitstack/fibratus/pkg/callstack"
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
@@ -89,6 +90,7 @@ func TestWindowsOnlyFieldEvaluatorsUnavailable(t *testing.T) {
 		`handle.name = 'mutant'`,
 		`dns.options in ('ADDRCONFIG')`,
 		`evt.is_direct_syscall = true`,
+		`thread.callstack.kernel_summary = 'ntoskrnl.exe'`,
 	} {
 		t.Run(expr, func(t *testing.T) {
 			_, err := eval.NewProgram("test", expr, eval.WithModel(New()))
@@ -572,6 +574,44 @@ func TestThreadFieldEvaluatorsLinux(t *testing.T) {
 	})
 	runFieldTests(t, clone(4242, 0), []fieldTest{
 		{`thread.tid = 4243`, false},
+	})
+}
+
+func TestCallstackFieldEvaluatorsLinux(t *testing.T) {
+	evt := newEvent(event.Connect, nil)
+	evt.Callstack = callstack.Callstack{
+		{Addr: 0x55d0a0001010, Module: "/usr/bin/app", Symbol: "main", Offset: 0x10, Protection: "RX"},
+		{Addr: 0x7f0000001000, Module: "unbacked", Symbol: "?", Protection: "RWX", Guessed: true},
+		{Addr: 0x7f0000200100, Module: "/opt/lib/libnet.so", Symbol: "net_open", Offset: 0x100, Protection: "RX"},
+		{Addr: 0x7f0000100017, Module: "/usr/lib/libc.so.6", Symbol: "connect", Offset: 0x17, Protection: "RX"},
+	}
+	runFieldTests(t, evt, []fieldTest{
+		{`thread.callstack.summary = 'libc.so.6|libnet.so|unbacked|app'`, true},
+		{`thread.callstack.detail contains 'unbacked!? (guessed)|0x55d0a0001010 /usr/bin/app!main+0x10'`, true},
+		{`thread.callstack.modules in ('/opt/lib/libnet.so')`, true},
+		{`base(thread.callstack.modules[3]) = 'libc.so.6'`, true},
+		{`thread.callstack.modules[9] = ''`, true},
+		{`thread.callstack.symbols in ('libc.so.6!connect')`, true},
+		{`thread.callstack.symbols[2] = 'net_open'`, true},
+		{`thread.callstack.protections in ('RWX')`, true},
+		{`thread.callstack.protections in ('WX')`, false},
+		{`thread.callstack.is_unbacked`, true},
+		{`thread.callstack.addresses in ('7f0000100017')`, true},
+		{`thread.callstack.final_user_module.name = 'libnet.so'`, true},
+		{`thread.callstack.final_user_module.path = '/opt/lib/libnet.so'`, true},
+		{`thread.callstack.final_user_symbol.name = 'net_open'`, true},
+		{`foreach(thread._callstack, $frame, $frame.is_unbacked and $frame.protection = 'RWX')`, true},
+		{`foreach(thread._callstack, $frame, $frame.module = '/usr/lib/libc.so.6' and $frame.offset = 23)`, true},
+		{`foreach(thread._callstack, $frame, $frame.symbol = '/usr/lib/libc.so.6!connect' and $frame.address = '7f0000100017')`, true},
+	})
+
+	// the rules can't tell whether there is no callstack or whether nothing is known about it
+	evt.Callstack = nil
+	runFieldTests(t, evt, []fieldTest{
+		{`thread.callstack.is_unbacked`, false},
+		{`thread.callstack.final_user_module.name = ''`, true},
+		{`thread.callstack.modules in ('/usr/lib/libc.so.6')`, false},
+		{`foreach(thread._callstack, $frame, $frame.address != '')`, false},
 	})
 }
 

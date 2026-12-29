@@ -70,11 +70,6 @@ var threadIterator = eval.Iterated(func(ctx *eval.Context) []pstypes.Thread {
 	return threads
 })
 
-// frameIterator walks over the frames of the callstack of the event.
-var frameIterator = eval.Iterated(func(ctx *eval.Context) []callstack.Frame {
-	return ctx.Evt.Callstack
-})
-
 func newModuleAttrs() eval.Attributes[pstypes.Module] {
 	return eval.Attributes[pstypes.Module]{
 		fields.PathSegment:     attr(func(m pstypes.Module) any { return m.Name }),
@@ -153,40 +148,33 @@ loop:
 	}, true
 }
 
-func newFrameAttrs() eval.Attributes[callstack.Frame] {
-	return eval.Attributes[callstack.Frame]{
-		fields.AddressSegment:    attr(func(f callstack.Frame) any { return f.Addr.String() }),
-		fields.OffsetSegment:     attr(func(f callstack.Frame) any { return f.Offset }),
-		fields.IsUnbackedSegment: attr(func(f callstack.Frame) any { return f.IsUnbacked() }),
-		fields.ModuleSegment:     attr(func(f callstack.Frame) any { return f.Module }),
-		fields.SymbolSegment:     attr(func(f callstack.Frame) any { return f.Module + "!" + f.Symbol }),
-		fields.AllocationSizeSegment: func(ctx *eval.Context, f callstack.Frame) any {
-			return f.AllocationSize(frameProc(ctx).h)
-		},
-		fields.ProtectionSegment: func(ctx *eval.Context, f callstack.Frame) any {
-			return f.Protection(frameProc(ctx).h)
-		},
-		fields.CallsiteTrailingAssemblySegment: func(ctx *eval.Context, f callstack.Frame) any {
-			return f.CallsiteAssembly(frameProc(ctx).h, false)
-		},
-		fields.CallsiteLeadingAssemblySegment: func(ctx *eval.Context, f callstack.Frame) any {
-			return f.CallsiteAssembly(frameProc(ctx).h, true)
-		},
-		fields.ModuleSignatureExistsSegment:  signatureOf(func(s *signature.Signature) any { return s.Exists() }),
-		fields.ModuleSignatureTrustedSegment: signatureOf(func(s *signature.Signature) any { return s.IsTrusted() }),
-		fields.ModuleSignatureIssuerSegment: signatureOf(func(s *signature.Signature) any {
-			if s.HasCertificate() {
-				return s.Cert().Issuer
-			}
-			return nil
-		}),
-		fields.ModuleSignatureSubjectSegment: signatureOf(func(s *signature.Signature) any {
-			if s.HasCertificate() {
-				return s.Cert().Subject
-			}
-			return nil
-		}),
-	}
+var frameAttrs = eval.Attributes[callstack.Frame]{
+	fields.AllocationSizeSegment: func(ctx *eval.Context, f callstack.Frame) any {
+		return f.AllocationSize(frameProc(ctx).h)
+	},
+	fields.ProtectionSegment: func(ctx *eval.Context, f callstack.Frame) any {
+		return f.Protection(frameProc(ctx).h)
+	},
+	fields.CallsiteTrailingAssemblySegment: func(ctx *eval.Context, f callstack.Frame) any {
+		return f.CallsiteAssembly(frameProc(ctx).h, false)
+	},
+	fields.CallsiteLeadingAssemblySegment: func(ctx *eval.Context, f callstack.Frame) any {
+		return f.CallsiteAssembly(frameProc(ctx).h, true)
+	},
+	fields.ModuleSignatureExistsSegment:  signatureOf(func(s *signature.Signature) any { return s.Exists() }),
+	fields.ModuleSignatureTrustedSegment: signatureOf(func(s *signature.Signature) any { return s.IsTrusted() }),
+	fields.ModuleSignatureIssuerSegment: signatureOf(func(s *signature.Signature) any {
+		if s.HasCertificate() {
+			return s.Cert().Issuer
+		}
+		return nil
+	}),
+	fields.ModuleSignatureSubjectSegment: signatureOf(func(s *signature.Signature) any {
+		if s.HasCertificate() {
+			return s.Cert().Subject
+		}
+		return nil
+	}),
 }
 
 // signatureOf reads the property of the signature of the module of the frame.

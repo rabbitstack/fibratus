@@ -20,9 +20,31 @@
 
 package rulemodel
 
+import (
+	"testing"
+
+	"github.com/rabbitstack/fibratus/pkg/eval"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
 // the event names the field tests scope the rules to
 const (
 	fileScoped = `evt.name = 'openat'`
 	fileEvt    = "openat"
 	netEvt     = "connect"
 )
+
+// Only some of the programs collect the callstack.
+func TestFieldWarningsForEventsWithoutCallstack(t *testing.T) {
+	tests := map[string][]string{
+		`evt.name = 'connect' and thread.callstack.is_unbacked`:             nil,
+		`evt.name in ('openat', 'mmap') and thread.callstack.is_unbacked`:   nil,
+		`evt.name = 'openat' and thread.callstack.summary startswith 'app'`: {"thread.callstack.summary"},
+	}
+	for expr, want := range tests {
+		p, err := eval.NewProgram("t", expr, eval.WithModel(New()))
+		require.NoError(t, err)
+		assert.Equal(t, want, warnedFields(FieldWarnings(p, nil)), expr)
+	}
+}

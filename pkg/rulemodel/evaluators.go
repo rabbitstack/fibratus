@@ -20,8 +20,11 @@ package rulemodel
 
 import (
 	"fmt"
+	"path/filepath"
+	"strconv"
 	"strings"
 
+	"github.com/rabbitstack/fibratus/pkg/callstack"
 	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
@@ -154,6 +157,28 @@ func parentOf(ctx *eval.Context) *pstypes.PS {
 	}
 	return ctx.Resolvers.Process.Of(ctx, ps)
 }
+
+// finalUserFrameResolver finds the final user frame of the callstack once for all the
+// fields that describe it.
+var finalUserFrameResolver = eval.NewResolver("callstack.final_user_frame", func(e *event.Event) *callstack.Frame {
+	return e.Callstack.FinalUserFrame()
+})
+
+func finalUserFrameOf(ctx *eval.Context) *callstack.Frame {
+	return finalUserFrameResolver.Of(ctx, ctx.Evt)
+}
+
+// callstackModulesResolver and callstackSymbolsResolver build the modules and
+// the symbols of the callstack once per event. Many rules of the same bucket
+// read them, and each build walks every frame.
+var (
+	callstackModulesResolver = eval.NewResolver("callstack.modules", func(e *event.Event) []string {
+		return e.Callstack.Modules()
+	})
+	callstackSymbolsResolver = eval.NewResolver("callstack.symbols", func(e *event.Event) []string {
+		return e.Callstack.Symbols()
+	})
+)
 
 func init() {
 	RegisterEvaluator(&eval.Uint64Evaluator{
@@ -560,5 +585,121 @@ func init() {
 			return ctx.Evt.Params.GetStringSliceByName(params.DNSAnswers)
 		},
 		Field: fields.DNSAnswers,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.CachedString(fields.ThreadCallstackSummary, func(c *eval.Context) string {
+				return c.Evt.Callstack.Summary(callstack.UserSummary)
+			})
+		},
+		Field: fields.ThreadCallstackSummary,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.CachedString(fields.ThreadCallstackDetail, func(c *eval.Context) string {
+				return c.Evt.Callstack.String()
+			})
+		},
+		Field: fields.ThreadCallstackDetail,
+	})
+
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			return ctx.Evt.Callstack.Addresses()
+		},
+		Field: fields.ThreadCallstackAddresses,
+	})
+
+	RegisterEvaluator(&eval.BoolEvaluator{
+		Get: func(ctx *eval.Context) bool {
+			return ctx.Evt.Callstack.ContainsUnbacked()
+		},
+		Field: fields.ThreadCallstackIsUnbacked,
+	})
+
+	Register(&eval.IteratorEvaluator[callstack.Frame]{Iter: frameIterator, Attrs: newFrameAttrs(), Begin: beginFrames}, fields.ThreadCallstack)
+
+	RegisterArgEvaluator(fields.ThreadCallstackModules, func(arg string) (eval.Evaluator, error) {
+		// an absent argument is the negative index
+		n := -1
+		if arg != "" {
+			var err error
+			n, err = strconv.Atoi(arg)
+			if err != nil {
+				return nil, fmt.Errorf("the argument must be a number: %w", err)
+			}
+		}
+		if n < 0 {
+			return &eval.StringSliceEvaluator{
+				Get: func(ctx *eval.Context) []string {
+					return callstackModulesResolver.Of(ctx, ctx.Evt)
+				},
+				Field: fields.ThreadCallstackModules,
+			}, nil
+		}
+		return &eval.StringEvaluator{
+			Get: func(ctx *eval.Context) string {
+				return ctx.Evt.Callstack.FrameAt(n).Module
+			},
+			Field: fields.ThreadCallstackModules,
+		}, nil
+	})
+
+	RegisterArgEvaluator(fields.ThreadCallstackSymbols, func(arg string) (eval.Evaluator, error) {
+		// an absent argument is the negative index
+		n := -1
+		if arg != "" {
+			var err error
+			n, err = strconv.Atoi(arg)
+			if err != nil {
+				return nil, fmt.Errorf("the argument must be a number: %w", err)
+			}
+		}
+		if n < 0 {
+			return &eval.StringSliceEvaluator{
+				Get: func(ctx *eval.Context) []string {
+					return callstackSymbolsResolver.Of(ctx, ctx.Evt)
+				},
+				Field: fields.ThreadCallstackSymbols,
+			}, nil
+		}
+		return &eval.StringEvaluator{
+			Get: func(ctx *eval.Context) string {
+				return ctx.Evt.Callstack.FrameAt(n).Symbol
+			},
+			Field: fields.ThreadCallstackSymbols,
+		}, nil
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if frame := finalUserFrameOf(ctx); frame != nil {
+				return filepath.Base(frame.Module)
+			}
+			return ""
+		},
+		Field: fields.ThreadCallstackFinalUserModuleName,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if frame := finalUserFrameOf(ctx); frame != nil {
+				return frame.Module
+			}
+			return ""
+		},
+		Field: fields.ThreadCallstackFinalUserModulePath,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			if frame := finalUserFrameOf(ctx); frame != nil {
+				return frame.Symbol
+			}
+			return ""
+		},
+		Field: fields.ThreadCallstackFinalUserSymbolName,
 	})
 }

@@ -26,17 +26,6 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 )
 
-// isNumber is the field argument validation function that
-// returns true if all characters are digits.
-var isNumber = func(s string) bool {
-	for _, c := range s {
-		if !unicode.IsNumber(c) {
-			return false
-		}
-	}
-	return true
-}
-
 func init() {
 	fields[PsPid] = FieldInfo{PsPid, "process identifier", params.PID, []string{"ps.pid = 1024"}, nil, nil}
 	fields[PsPpid] = FieldInfo{PsPpid, "parent process identifier", params.PID, []string{"ps.ppid = 45"}, nil, nil}

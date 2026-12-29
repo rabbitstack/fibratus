@@ -785,6 +785,10 @@ func (f Field) IsDNSField() bool   { return strings.HasPrefix(string(f), "dns.")
 func (f Field) IsMountField() bool { return strings.HasPrefix(string(f), "mount.") }
 func (f Field) IsMemfdField() bool { return strings.HasPrefix(string(f), "memfd.") }
 
+func (f Field) IsCallstackField() bool {
+	return f == ThreadCallstack || strings.HasPrefix(string(f), "thread.callstack.")
+}
+
 func (f Field) IsPeSection() bool { return f == PeNumSections || f == PsPeNumSections }
 func (f Field) IsPeSymbol() bool {
 	return f == PeSymbols || f == PeNumSymbols || f == PeImports || f == PsPeSymbols || f == PsPeNumSymbols || f == PsPeImports
@@ -813,6 +817,17 @@ func (f Field) IsModuleCert() bool {
 }
 func (f Field) IsModuleSignature() bool {
 	return strings.HasPrefix(string(f), "module.signature.") || strings.HasPrefix(string(f), "dll.signature.")
+}
+
+// isNumber is the field argument validation function that
+// returns true if all characters are digits.
+var isNumber = func(s string) bool {
+	for _, c := range s {
+		if !unicode.IsNumber(c) {
+			return false
+		}
+	}
+	return true
 }
 
 // Segment represents the type alias for the segment. Segment
