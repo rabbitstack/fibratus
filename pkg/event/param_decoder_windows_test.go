@@ -1907,13 +1907,18 @@ func TestDecodeWin32kEvents(t *testing.T) {
 	})
 
 	t.Run("GetAsyncKeyState", func(t *testing.T) {
-		e := parse(t, GetAsyncKeyStateID, buildBuf(uint32(17172), uint32(94), uint32(1000)))
+		r := initEventRecord(0, GetAsyncKeyStateID, buildBuf(uint32(17172), uint32(94), uint32(1000)), withProviderID(Win32kEventGUID))
+		// the thread that handles the key press
+		r.Header.ThreadID = 37436
+		e := &Event{}
+		require.NoError(t, e.Parse(r, &ParamDecoder{}))
 
 		assert.Equal(t, Input, e.Category())
 		assert.Equal(t, uint32(94), e.Params.GetUint32ByName(params.KeyStateElapsed))
 		assert.Equal(t, uint32(1000), e.Params.GetUint32ByName(params.KeyStateBackgroundCalls))
 		// the event belongs to the process in the parameter
 		assert.Equal(t, uint32(17172), e.PID)
+		assert.Zero(t, e.Tid)
 		assert.False(t, e.Params.Contains(params.Callstack))
 	})
 }

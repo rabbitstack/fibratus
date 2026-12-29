@@ -135,10 +135,12 @@ func (e *Event) adjustPID() {
 			e.PID = e.Params.GetPid()
 		}
 	case Input:
-		// the key state event may be logged in the context of
-		// a process other than the one that polls the key state
+		// the key state event is logged by the thread that handles the next
+		// key press, usually in csrss. The polling process is in the event
+		// parameters, but its thread is unknown.
 		if e.Type == GetAsyncKeyState {
 			e.PID = e.Params.GetPid()
+			e.Tid = 0
 		}
 	}
 }
