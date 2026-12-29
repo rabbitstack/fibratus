@@ -1,6 +1,6 @@
 name: Process execution from hollowed memory section
 id: 2a3fbae8-5e8c-4b71-b9da-56c3958c0d53
-version: 2.1.7
+version: 2.1.8
 description: |
   Adversaries may inject malicious code into suspended and hollowed processes in order to
   evade process-based defenses. Process hollowing is a method of executing arbitrary code
@@ -22,9 +22,8 @@ condition: >
   sequence
   maxspan 40s
     |unmap_view_of_section and
-     evt.pid != 4 and evt.pid != ps.target.pid and ps.sid not in ('S-1-5-18', 'S-1-5-19', 'S-1-5-20') and
+     evt.pid != 4 and ps.pid != ps.target.pid and ps.sid not in ('S-1-5-18', 'S-1-5-19', 'S-1-5-20') and
      file.view.type in ('IMAGE', 'IMAGE_NO_EXECUTE') and file.view.size > 20000 and file.view.protection != 'READONLY' and
-     (file.name = '' or file.extension != '.dll') and
      ps.exe not imatches
                 (
                   '?:\\Windows\\System32\\dwm.exe',
@@ -35,16 +34,16 @@ condition: >
                 ) and
      not (ps.exe imatches '?:\\Program Files\\WindowsApps\\MicrosoftWindows.WindowsSandbox_*\\WindowsSandboxServer.exe' and ps.parent.exe imatches '?:\\Program Files\\WindowsApps\\MicrosoftWindows.WindowsSandbox_*\\WindowsSandboxRemoteSession.exe') and
      not (ps.exe imatches '?:\\Program Files\\WindowsApps\\MicrosoftWindows.WindowsSandbox_*\\WindowsSandboxRemoteSession.exe' and ps.parent.exe imatches '?:\\Windows\\explorer.exe')
-    | by ps.uuid, ps.target.uuid, file.view.base
+    | by ps.target.uuid, file.view.base
     |load_executable and
      module.path not imatches '?:\\Windows\\SoftwareDistribution\\Download\\*\\Package_for_RollupFix*\\*.exe' and
      not (ps.exe imatches '?:\\Windows\\System32\\conhost.exe' and ps.cmdline imatches '*0xffffffff -ForceV1' and ps.parent.exe imatches '?:\\Windows\\System32\\WindowsPowerShell\\*\\powershell.exe')
-    | by ps.uuid, ps.target.uuid, module.base
+    | by ps.uuid, module.base
 action:
   - name: kill
 
 output: >
-  Process %2.ps.exe loaded %2.module.path into the hollowed memory section of %2.ps.target.exe
+  Process %1.ps.exe hollowed %2.ps.exe and loaded %2.module.path
 severity: high
 
 min-engine-version: 3.2.0

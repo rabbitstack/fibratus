@@ -655,9 +655,13 @@ func loadModule(ps *types.PS, path string) *event.Event {
 	))
 }
 
-// loadExecutable loads the executable into the target process.
+// loadExecutable loads the executable into the target process. The event
+// belongs to the target, even if ps maps the image there.
 func loadExecutable(ps *types.PS, target uint32, path string, base uint64) *event.Event {
 	trackTarget(ps, target, allowExe)
+	if target != ps.PID {
+		ps = findTarget(target)
+	}
 	return testutil.MakeEvent(event.LoadModule, testutil.WithPS(ps), testutil.WithParams(
 		event.NewParam(params.ProcessID, params.PID, params.U32(target)),
 		event.NewParam(params.ModulePath, params.DOSPath, params.Str(path)),
@@ -1110,8 +1114,8 @@ func TestBundledHollowingRuleIgnoresLateModuleLoad(t *testing.T) {
 
 	// the executable that is loaded after its view was unmapped is still detected
 	require.NoError(t, e.HandleEvent(reload))
-	assert.Equal(t, 1, fa.count(rule))
-	assert.Contains(t, fa.alerts[len(fa.alerts)-1].Text, "into the hollowed memory section of "+allowExe)
+	require.Equal(t, 1, fa.count(rule))
+	assert.Contains(t, fa.alerts[len(fa.alerts)-1].Text, "Process "+evilExe+" hollowed "+allowExe)
 }
 
 // A single rule the approvers can't evaluate makes the event source deliver every
@@ -1452,10 +1456,6 @@ var callstackScenarios = []scenario{
 			"loaded into another process": func() []*event.Event {
 				p := proc(10, "evil.exe", evilExe)
 				return evts(unmapImage(p, 20, allowExe, 0x7ff6b0a40000), loadExecutable(p, 30, evilExe, 0x7ff6b0a40000))
-			},
-			"unmapped DLL": func() []*event.Event {
-				p := proc(10, "evil.exe", evilExe)
-				return evts(unmapImage(p, 20, `C:\Program Files\Vendor\plugin.dll`, 0x7ff6b0a40000), loadExecutable(p, 20, evilExe, 0x7ff6b0a40000))
 			},
 			"other base": func() []*event.Event {
 				p := proc(10, "evil.exe", evilExe)
