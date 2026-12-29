@@ -47,9 +47,6 @@ type Stats struct {
 	// short as they can, see c/helpers/preempt.h. Most of these runs would have been
 	// for a syscall nobody is interested in, so they don't count as lost records.
 	Skipped uint64
-	// SelfTests counts the runs of the self-test. If the counter stands still although
-	// the program was asked to run, the kernel doesn't run the other hooks either.
-	SelfTests uint64
 }
 
 // counters mirrors struct stats in c/maps/maps.h.
@@ -57,7 +54,6 @@ type counters struct {
 	RingbufFull uint64
 	ArenaBusy   uint64
 	StateLost   uint64
-	SelfTests   uint64
 }
 
 // ApproverStats tells what became of the events of a type that has approvers. The
@@ -87,7 +83,6 @@ func (m *Manager) Stats() (Stats, error) {
 		stats.RingbufFull += c.RingbufFull
 		stats.ArenaBusy += c.ArenaBusy
 		stats.StateLost += c.StateLost
-		stats.SelfTests += c.SelfTests
 	}
 	for name, prog := range m.coll.Programs {
 		s, err := prog.Stats()

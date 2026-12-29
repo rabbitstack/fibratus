@@ -127,10 +127,6 @@ type Probe struct {
 	repair atomic.Pointer[ps.Scan]
 	// resyncInterval is the constant of the same name, except in the tests
 	resyncInterval time.Duration
-
-	// The monitor compares the runs of the self-test with the ones it has seen before.
-	selfTests   uint64
-	hooksSilent bool
 }
 
 // Init loads the programs into the kernel. They don't observe anything until the
@@ -404,8 +400,7 @@ func (p *Probe) Close() error {
 
 // monitor looks after the probe while it is running. It mirrors the counters of the
 // programs, keeps the clock current, makes the programs report the DNS lookups that get
-// no reply, tells when the hooks stop working, and repairs the process state after records
-// were lost.
+// no reply, and repairs the process state after records were lost.
 func (p *Probe) monitor() {
 	defer p.wg.Done()
 	t := time.NewTicker(statsInterval)
@@ -421,8 +416,9 @@ func (p *Probe) monitor() {
 			return
 		case now := <-t.C:
 			p.clock.Sync()
-			p.runProgram(probes.ExpireLookups)
-			tested := p.runProgram(probes.SelfTest)
+			if err := p.manager.RunProgram(probes.ExpireLookups); err != nil && !errors.Is(err, ebpf.ErrNotInitialized) {
+				p.report(err)
+			}
 			stats, err := p.sampleStats()
 			if errors.Is(err, ebpf.ErrNotInitialized) {
 				return // the probe is closing
@@ -430,9 +426,6 @@ func (p *Probe) monitor() {
 			if err != nil {
 				p.report(err)
 				continue
-			}
-			if tested {
-				p.verifyHooks(stats.SelfTests)
 			}
 
 			// a skipped run may have been about the process state too
@@ -451,38 +444,6 @@ func (p *Probe) monitor() {
 			repaired = lost
 		}
 	}
-}
-
-// runProgram runs the program once and reports whether it succeeded.
-func (p *Probe) runProgram(id ebpf.ProbeIdentificationPair) bool {
-	err := p.manager.RunProgram(id)
-	if err != nil && !errors.Is(err, ebpf.ErrNotInitialized) {
-		p.report(err)
-	}
-	return err == nil
-}
-
-// verifyHooks makes sure that the last self-test has run. The programs stay attached when
-// the kernel stops running them, so nothing else tells that events are missing. The
-// tracepoints aren't affected, and neither is most of the process state.
-func (p *Probe) verifyHooks(selfTests uint64) {
-	silent := selfTests == p.selfTests
-	p.selfTests = selfTests
-	if silent {
-		p.stats.Stream.HooksSilent.Add(1)
-	}
-	if silent == p.hooksSilent {
-		return
-	}
-	p.hooksSilent = silent
-	if !silent {
-		log.Info("the kernel runs the programs attached to its functions again")
-		return
-	}
-	// this is the switch for all of them
-	enabled, _ := os.ReadFile("/proc/sys/kernel/ftrace_enabled")
-	log.Errorf("the kernel doesn't run the programs attached to its functions, so events are missing. "+
-		"kernel.ftrace_enabled=%s", bytes.TrimSpace(enabled))
 }
 
 // sampleStats reads the counters of the programs and mirrors them.

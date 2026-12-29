@@ -145,13 +145,11 @@ func TestStatsJSON(t *testing.T) {
 	s.ProcessResyncs.Store(6)
 	s.Stream.Events.Store(7)
 	s.Stream.store(ebpf.Stats{RingbufFull: 8, ArenaBusy: 9, StateLost: 10, Skipped: 11})
-	s.Stream.HooksSilent.Store(12)
 	want := `{
 		"events.processed": 1, "events.excluded": 2, "events.unknown": 3, "events.malformed": 4,
 		"processes.missed": 5, "process.resyncs": 6,
 		"stream": {
-			"events": 7, "ringbuf.full": 8, "arena.busy": 9, "state.lost": 10, "runs.skipped": 11,
-			"hooks.silent": 12
+			"events": 7, "ringbuf.full": 8, "arena.busy": 9, "state.lost": 10, "runs.skipped": 11
 		}%s
 	}`
 	b, err := json.Marshal(&s)
@@ -159,13 +157,13 @@ func TestStatsJSON(t *testing.T) {
 	assert.JSONEq(t, fmt.Sprintf(want, ""), string(b))
 
 	s.Approvers.Store(&map[string]ApproverStats{
-		"openat": {Approvals: 13, Rejections: 14},
+		"openat": {Approvals: 12, Rejections: 13},
 		"mmap":   {AcceptAllRule: "Shellcode"},
 	})
 	b, err = json.Marshal(&s)
 	require.NoError(t, err)
 	assert.JSONEq(t, fmt.Sprintf(want, `, "approver": {
-		"openat": {"approvals": 13, "rejections": 14},
+		"openat": {"approvals": 12, "rejections": 13},
 		"mmap": {"approvals": 0, "rejections": 0, "accept.all.rule": "Shellcode"}
 	}`), string(b))
 }

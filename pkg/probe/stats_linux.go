@@ -60,7 +60,6 @@ type StreamStats struct {
 	ArenaBusy   atomic.Uint64 // records lost for the lack of memory to assemble them
 	StateLost   atomic.Uint64 // how many of the lost records the process state depends on
 	RunsSkipped atomic.Uint64 // runs of the programs that the kernel left out
-	HooksSilent atomic.Uint64 // self-tests in which the kernel didn't run the program at all
 }
 
 // store records a sample of the counters of the programs.
@@ -84,7 +83,6 @@ type StreamStatsJSON struct {
 	ArenaBusy   uint64 `json:"arena.busy"`
 	StateLost   uint64 `json:"state.lost"`
 	RunsSkipped uint64 `json:"runs.skipped"`
-	HooksSilent uint64 `json:"hooks.silent"`
 }
 
 func (s *StreamStats) snapshot() StreamStatsJSON {
@@ -94,7 +92,6 @@ func (s *StreamStats) snapshot() StreamStatsJSON {
 		ArenaBusy:   s.ArenaBusy.Load(),
 		StateLost:   s.StateLost.Load(),
 		RunsSkipped: s.RunsSkipped.Load(),
-		HooksSilent: s.HooksSilent.Load(),
 	}
 }
 
