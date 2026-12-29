@@ -8,7 +8,9 @@ Makefile text eol=lf
 internal/ebpf/c/** text eol=lf
 *.o binary
 
-# These files end up in the Linux packages.
+# These files end up in the Linux packages or build them.
+build/deb/** text eol=lf
+build/rpm/** text eol=lf
 configs/fibratus-linux.yml text eol=lf
 init/** text eol=lf
 rules/linux/** text eol=lf

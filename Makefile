@@ -4,7 +4,6 @@ SHELL := bash
 .SHELLFLAGS := -euo pipefail -c
 
 GOLANGCI_LINT_VERSION := v2.9.0
-NFPM_VERSION := v2.43.0
 
 # The committed object is byte-compared in CI, and clang encodes its version
 # into BTF, so generating with a different major produces a spurious diff.
@@ -200,13 +199,17 @@ lint:
 	golangci-lint run $(LINT_PKGS)
 
 PKG_DIR := build/pkg
-NFPM ?= go run github.com/goreleaser/nfpm/v2/cmd/nfpm@$(NFPM_VERSION)
 
 .PHONY: pkg
-pkg: build
-	@mkdir -p $(PKG_DIR)
-	VERSION=$(VERSION) $(NFPM) package --config build/linux/nfpm.yaml --packager deb --target $(PKG_DIR)
-	VERSION=$(VERSION) $(NFPM) package --config build/linux/nfpm.yaml --packager rpm --target $(PKG_DIR)
+pkg: pkg-deb pkg-rpm
+
+.PHONY: pkg-deb
+pkg-deb: build
+	sh build/deb/build.sh $(VERSION) $(TARGET_ARCH) $(PKG_DIR)
+
+.PHONY: pkg-rpm
+pkg-rpm: build
+	sh build/rpm/build.sh $(VERSION) $(TARGET_ARCH) $(PKG_DIR)
 
 .PHONY: clean
 clean:

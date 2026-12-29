@@ -1,0 +1,9 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: fibratus
+Source: https://github.com/rabbitstack/fibratus
+
+Files: *
+Copyright: 2019-2026 Nedim Sabic Sabic and contributors
+License: Apache-2.0
+ On Debian systems, the full text of the license is available in
+ /usr/share/common-licenses/Apache-2.0.

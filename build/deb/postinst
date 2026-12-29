@@ -1,0 +1,48 @@
+#!/bin/sh
+# Copyright 2019-2026 by Nedim Sabic Sabic
+# https://www.fibratus.io
+# All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#  http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -e
+
+# dpkg keeps the configuration files that a new version no longer ships. A rule
+# that was renamed would stay under its old name and clash with the new one.
+# Edited files are set aside, so nobody loses their changes.
+remove_obsolete_rules() {
+	dpkg-query -W -f='${Conffiles}\n' fibratus | while read -r path md5 state; do
+		case "$path" in /etc/fibratus/rules/*) ;; *) continue ;; esac
+		if [ "$state" != obsolete ] || [ ! -f "$path" ]; then
+			continue
+		fi
+		if [ "$(md5sum < "$path" | cut -d' ' -f1)" = "$md5" ]; then
+			rm -f "$path"
+		else
+			echo "$path is no longer shipped. Keeping your version as $path.dpkg-old"
+			mv -f "$path" "$path.dpkg-old"
+		fi
+	done
+}
+
+if [ "$1" = configure ] && [ -n "$2" ]; then
+	remove_obsolete_rules
+fi
+
+if [ -d /run/systemd/system ]; then
+	systemctl daemon-reload || true
+	# Only a sensor that is already running is restarted.
+	if [ "$1" = configure ] && [ -n "$2" ]; then
+		systemctl try-restart fibratus.service || true
+	fi
+fi

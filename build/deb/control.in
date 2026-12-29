@@ -1,0 +1,13 @@
+Package: fibratus
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Nedim Sabic Sabic <https://fibratus.io>
+Installed-Size: @SIZE@
+Recommends: ca-certificates
+Section: admin
+Priority: optional
+Homepage: https://www.fibratus.io
+Description: Adversary tradecraft detection, protection, and hunting
+ Fibratus is a security sensor for realtime threat detection and protection.
+ It collects kernel telemetry through eBPF, evaluates it against detection
+ rules, and responds with alerts and actions.
