@@ -21,7 +21,6 @@
 package kernel
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +32,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
 	"github.com/cilium/ebpf/link"
+	"github.com/rabbitstack/fibratus/pkg/util/mountinfo"
 )
 
 // Cgroup is a control group that programs can attach to. They observe the sockets of all
@@ -86,24 +86,22 @@ func attachToCgroup(path string) error {
 }
 
 // topCgroup picks the mount point from the contents of the mountinfo file.
-func topCgroup(mountinfo io.Reader) (string, error) {
+func topCgroup(table io.Reader) (string, error) {
+	mounts, err := mountinfo.Parse(table)
+	if err != nil {
+		return "", err
+	}
 	var (
 		path string
 		top  int
 	)
-	s := bufio.NewScanner(mountinfo)
-	for s.Scan() {
-		mount, fs, _ := strings.Cut(s.Text(), " - ")
-		fields := strings.Fields(mount)
-		if len(fields) < 5 || !strings.HasPrefix(fs, "cgroup2 ") {
+	for _, m := range mounts {
+		if m.Type != "cgroup2" {
 			continue
 		}
-		if level := cgroupLevel(fields[3]); path == "" || level < top {
-			path, top = unescapeMount(fields[4]), level
+		if level := cgroupLevel(m.Root); path == "" || level < top {
+			path, top = m.Point, level
 		}
-	}
-	if err := s.Err(); err != nil {
-		return "", fmt.Errorf("reading mounts: %w", err)
 	}
 	if path == "" {
 		return "", errors.New("the unified control group hierarchy is not mounted")
@@ -124,8 +122,3 @@ func cgroupLevel(root string) int {
 	}
 	return -len(names)
 }
-
-var mountEscapes = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
-
-// unescapeMount restores the characters that would break the format of mountinfo.
-func unescapeMount(path string) string { return mountEscapes.Replace(path) }

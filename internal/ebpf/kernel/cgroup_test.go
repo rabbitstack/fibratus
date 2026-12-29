@@ -46,7 +46,7 @@ func TestTopCgroup(t *testing.T) {
 		"parts of the hierarchy":   {[]string{slice, nested, own}, "/sys/fs/cgroup"},
 		"container with host view": {[]string{own, parent, host, slice}, "/host/sys fs/cgroup"},
 		"nothing but a part":       {[]string{nested, slice}, "/mnt/user"},
-		"malformed":                {[]string{"", " - cgroup2 ", "1 2 3 - cgroup2 cgroup2 rw", own}, "/sys/fs/cgroup"},
+		"malformed":                {[]string{"", " - cgroup2 ", "1 2 3 - cgroup2 cgroup2 rw", "1 2 3  /mnt rw - cgroup2 cgroup2 rw", own}, "/sys/fs/cgroup"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
