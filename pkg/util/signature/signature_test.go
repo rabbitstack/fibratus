@@ -720,6 +720,7 @@ func bareStore(t testing.TB, queueSize int) *Signatures {
 		signatures: make(map[string][]signature),
 		purger:     time.NewTicker(time.Hour),
 		requests:   make(chan Request, queueSize),
+		urgent:     make(chan Request, queueSize),
 		certs:      make(chan Request, queueSize),
 		inline:     make(chan struct{}, maxInlineChecks),
 		stop:       make(chan struct{}),
@@ -973,6 +974,30 @@ func TestDoRequestInlineFallbackUnderLoad(t *testing.T) {
 	if got := len(s.inline); got != 0 {
 		t.Errorf("%d inline slots leaked", got)
 	}
+}
+
+func TestDoRequestOvertakesRequestsMadeInAdvance(t *testing.T) {
+	// a rule holds up all events while it waits, so it can't queue
+	// behind hundreds of modules nobody asked about yet
+	const loads = 1000
+	s := bareStore(t, loads+1)
+	t.Cleanup(func() { close(s.stop) })
+	for i := range loads {
+		s.DoRequestAsync(missingModule(fmt.Sprintf("load%d", i)))
+	}
+	first, rule := missingModule("load0"), missingModule("rule")
+
+	done := make(chan struct{})
+	go func() {
+		s.DoRequest(rule)
+		close(done)
+	}()
+	require.Eventually(t, func() bool { return len(s.requests)+len(s.urgent) > loads }, 5*time.Second, time.Millisecond)
+
+	go s.runWorker()
+	<-done
+	require.Eventually(t, func() bool { return s.peek(first) != nil }, 5*time.Second, time.Millisecond)
+	require.LessOrEqual(t, s.peek(rule).accessed.Load(), s.peek(first).accessed.Load())
 }
 
 func TestWorkerParsesCertificatesOfPutSignatures(t *testing.T) {
