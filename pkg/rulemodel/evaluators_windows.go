@@ -293,6 +293,11 @@ func targetProcOf(ctx *eval.Context) *pstypes.PS {
 	}
 }
 
+// accessMask returns the access rights that were asked for in hexadecimal notation.
+func accessMask(e *event.Event) string {
+	return "0x" + strconv.FormatUint(uint64(e.Params.GetUint32ByName(params.DesiredAccess)), 16)
+}
+
 func init() {
 	RegisterEvaluator(&eval.BoolEvaluator{
 		Get: func(ctx *eval.Context) bool {
@@ -720,7 +725,7 @@ func init() {
 			if ctx.Evt.Type != event.OpenProcess {
 				return ""
 			}
-			return ctx.Evt.Params.GetStringByName(params.DesiredAccess)
+			return accessMask(ctx.Evt)
 		},
 		Field: fields.PsAccessMask,
 	})
@@ -820,7 +825,7 @@ func init() {
 			if ctx.Evt.Type != event.OpenThread {
 				return ""
 			}
-			return ctx.Evt.Params.GetStringByName(params.DesiredAccess)
+			return accessMask(ctx.Evt)
 		},
 		Field: fields.ThreadAccessMask,
 	})
@@ -1474,7 +1479,7 @@ func init() {
 
 	RegisterEvaluator(&eval.StringEvaluator{
 		Get: func(ctx *eval.Context) string {
-			return ctx.Evt.Params.GetStringByName(params.RegValueType)
+			return ctx.Evt.GetParamAsString(params.RegValueType)
 		},
 		Field: fields.RegistryValueType,
 	})
