@@ -7,6 +7,7 @@
  */
 
 #include <helpers/arena.h>
+#include <helpers/callstack.h>
 #include <helpers/common.h>
 #include <helpers/path.h>
 #include <helpers/syscall.h>
@@ -76,6 +77,7 @@ static __always_inline int submit_failed_exec(const struct syscall *sc,
 {
   struct arena *arena;
 
+  callstack__clear_pending();
   if (sc->ret >= 0 || !maps__is_wanted(EVT_EXECVE, sc->task->tgid))
     return 0;
   arena = arena__get(EVT_EXECVE);
@@ -88,6 +90,7 @@ static __always_inline int submit_failed_exec(const struct syscall *sc,
   /* === Parameter 2: cmdline ============================================== */
   arena__store_argv_param(arena, argv, sc->ptr32);
 
+  arena__store_callstack(arena, EVT_EXECVE);
   arena__submit_event(arena, sc->task, EVT_EXECVE, sc->nr, sc->ret);
   return 0;
 }

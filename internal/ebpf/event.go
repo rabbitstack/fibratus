@@ -46,6 +46,11 @@ const (
 	// contrast to the paths resolved by the kernel, it may contain dots, repeated
 	// slashes and symbolic links.
 	FlagUserPath
+	// FlagCallstack is set when the record ends with the callstack.
+	FlagCallstack
+	// FlagCallerGuessed is set when the second frame was found by searching the stack.
+	// It is right in most cases, but not in all of them.
+	FlagCallerGuessed
 )
 
 // Flags of the executable in the task info.
@@ -54,6 +59,23 @@ const (
 	ExeFlagWritable uint32 = 1 << iota
 	// ExeFlagMemfd is set when the file was created by memfd_create.
 	ExeFlagMemfd
+)
+
+// Flags of the memory that the frames of the callstack are in. The lowest three bits
+// are the access rights in the notation of mmap.
+const (
+	// RegionAnon is set when there is no file, or one that nobody can open.
+	RegionAnon uint32 = 1 << (iota + 3)
+	// RegionDeleted is set when the file has been removed since.
+	RegionDeleted
+	// RegionSpecial is set when the kernel has set up the memory, such as the vDSO.
+	RegionSpecial
+)
+
+// The limits of the callstack, which mirror the ones in the C source.
+const (
+	MaxFrames  = 64
+	MaxRegions = 12
 )
 
 const (
@@ -136,6 +158,20 @@ func (t *Task) Comm() string {
 		n = commLen
 	}
 	return string(t.comm[:n])
+}
+
+// StackRegion mirrors struct stack_region. It describes the memory that frames of the
+// callstack are in, and is followed by the path of the file.
+type StackRegion struct {
+	Start, End uint64
+	// Offset is where the region starts in the file.
+	Offset uint64
+	Ino    uint64
+	// Ctime is in nanoseconds since the epoch. It tells apart the files that had the same
+	// inode in turn.
+	Ctime uint64
+	Dev   uint32
+	Flags uint32
 }
 
 // EventRecord is the raw event produced by the eBPF programs. It consists of

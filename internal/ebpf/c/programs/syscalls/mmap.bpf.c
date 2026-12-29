@@ -4,6 +4,7 @@
 
 #include <helpers/approver.h>
 #include <helpers/arena.h>
+#include <helpers/callstack.h>
 #include <helpers/common.h>
 #include <helpers/path.h>
 #include <helpers/syscall.h>
@@ -107,6 +108,7 @@ SYSCALL_EXIT(mmap, NR_MMAP)
   /* === Parameter 7: mmap_offset ========================================== */
   arena__store_u64_param(arena, args.offset);
 
+  arena__store_callstack(arena, EVT_MMAP);
   arena__submit_event(arena, sc->task, EVT_MMAP, sc->nr, sc->ret);
   return 0;
 }

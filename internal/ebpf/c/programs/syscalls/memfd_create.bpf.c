@@ -3,6 +3,7 @@
  */
 
 #include <helpers/arena.h>
+#include <helpers/callstack.h>
 #include <helpers/common.h>
 #include <helpers/path.h>
 #include <helpers/syscall.h>
@@ -34,6 +35,7 @@ SYSCALL_EXIT(memfd_create, NR_MEMFD_CREATE)
   /* === Parameter 2: memfd_flags ========================================== */
   arena__store_u32_param(arena, syscall__arg(sc, 1));
 
+  arena__store_callstack(arena, EVT_MEMFD_CREATE);
   arena__submit_event(arena, sc->task, EVT_MEMFD_CREATE, sc->nr, sc->ret);
   return 0;
 }

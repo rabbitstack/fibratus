@@ -22,6 +22,7 @@ package ebpf
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 	"unsafe"
 
@@ -178,12 +179,23 @@ func TestLayoutMatchesObject(t *testing.T) {
 		"suid": 40, "sgid": 44, "pgid": 48, "sid": 52, "comm": 56,
 	}, task)
 
+	size, region := offsets("stack_region")
+	assert.Equal(t, uint32(unsafe.Sizeof(StackRegion{})), size)
+	assert.Equal(t, map[string]uint32{"start": 0, "end": 8, "offset": 16, "ino": 24, "ctime": 32, "dev": 40, "flags": 44}, region)
+
+	var stack *btf.Struct
+	require.NoError(t, spec.Types.TypeByName("callstack", &stack))
+	i := slices.IndexFunc(stack.Members, func(m btf.Member) bool { return m.Name == "ips" })
+	require.GreaterOrEqual(t, i, 0)
+	assert.Equal(t, uint32(MaxFrames), btf.UnderlyingType(stack.Members[i].Type).(*btf.Array).Nelems)
+
 	size, stats := offsets("stats")
 	assert.Equal(t, uint32(unsafe.Sizeof(counters{})), size)
 	assert.Equal(t, map[string]uint32{
-		"ringbuf_full": uint32(unsafe.Offsetof(counters{}.RingbufFull)),
-		"arena_busy":   uint32(unsafe.Offsetof(counters{}.ArenaBusy)),
-		"state_lost":   uint32(unsafe.Offsetof(counters{}.StateLost)),
+		"ringbuf_full":     uint32(unsafe.Offsetof(counters{}.RingbufFull)),
+		"arena_busy":       uint32(unsafe.Offsetof(counters{}.ArenaBusy)),
+		"state_lost":       uint32(unsafe.Offsetof(counters{}.StateLost)),
+		"callstack_failed": uint32(unsafe.Offsetof(counters{}.CallstackFailed)),
 	}, stats)
 	assert.Contains(t, spec.Maps, statsMap)
 

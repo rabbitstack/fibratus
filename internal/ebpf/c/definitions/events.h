@@ -93,6 +93,10 @@ enum event_flags
   EVT_FLAG_UNREADABLE = 1 << 1,
   /* the caller spelled a path, so it may contain dots or symbolic links */
   EVT_FLAG_USER_PATH = 1 << 2,
+  /* the record ends with the callstack */
+  EVT_FLAG_CALLSTACK = 1 << 3,
+  /* the second frame was found by searching the stack, so it may be wrong */
+  EVT_FLAG_CALLER_GUESSED = 1 << 4,
 };
 
 /* First bytes of every record. */
@@ -149,5 +153,42 @@ enum exe_flags
   /* the file was created by memfd_create, so it only exists in memory */
   EXE_FLAG_MEMFD = 1 << 1,
 };
+
+/*
+ * The callstack is read from the end of the record:
+ *   { struct stack_region, string path }...  the memory the frames are in
+ *   u64 addresses[frames]                    the innermost first, zero is none
+ *   u16 frames
+ *   u16 offset of the first region in the record
+ */
+#define CALLSTACK_FRAMES 64 /* power of two */
+#define CALLSTACK_REGIONS 12
+/* Including NUL. Longer ones lose the front and begin with dots. */
+#define CALLSTACK_PATH_LEN 192
+
+/* The lowest three bits are the access rights, see VM_ACCESS_FLAGS. */
+enum region_flags
+{
+  REGION_EXEC = 1 << 2,
+  /* there is no file, or one that nobody can open. Or no memory at all */
+  REGION_ANON    = 1 << 3,
+  REGION_DELETED = 1 << 4,
+  /* set up by the kernel, such as the vDSO */
+  REGION_SPECIAL = 1 << 5,
+};
+
+/* Mirror every change in internal/ebpf/event.go. */
+struct stack_region
+{
+  u64 start;
+  u64 end;
+  u64 offset; /* of the start in the file */
+  u64 ino;
+  u64 ctime; /* tells apart the files that had the same inode in turn */
+  u32 dev;
+  u32 flags; /* enum region_flags */
+};
+
+_Static_assert(sizeof(struct stack_region) == 48, "stack_region size");
 
 #endif /* EVENT_DEFINITIONS */

@@ -47,13 +47,17 @@ type Stats struct {
 	// short as they can, see c/helpers/preempt.h. Most of these runs would have been
 	// for a syscall nobody is interested in, so they don't count as lost records.
 	Skipped uint64
+	// CallstackFailed counts the times that a callstack couldn't be collected, or a part
+	// of it. The event is reported nevertheless.
+	CallstackFailed uint64
 }
 
 // counters mirrors struct stats in c/maps/maps.h.
 type counters struct {
-	RingbufFull uint64
-	ArenaBusy   uint64
-	StateLost   uint64
+	RingbufFull     uint64
+	ArenaBusy       uint64
+	StateLost       uint64
+	CallstackFailed uint64
 }
 
 // ApproverStats tells what became of the events of a type that has approvers. The
@@ -83,6 +87,7 @@ func (m *Manager) Stats() (Stats, error) {
 		stats.RingbufFull += c.RingbufFull
 		stats.ArenaBusy += c.ArenaBusy
 		stats.StateLost += c.StateLost
+		stats.CallstackFailed += c.CallstackFailed
 	}
 	for name, prog := range m.coll.Programs {
 		s, err := prog.Stats()

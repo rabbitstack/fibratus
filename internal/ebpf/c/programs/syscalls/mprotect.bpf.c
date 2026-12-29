@@ -4,6 +4,7 @@
 
 #include <helpers/approver.h>
 #include <helpers/arena.h>
+#include <helpers/callstack.h>
 #include <helpers/common.h>
 #include <helpers/path.h>
 #include <helpers/syscall.h>
@@ -46,6 +47,7 @@ static __always_inline int submit_mprotect(const struct syscall *sc)
   /* === Parameter 5: old_protect ========================================== */
   arena__store_s32_param(arena, region ? region->protect : -1);
 
+  arena__store_callstack(arena, EVT_MPROTECT);
   arena__submit_event(arena, sc->task, EVT_MPROTECT, sc->nr, sc->ret);
 out:
   bpf_map_delete_elem(&pending_regions, &key);

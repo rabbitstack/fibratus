@@ -53,6 +53,9 @@ const (
 	policyPass
 	// policyFilter reports the events that an approver is in favor of.
 	policyFilter
+
+	// policyCallstack is set on top of the policy if the events come with a callstack.
+	policyCallstack policy = 0x80
 )
 
 // stateTypes are the types of the events the process state depends on. They mirror
@@ -62,10 +65,11 @@ var stateTypes = []uint16{unix.SYS_CLONE, unix.SYS_EXECVE, unix.SYS_EXIT, unix.S
 // Enable makes the programs report the events of the given types that any of their
 // approvers is in favor of, or all events of a type without approvers. All other
 // events are dropped in the kernel, except for the ones the process state depends on.
-// It is up to the caller to tell these apart from the events it has asked for.
+// It is up to the caller to tell these apart from the events it has asked for. The
+// events of the types in callstacks come with a callstack if they can have one.
 // The manager has to be initialized. If it is already running, the programs that
 // aren't needed anymore are detached.
-func Enable(m *ebpf.Manager, events map[uint16][]approver.Approver) error {
+func Enable(m *ebpf.Manager, events map[uint16][]approver.Approver, callstacks ...uint16) error {
 	policies, err := m.GetMap(policiesMap)
 	if err != nil {
 		return err
@@ -84,7 +88,11 @@ func Enable(m *ebpf.Manager, events map[uint16][]approver.Approver) error {
 	}
 	for typ := range selectors {
 		_, enabled := events[typ]
-		if err := policies.Put(uint32(typ), policyOf(typ, enabled, table.IsFiltered(typ))); err != nil {
+		p := policyOf(typ, enabled, table.IsFiltered(typ))
+		if slices.Contains(callstacks, typ) {
+			p |= policyCallstack
+		}
+		if err := policies.Put(uint32(typ), p); err != nil {
 			return fmt.Errorf("setting policy of event type %d: %w", typ, err)
 		}
 	}

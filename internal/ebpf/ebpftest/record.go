@@ -167,6 +167,53 @@ func DecodeTaskInfo(r *ebpf.EventRecord) TaskInfo {
 	return info
 }
 
+// Region is the memory that frames of the callstack are in.
+type Region struct {
+	ebpf.StackRegion
+	Path string
+}
+
+// Callstack is the last part of the record.
+type Callstack struct {
+	Regions []Region
+	// Addresses has the innermost frame first.
+	Addresses []uint64
+}
+
+// RegionOf returns the region of the frame with the given index. It has no path if the
+// frame or its region is missing.
+func (c Callstack) RegionOf(i int) Region {
+	if i < len(c.Addresses) {
+		for _, reg := range c.Regions {
+			if ip := c.Addresses[i] - 1; ip >= reg.Start && ip < reg.End {
+				return reg
+			}
+		}
+	}
+	return Region{}
+}
+
+// DecodeCallstack reads the callstack at the end of the record. It is the inverse of what
+// Encode does.
+func DecodeCallstack(r *ebpf.EventRecord) Callstack {
+	var cs Callstack
+	end := r.Header.Len - 4
+	frames, off := r.ReadUint16(end), r.ReadUint16(end+2)
+	end -= frames * 8
+	for i := range frames {
+		cs.Addresses = append(cs.Addresses, r.ReadUint64(end+i*8))
+	}
+	for off < end {
+		reg := Region{StackRegion: ebpf.StackRegion{
+			Start: r.ReadUint64(off), End: r.ReadUint64(off + 8), Offset: r.ReadUint64(off + 16), Ino: r.ReadUint64(off + 24),
+			Ctime: r.ReadUint64(off + 32), Dev: r.ReadUint32(off + 40), Flags: r.ReadUint32(off + 44),
+		}}
+		reg.Path, off = r.ReadString(off + 48)
+		cs.Regions = append(cs.Regions, reg)
+	}
+	return cs
+}
+
 // Record describes a record to be encoded.
 type Record struct {
 	Header ebpf.Header
@@ -177,6 +224,8 @@ type Record struct {
 	Params []any
 	// TaskInfo follows the parameters, and the header refers to it.
 	TaskInfo *TaskInfo
+	// Callstack is the last part, and the flags in the header tell that it is there.
+	Callstack *Callstack
 }
 
 // Encode returns the wire representation. The length and the position of the
@@ -219,6 +268,18 @@ func (r Record) Encode() []byte {
 		for _, s := range info.Streams {
 			b = appendParams(b, s.params()...)
 		}
+	}
+
+	if cs := r.Callstack; cs != nil {
+		le.PutUint16(b[38:], r.Header.Flags|ebpf.FlagCallstack)
+		start := uint16(len(b))
+		for _, reg := range cs.Regions {
+			b = appendParams(b, reg.Start, reg.End, reg.Offset, reg.Ino, reg.Ctime, reg.Dev, reg.Flags, reg.Path)
+		}
+		for _, addr := range cs.Addresses {
+			b = le.AppendUint64(b, addr)
+		}
+		b = appendParams(b, uint16(len(cs.Addresses)), start)
 	}
 
 	le.PutUint16(b[28:], uint16(len(b)))

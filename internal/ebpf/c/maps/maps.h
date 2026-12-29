@@ -81,6 +81,9 @@ enum event_policy
   POLICY_FILTER,   /* report the ones that are approved */
 };
 
+/* Set on top of the policy if the events come with a callstack. */
+#define POLICY_CALLSTACK 0x80
+
 struct
 {
   __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -94,7 +97,15 @@ static __always_inline enum event_policy maps__get_policy(enum event_type type)
   u32 key          = type;
   const u8 *policy = bpf_map_lookup_elem(&policies, &key);
 
-  return policy ? *policy : POLICY_DROP;
+  return policy ? *policy & ~POLICY_CALLSTACK : POLICY_DROP;
+}
+
+static __always_inline bool maps__wants_callstack(enum event_type type)
+{
+  u32 key          = type;
+  const u8 *policy = bpf_map_lookup_elem(&policies, &key);
+
+  return policy && *policy & POLICY_CALLSTACK;
 }
 
 /* == pid filter ========================================================= */
@@ -210,6 +221,54 @@ maps__get_approver_stats(enum event_type type)
 #define ARENAS_PER_CPU 2
 #define ARENA_ITER_SLOT 0
 
+/* The memory that helpers/region.h has found last. */
+struct mapped_region
+{
+  struct stack_region desc;
+  struct inode *inode; /* NULL if there is no file */
+  struct dentry *dentry;
+  struct vfsmount *mnt;
+
+  /* the walk through the tree of the regions */
+  u64 address;
+  u64 entry;
+  u64 pivots[16];
+  u32 found;
+};
+
+struct address_range
+{
+  u64 start;
+  u64 size;
+};
+
+/* What helpers/callstack.h finds out on the way to the callstack. */
+struct callstack
+{
+  u64 ips[CALLSTACK_FRAMES];
+  u32 frames;
+  u32 regions;
+  /* the regions that are in the record already. The size is a power of two */
+  struct address_range seen[16];
+
+  /* where the syscall was made, and the first address outside of it */
+  struct address_range module;
+  u64 fp;
+  u64 frame[2];
+  u64 outside;
+  u32 outside_at;
+
+  /* the search for the caller */
+  u32 tried;
+  u64 word;
+  u64 spare;
+  struct address_range skip[2];
+  u64 target;
+  u32 prefix;
+  s32 disp;
+  u8 code[8];
+};
+
 struct arena
 {
   u32 in_use;
@@ -232,10 +291,14 @@ struct arena
   };
   /*
    * Paths are resolved from the last component to the first, so they are built
-   * backwards in the first half. The second half is slack, which lets a string
-   * that starts anywhere in the first one be read in full size.
+   * backwards in the first quarter. The second one is slack, which lets a
+   * string that starts anywhere in the first one be read in full size. The
+   * search for the caller has a copy of the stack in here, and needs the rest
+   * as slack.
    */
-  u8 path[2 * PATH_BUF_LEN];
+  u8 path[4 * PATH_BUF_LEN];
+  struct mapped_region region;
+  struct callstack callstack;
 };
 
 struct
@@ -259,9 +322,10 @@ static __always_inline struct arena *maps__get_arena(u32 slot)
  */
 struct stats
 {
-  u64 ringbuf_full; /* the ring buffer was full */
-  u64 arena_busy;   /* no arena was available */
-  u64 state_lost;   /* how many of these the process state depends on */
+  u64 ringbuf_full;     /* the ring buffer was full */
+  u64 arena_busy;       /* no arena was available */
+  u64 state_lost;       /* how many of these the process state depends on */
+  u64 callstack_failed; /* callstacks that are missing or have gaps */
 };
 
 struct
@@ -294,6 +358,15 @@ static __always_inline void stats__arena_busy(enum event_type type)
   s->arena_busy++;
   if (is_state_event(type))
     s->state_lost++;
+}
+
+static __always_inline void stats__callstack_failed(void)
+{
+  u32 key         = 0;
+  struct stats *s = bpf_map_lookup_elem(&stats, &key);
+
+  if (s)
+    s->callstack_failed++;
 }
 
 /* == syscall table ====================================================== */
@@ -399,6 +472,29 @@ struct
   __type(key, u32);
   __type(value, struct pending_region);
 } pending_regions __weak SEC(".maps");
+
+#define MAX_PENDING_CALLSTACKS 256
+#define PENDING_CALLSTACK_LEN 4096 /* power of two */
+
+/*
+ * The callstack of a task that is about to execute a program. The key is its
+ * address in the kernel, because a thread that isn't the main one gets another
+ * pid on the way.
+ */
+struct pending_callstack
+{
+  u16 len;
+  u16 flags; /* enum event_flags */
+  u8 data[PENDING_CALLSTACK_LEN - 2 * sizeof(u16)];
+};
+
+struct
+{
+  __uint(type, BPF_MAP_TYPE_HASH);
+  __uint(max_entries, MAX_PENDING_CALLSTACKS);
+  __type(key, u64);
+  __type(value, struct pending_callstack);
+} pending_callstacks __weak SEC(".maps");
 
 /* == DNS lookups ======================================================== */
 

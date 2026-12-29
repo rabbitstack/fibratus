@@ -8,6 +8,7 @@
  * exit code shifted by 8 bits, combined with the number of the signal.
  */
 
+#include <helpers/callstack.h>
 #include <helpers/common.h>
 #include <helpers/preempt.h>
 #include <helpers/ring.h>
@@ -41,6 +42,7 @@ int BPF_PROG(sched_process_exit, struct task_struct *task)
    */
   if (task->flags & PF_KTHREAD || (is_kernel_task(task) && !is_last))
     return 0;
+  callstack__clear_pending();
   /* a signal can strike in the middle of any syscall */
   if (nr != NR_EXIT && nr != NR_EXIT_GROUP)
     nr = 0;

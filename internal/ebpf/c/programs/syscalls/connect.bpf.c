@@ -4,6 +4,7 @@
 
 #include <helpers/approver.h>
 #include <helpers/arena.h>
+#include <helpers/callstack.h>
 #include <helpers/common.h>
 #include <helpers/path.h>
 #include <helpers/sock.h>
@@ -28,8 +29,11 @@ static __always_inline void connect__addr(union sockaddr_any *addr, u64 ptr,
   bpf_map_delete_elem(&pending_addrs, &key);
 }
 
-/* int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) */
-SYSCALL_EXIT(connect, NR_CONNECT)
+/*
+ * Not inlined, or else the callstack exceeds the stack that the verifier
+ * allows to all nested calls together. Returns NULL if the event is unwanted.
+ */
+static __noinline struct arena *connect__store_params(const struct syscall *sc)
 {
   s32 fd                = sock__arg(sc, 0);
   u32 addrlen           = sock__arg(sc, 2);
@@ -44,7 +48,7 @@ SYSCALL_EXIT(connect, NR_CONNECT)
 
   connect__addr(&addr, sock__arg(sc, 1), addrlen);
   if (!approval__begin(&approval, EVT_CONNECT, sc))
-    return 0;
+    return NULL;
 
   family = sk ? sock__endpoints(sk, &local, &remote) : addr.family;
   /* the socket has no peer after a failed attempt */
@@ -53,10 +57,10 @@ SYSCALL_EXIT(connect, NR_CONNECT)
   if (!approval__check_number(&approval, ATTR_NET_FAMILY, family)
       || !approval__check_number(&approval, ATTR_NET_DPORT, remote.port)
       || !approval__check_number(&approval, ATTR_NET_SPORT, local.port))
-    return 0;
+    return NULL;
   arena = arena__get(EVT_CONNECT);
   if (!arena)
-    return 0;
+    return NULL;
   /* the name of interest is the one the peer is bound to */
   if (sk && family == AF_UNIX)
     peer = BPF_CORE_READ((struct unix_sock *)sk, peer);
@@ -74,11 +78,22 @@ SYSCALL_EXIT(connect, NR_CONNECT)
   pos = arena__pos(arena);
   arena__store_unix_path_param(arena, peer, &addr, addrlen);
   if (!approval__check_str(&approval, ATTR_NET_UNIX_PATH, arena, pos))
-    return 0;
+    return NULL;
 
   /* === Parameter 7: fd =================================================== */
   arena__store_s32_param(arena, fd);
 
+  return arena;
+}
+
+/* int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) */
+SYSCALL_EXIT(connect, NR_CONNECT)
+{
+  struct arena *arena = connect__store_params(sc);
+
+  if (!arena)
+    return 0;
+  arena__store_callstack(arena, EVT_CONNECT);
   arena__submit_event(arena, sc->task, EVT_CONNECT, sc->nr, sc->ret);
   return 0;
 }

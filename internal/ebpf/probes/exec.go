@@ -27,9 +27,11 @@ import (
 
 // execProbes returns the probes that observe the execution of programs. The
 // tracepoint reports the programs that were started, and the syscalls report the
-// failures.
+// failures. The hook collects the callstack while the former program is still there.
+// It is attached first, or else the first executions would lack the callstack.
 func execProbes() []*ebpf.Probe {
 	return []*ebpf.Probe{
+		hook("security_bprm_creds_for_exec"),
 		hook("sched_process_exec"),
 		onSyscallExit("execve", unix.SYS_EXECVE),
 		onSyscallExit("execveat", unix.SYS_EXECVEAT),
@@ -37,5 +39,8 @@ func execProbes() []*ebpf.Probe {
 }
 
 func execSelectors() []ebpf.ProbesSelector {
-	return []ebpf.ProbesSelector{allOf("sched_process_exec", "sys_execve", "sys_execveat")}
+	return []ebpf.ProbesSelector{
+		allOf("sched_process_exec", "sys_execve", "sys_execveat"),
+		bestEffort("security_bprm_creds_for_exec"),
+	}
 }

@@ -9,6 +9,7 @@
  */
 
 #include <helpers/arena.h>
+#include <helpers/callstack.h>
 #include <helpers/common.h>
 #include <helpers/preempt.h>
 #include <helpers/syscall.h>
@@ -29,15 +30,19 @@ int BPF_PROG(sched_process_exec, struct task_struct *p, pid_t old_pid,
 
   arena = arena__get(EVT_EXECVE);
   if (!arena)
-    return 0;
+    goto out;
 
   /* === Parameter 1: exe, parameter 2: cmdline ============================ */
   arena__store_task_info(arena, task, task, task->real_parent, true, false);
+
+  arena__store_pending_callstack(arena);
 
   /* read last, or the verifier examines all of the above once per number */
   nr = syscall__native_nr(task, regs);
   if (nr != NR_EXECVEAT)
     nr = NR_EXECVE;
   arena__submit_event(arena, task, EVT_EXECVE, nr, 0);
+out:
+  callstack__clear_pending();
   return 0;
 }

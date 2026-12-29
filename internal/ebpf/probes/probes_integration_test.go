@@ -52,9 +52,10 @@ import (
 // record is what the tests need to know about a raw record.
 type record struct {
 	ebpf.Header
-	task     ebpf.Task
-	taskInfo ebpftest.TaskInfo
-	params   []byte
+	task      ebpf.Task
+	taskInfo  ebpftest.TaskInfo
+	callstack ebpftest.Callstack
+	params    []byte
 }
 
 // capture runs the programs and delivers what they report on a channel.
@@ -102,6 +103,9 @@ func startCapture(t *testing.T, types ...uint16) *capture {
 			r := record{Header: rec.Header, task: rec.Task, params: bytes.Clone(params)}
 			if rec.Header.TaskInfo != 0 {
 				r.taskInfo = ebpftest.DecodeTaskInfo(rec)
+			}
+			if rec.Header.Flags&ebpf.FlagCallstack != 0 {
+				r.callstack = ebpftest.DecodeCallstack(rec)
 			}
 			c.records <- r
 			return nil
@@ -698,7 +702,8 @@ func TestStandardStreams(t *testing.T) {
 
 // The record has room for the task info, no matter how large its fields are.
 func TestLargestTaskInfo(t *testing.T) {
-	c := startCapture(t)
+	c := startCapture(t, unix.SYS_EXECVE)
+	require.NoError(t, Enable(c.manager, withoutApprovers(unix.SYS_EXECVE), unix.SYS_EXECVE))
 	program, err := exec.LookPath("true")
 	require.NoError(t, err)
 	code, err := os.ReadFile(program)
@@ -749,6 +754,7 @@ func TestLargestTaskInfo(t *testing.T) {
 		assert.Equal(t, info.Exe[:1023], stream.Path)
 	}
 	assert.NotZero(t, rec.Flags&ebpf.FlagTruncated)
+	assert.NotEmpty(t, rec.callstack.RegionOf(0).Path)
 	t.Logf("the record has %d bytes", rec.Len)
 }
 
@@ -990,14 +996,17 @@ func BenchmarkMprotectOverhead(b *testing.B) {
 	} {
 		b.Run(bb.name, func(b *testing.B) { benchmarkAttached(b, bb.events, run) })
 	}
+	b.Run("reported-with-callstack", func(b *testing.B) {
+		benchmarkAttached(b, withoutApprovers(unix.SYS_MPROTECT), run, unix.SYS_MPROTECT)
+	})
 }
 
 // benchmarkAttached runs the benchmark while the given events are collected.
-func benchmarkAttached(b *testing.B, events map[uint16][]approver.Approver, run func(*testing.B)) {
+func benchmarkAttached(b *testing.B, events map[uint16][]approver.Approver, run func(*testing.B), callstacks ...uint16) {
 	b.Helper()
 	handler := ebpf.RingBufferOptions{RecordHandler: func(*ebpf.EventRecord) error { return nil }}
 	m := startManager(b, handler)
-	require.NoError(b, Enable(m, events))
+	require.NoError(b, Enable(m, events, callstacks...))
 	run(b)
 	stats, err := m.Stats()
 	require.NoError(b, err)
