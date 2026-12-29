@@ -53,6 +53,11 @@ func TestAlertString(t *testing.T) {
 			"Credential discovery via VaultCmd.exe\n\nSuspicious vault enumeration via VaultCmd tool",
 		},
 		{
+			NewAlert("Credential discovery via VaultCmd.exe", "Suspicious vault enumeration via VaultCmd tool", nil, Normal),
+			true,
+			"Credential discovery via VaultCmd.exe\n\nSuspicious vault enumeration via VaultCmd tool\n\nSeverity: low\n\n",
+		},
+		{
 			NewAlertWithEvents("Credential discovery via VaultCmd.exe", "Suspicious vault enumeration via VaultCmd tool", nil, Normal, []*event.Event{{
 				Type: event.CreateProcess,
 				Params: event.ParamsOf(

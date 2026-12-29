@@ -155,10 +155,12 @@ type Alert struct {
 func (a Alert) String(verbose bool) string {
 	if verbose {
 		var b strings.Builder
-		if len(a.Events) > 1 {
-			b.WriteString("System events involved in this alert:\n\n")
-		} else {
+		switch len(a.Events) {
+		case 0:
+		case 1:
 			b.WriteString("System event involved in this alert:\n\n")
+		default:
+			b.WriteString("System events involved in this alert:\n\n")
 		}
 		for n, evt := range a.Events {
 			fmt.Fprintf(&b, "\tEvent #%d:\n", n+1)
