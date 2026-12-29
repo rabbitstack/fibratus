@@ -74,10 +74,19 @@ func (r *DebugHelpResolver) GetModuleName(proc windows.Handle, addr va.Address) 
 	return sys.GetSymModuleName(proc, addr.Uint64())
 }
 
-func (r *DebugHelpResolver) GetSymbolNameAndOffset(proc windows.Handle, addr va.Address) (string, uint64) {
+func (r *DebugHelpResolver) GetSymbolNameAndOffset(proc windows.Handle, addr va.Address) (symbol string, offset uint64) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	return sys.GetSymName(proc, addr.Uint64())
+	// Callstacks are full of kernel addresses. Drivers are loaded in advance, so
+	// their lookups hardly ever open a file.
+	if proc == windows.CurrentProcess() {
+		return sys.GetSymName(proc, addr.Uint64())
+	}
+	// the library opens the module and the debug file it names
+	sys.LimitFileWait(func() {
+		symbol, offset = sys.GetSymName(proc, addr.Uint64())
+	})
+	return symbol, offset
 }
 
 func (r *DebugHelpResolver) LoadModule(proc windows.Handle, module string, addr va.Address) error {
