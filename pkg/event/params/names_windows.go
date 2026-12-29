@@ -155,9 +155,9 @@ const (
 	HookModuleHandle = "module_handle"
 	// HookProc is the address of the hook procedure.
 	HookProc = "filter_proc"
-	// RawInputUsagePage is the HID usage page of the raw input device.
+	// RawInputUsagePage is the name of the HID usage page of the raw input device, or its number if unknown.
 	RawInputUsagePage = "usage_page"
-	// RawInputUsage is the HID usage of the raw input device within the usage page.
+	// RawInputUsage is the name of the HID usage of the raw input device within the usage page, or its number if unknown.
 	RawInputUsage = "usage"
 	// RawInputFlags represents the raw input device registration flags.
 	RawInputFlags = "flags"

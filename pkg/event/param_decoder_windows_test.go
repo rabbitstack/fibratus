@@ -1838,10 +1838,38 @@ func TestDecodeWin32kEvents(t *testing.T) {
 
 		assert.Equal(t, Input, e.Category())
 		assert.Equal(t, "true", e.GetParamAsString(params.NTStatus))
-		assert.Equal(t, uint16(1), e.Params.GetUint16ByName(params.RawInputUsagePage))
-		assert.Equal(t, uint16(6), e.Params.GetUint16ByName(params.RawInputUsage))
+		assert.Equal(t, "GENERIC", e.GetParamAsString(params.RawInputUsagePage))
+		assert.Equal(t, "KEYBOARD", e.GetParamAsString(params.RawInputUsage))
 		assert.Equal(t, "INPUTSINK", e.GetParamAsString(params.RawInputFlags))
 		assert.Equal(t, uint64(0x1010018), e.Params.GetUint64ByName(params.RawInputTarget))
+	})
+
+	t.Run("RegisterRawInputDevices usages", func(t *testing.T) {
+		var tests = []struct {
+			page, usage         uint16
+			wantPage, wantUsage string
+		}{
+			{0x01, 0x02, "GENERIC", "MOUSE"},
+			{0x01, 0x07, "GENERIC", "KEYPAD"},
+			// the whole page is registered
+			{0x01, 0x00, "GENERIC", "0"},
+			{0x01, 0x99, "GENERIC", "153"},
+			// the same usage isn't the keyboard in other pages
+			{0x0c, 0x06, "CONSUMER", "6"},
+			// vendor-defined page
+			{0xff00, 0x06, "65280", "6"},
+			{0xffff, 0xffff, "65535", "65535"},
+		}
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("%#x/%#x", tt.page, tt.usage), func(t *testing.T) {
+				e := parse(t, RegisterRawInputDevicesID, buildBuf(uint32(1), tt.page, tt.usage, uint32(0x100), uint64(0x1010018)))
+
+				assert.Equal(t, tt.wantPage, e.GetParamAsString(params.RawInputUsagePage))
+				assert.Equal(t, tt.wantUsage, e.GetParamAsString(params.RawInputUsage))
+				assert.Equal(t, "INPUTSINK", e.GetParamAsString(params.RawInputFlags))
+				assert.Equal(t, uint64(0x1010018), e.Params.GetUint64ByName(params.RawInputTarget))
+			})
+		}
 	})
 
 	t.Run("RegisterRawInputDevices older Windows builds", func(t *testing.T) {

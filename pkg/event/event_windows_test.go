@@ -95,8 +95,8 @@ func TestInputEventSummary(t *testing.T) {
 	}{
 		{SetWinEventHook, map[string]params.Value{params.WinEventMin: params.U32(0x8005), params.WinEventMax: params.U32(0x8006)},
 			"<code>keylogger.exe</code> installed window event hook for the <code>0x8005-0x8006</code> event range"},
-		{RegisterRawInputDevices, map[string]params.Value{params.RawInputUsagePage: params.U32(1), params.RawInputUsage: params.U32(6)},
-			"<code>keylogger.exe</code> changed raw input registration of the device with <code>1</code> usage page and <code>6</code> usage"},
+		{RegisterRawInputDevices, map[string]params.Value{params.RawInputUsagePage: params.Str("GENERIC"), params.RawInputUsage: params.Str("KEYBOARD")},
+			"<code>keylogger.exe</code> changed raw input registration of the device with <code>GENERIC</code> usage page and <code>KEYBOARD</code> usage"},
 		{SetWindowsHook, map[string]params.Value{params.HookType: params.U32(13)},
 			"<code>keylogger.exe</code> installed <code>KEYBOARD_LL</code> hook procedure"},
 		{GetAsyncKeyState, map[string]params.Value{params.KeyStateBackgroundCalls: params.U32(1000)},

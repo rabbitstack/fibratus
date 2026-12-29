@@ -595,6 +595,22 @@ func TestEventFieldEvaluatorsWindows(t *testing.T) {
 	})
 }
 
+func TestRawInputArgEvaluators(t *testing.T) {
+	evt := &event.Event{
+		Type:   event.RegisterRawInputDevices,
+		Params: event.NewParams(event.RegisterRawInputDevices),
+	}
+	evt.SetParam(params.RawInputUsagePage, params.Str("GENERIC"))
+	evt.SetParam(params.RawInputUsage, params.Str("KEYBOARD"))
+	evt.SetParam(params.RawInputFlags, params.U32(0x100))
+
+	runFieldTests(t, evt, []fieldTest{
+		{`evt.arg[usage_page] = 'GENERIC' and evt.arg[usage] = 'KEYBOARD'`, true},
+		{`evt.arg[usage] = 'MOUSE'`, false},
+		{`evt.arg[flags] = 'INPUTSINK'`, true},
+	})
+}
+
 func TestNetFieldEvaluators(t *testing.T) {
 	evt := &event.Event{
 		Type: event.Accept,
