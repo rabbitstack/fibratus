@@ -1,5 +1,3 @@
-//go:build windows
-
 /*
  * Copyright 2021-present by Nedim Sabic Sabic
  * https://www.fibratus.io
@@ -41,7 +39,7 @@ import (
 //
 //	kernel   – frame.Addr.InSystemRange()   > magenta
 //	unbacked – frame.IsUnbacked()           > red  (highest suspicion)
-//	system   – system module                > teal
+//	system   – system module or libc        > teal
 //	user     – everything else              > amber
 //
 // Consecutive unresolved frames (kernel-space with no symbol) are collapsed
@@ -100,6 +98,7 @@ func (s Callstack) Colorize() string {
 		// suspicion tier, rendered red regardless of address range.
 		if f.IsUnbacked() {
 			b.WriteString(f.colorizeUnbacked())
+			b.WriteString(f.colorizeCaveat())
 			b.WriteByte('\n')
 			continue
 		}
@@ -113,7 +112,7 @@ func (s Callstack) Colorize() string {
 		}
 		// module directory
 		if dir != "" {
-			dir += `\`
+			dir += string(filepath.Separator)
 			b.WriteString(colorizer.SpanDim(colorizer.Span(clr, dir)))
 		}
 		// module name
@@ -132,6 +131,7 @@ func (s Callstack) Colorize() string {
 		if f.Offset != 0 {
 			b.WriteString(colorizer.SpanDim(colorizer.Span(colorizer.Gray, fmt.Sprintf("+0x%x", f.Offset))))
 		}
+		b.WriteString(f.colorizeCaveat())
 
 		b.WriteByte('\n')
 	}
@@ -161,6 +161,14 @@ func (f Frame) colorizeUnbacked() string {
 		b.WriteString(colorizer.SpanDim(colorizer.Span(colorizer.Gray, fmt.Sprintf("+0x%x", f.Offset))))
 	}
 	return b.String()
+}
+
+func (f Frame) colorizeCaveat() string {
+	caveat := f.Caveat()
+	if caveat == "" {
+		return ""
+	}
+	return colorizer.SpanDim(colorizer.Span(colorizer.Gray, caveat))
 }
 
 // color return frame provenance color to fill the module

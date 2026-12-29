@@ -223,6 +223,15 @@ func (a Alert) MarshalJSON() ([]byte, error) {
 	return json.Marshal(msg)
 }
 
+func alertCallstack(e *event.Event) []string {
+	callstack := make([]string, 0, len(e.Callstack))
+	for i := range e.Callstack {
+		frame := e.Callstack[len(e.Callstack)-i-1]
+		callstack = append(callstack, fmt.Sprintf("%v %s!%s%s", frame.Addr, frame.Module, frame.Symbol, frame.Caveat()))
+	}
+	return callstack
+}
+
 // NewAlert builds a new alert.
 func NewAlert(title, text string, tags []string, severity Severity) Alert {
 	return Alert{Title: title, Text: text, Tags: tags, Severity: severity}

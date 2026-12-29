@@ -21,11 +21,7 @@
 
 package alertsender
 
-import (
-	"fmt"
-
-	"github.com/rabbitstack/fibratus/pkg/event"
-)
+import "github.com/rabbitstack/fibratus/pkg/event"
 
 type alertProcess struct {
 	PID            uint32   `json:"pid"`
@@ -76,13 +72,4 @@ func newAlertProcess(e *event.Event) *alertProcess {
 		proc.Pcmdline = e.PS.Parent.Cmdline
 	}
 	return proc
-}
-
-func alertCallstack(e *event.Event) []string {
-	callstack := make([]string, 0, len(e.Callstack))
-	for i := range e.Callstack {
-		frame := e.Callstack[len(e.Callstack)-i-1]
-		callstack = append(callstack, fmt.Sprintf("%v %s!%s", frame.Addr, frame.Module, frame.Symbol))
-	}
-	return callstack
 }

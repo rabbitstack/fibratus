@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rabbitstack/fibratus/pkg/callstack"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/stretchr/testify/assert"
@@ -95,4 +96,13 @@ func TestAlertProcess(t *testing.T) {
 			assert.JSONEq(t, tt.want, string(decoded.Events[0].Proc))
 		})
 	}
+}
+
+func TestAlertCallstack(t *testing.T) {
+	e := &event.Event{Type: event.Connect, Callstack: callstack.Callstack{
+		{Addr: 0x55d0a0001010, Module: "/usr/bin/app", Symbol: "main", Guessed: true},
+		{Addr: 0x7f0000100017, Module: "/usr/lib/libc.so.6", Symbol: "connect"},
+	}}
+	assert.Equal(t, []string{"7f0000100017 /usr/lib/libc.so.6!connect", "55d0a0001010 /usr/bin/app!main (guessed)"}, alertCallstack(e))
+	assert.Empty(t, alertCallstack(&event.Event{Type: event.Connect}))
 }

@@ -1,7 +1,7 @@
 //go:build linux
 
 /*
- * Copyright 2026 by Mostafa Moradian
+ * Copyright 2026 by Nedim Sabic Sabic
  * https://www.fibratus.io
  * All Rights Reserved.
  *
@@ -20,35 +20,91 @@
 
 package callstack
 
-// Callstack is a sequence of stack frames.
-type Callstack []Frame
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/rabbitstack/fibratus/pkg/util/va"
+)
+
+// Unknown stands for the module or the symbol of a frame that couldn't be found out. An
+// unknown module must not pass for unbacked, or else whoever provokes it sets off the rules.
+const Unknown = "?"
+
+// VDSO is the module of the code that the kernel puts into every process.
+const VDSO = "[vdso]"
+
+// FileID identifies a file regardless of the path under which a process sees it.
+type FileID struct {
+	Ino uint64
+	// Ctime is in nanoseconds since the epoch. It tells apart the files that had the same
+	// inode in turn.
+	Ctime uint64
+	Dev   uint32
+}
 
 // Frame describes a single stack frame.
 type Frame struct {
-	PID    uint32
-	Addr   uint64
-	Symbol string
-	Module string
+	Addr       va.Address // return address
+	Offset     uint64     // symbol offset
+	Symbol     string     // symbol name
+	Module     string     // path of the file the code is from
+	Protection string     // access rights of the memory, such as RX
+
+	File       FileID
+	FileOffset uint64 // where the return address is in the file
+
+	// Guessed is set if the frame was found by searching the stack, so it may be wrong.
+	Guessed bool
 }
 
-func (s *Callstack) PushFrame(f Frame) {
-	*s = append(*s, f)
-}
-
-func (s *Callstack) FrameAt(i int) Frame {
-	if i < 0 || i >= len(*s) {
-		return Frame{}
+// Caveat returns what the text has to tell about a frame that may be wrong.
+func (f *Frame) Caveat() string {
+	if f.Guessed {
+		return " (guessed)"
 	}
-	return (*s)[i]
-}
-
-func (s *Callstack) Depth() int { return len(*s) }
-
-func (s *Callstack) IsEmpty() bool { return s.Depth() == 0 }
-
-func (s Callstack) String() string {
 	return ""
 }
 
-// Colorize returns a plain string representation on Linux.
-func (s Callstack) Colorize() string { return s.String() }
+// The names of the C library and the loader, which are the same file in some distributions,
+// and the directories they are in. Anybody can use the names elsewhere.
+var (
+	systemModules = []string{"libc.so", "libc-2.", "libpthread", "ld-"}
+	systemDirs    = []string{"/lib", "/usr/lib", "/nix/store/", "/gnu/store/", "/snap/"}
+)
+
+// isSystem reports whether the frame is in one of the modules that most syscalls pass
+// through.
+func (f *Frame) isSystem() bool {
+	if f.Module == VDSO {
+		return true
+	}
+	dir, name := filepath.Split(f.Module)
+	return slices.ContainsFunc(systemModules, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) &&
+		slices.ContainsFunc(systemDirs, func(prefix string) bool { return strings.HasPrefix(dir, prefix) })
+}
+
+// FinalUserFrame returns the innermost frame outside of the system modules. This is the
+// code that asked for the syscall. It returns nil if that is unknown.
+func (s *Callstack) FinalUserFrame() *Frame {
+	for i := s.Depth() - 1; i >= 0; i-- {
+		f := &(*s)[i]
+		if f.Module == Unknown {
+			return nil
+		}
+		if !f.isSystem() {
+			return f
+		}
+	}
+	return nil
+}
+
+// Protections returns the access rights of the memory of every frame.
+func (s Callstack) Protections() []string {
+	prots := make([]string, len(s))
+	for i, f := range s {
+		prots[i] = f.Protection
+	}
+	return prots
+}

@@ -23,7 +23,6 @@ package callstack
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/rabbitstack/fibratus/pkg/sys"
@@ -31,26 +30,6 @@ import (
 	"golang.org/x/arch/x86/x86asm"
 	"golang.org/x/sys/windows"
 )
-
-// FrameProvenance designates the frame provenance
-type FrameProvenance uint8
-
-const (
-	Kernel FrameProvenance = iota
-	System
-	User
-)
-
-// SummaryMode defines the callstack summary mode
-type SummaryMode uint8
-
-const (
-	UserSummary SummaryMode = iota
-	KernelSummary
-)
-
-// unbacked represents the identifier for unbacked regions in stack frames
-const unbacked = "unbacked"
 
 var pageSize = uint64(os.Getpagesize())
 
@@ -67,23 +46,15 @@ type Frame struct {
 	ModuleAddress va.Address // module base address
 }
 
-// Provenance resolves the frame provenance.
-func (f Frame) Provenance() FrameProvenance {
-	if f.Addr.InSystemRange() {
-		return Kernel
-	}
-
+// isSystem reports whether the frame is in one of the modules that every
+// syscall passes through.
+func (f *Frame) isSystem() bool {
 	mod := filepath.Base(strings.ToLower(f.Module))
-	if mod == "ntdll.dll" || mod == "kernel32.dll" || mod == "kernelbase.dll" {
-		return System
-	}
-
-	return User
+	return mod == "ntdll.dll" || mod == "kernel32.dll" || mod == "kernelbase.dll"
 }
 
-// IsUnbacked returns true if this frame is originated
-// from unbacked memory section
-func (f Frame) IsUnbacked() bool { return f.Module == unbacked }
+// Caveat is empty, because the frames come from the unwinder of the kernel.
+func (f *Frame) Caveat() string { return "" }
 
 // AllocationSize calculates the private region size
 // to which the frame return address pertains if the
@@ -185,33 +156,6 @@ func (f *Frame) CallsiteAssembly(proc windows.Handle, leading bool) string {
 	return b.String()
 }
 
-// Callstack is a sequence of stack frames
-// representing function executions.
-type Callstack []Frame
-
-// PushFrame pushes a new from to the call stack.
-func (s *Callstack) PushFrame(f Frame) {
-	if f.Module == "" {
-		f.Module = unbacked
-	}
-	*s = append(*s, f)
-}
-
-// FrameAt returns the stack frame at the specified index. The empty frame
-// is returned if the index is out of range.
-func (s *Callstack) FrameAt(i int) Frame {
-	if i < 0 || i >= len(*s) {
-		return Frame{}
-	}
-	return (*s)[i]
-}
-
-// Depth returns the number of frames in the call stack.
-func (s *Callstack) Depth() int { return len(*s) }
-
-// IsEmpty returns true if the callstack has no frames.
-func (s *Callstack) IsEmpty() bool { return s.Depth() == 0 }
-
 // FinalUserFrame returns the final frame that corresponds
 // to the user code execution. That usually translates to
 // the last frame before ntdll or kernel32 modules.
@@ -226,8 +170,7 @@ func (s *Callstack) FinalUserFrame() *Frame {
 		if f.Addr.InSystemRange() {
 			continue
 		}
-		mod := filepath.Base(strings.ToLower(f.Module))
-		if mod != "ntdll.dll" && mod != "kernel32.dll" && mod != "kernelbase.dll" {
+		if !f.isSystem() {
 			break
 		}
 	}
@@ -262,148 +205,6 @@ func (s *Callstack) FinalKernelFrame() *Frame {
 		return nil
 	}
 	return &(*s)[s.Depth()-1]
-}
-
-// Summary returns a sequence of non-repeated module names.
-func (s Callstack) Summary(mode SummaryMode) string {
-	var b strings.Builder
-	b.Grow(len(s) * 16) // preallocate the buffer
-
-	var prev string
-
-	for i := range s {
-		frame := s[len(s)-i-1]
-		switch mode {
-		case UserSummary:
-			if frame.Addr.InSystemRange() {
-				continue
-			}
-		case KernelSummary:
-			if !frame.Addr.InSystemRange() {
-				return b.String()
-			}
-		}
-
-		var n string
-		if frame.IsUnbacked() {
-			n = unbacked
-		} else {
-			n = filepath.Base(frame.Module)
-		}
-
-		if n == prev {
-			continue
-		}
-
-		if b.Len() > 0 {
-			b.WriteRune('|')
-		}
-		b.WriteString(n)
-
-		prev = n
-	}
-
-	return b.String()
-}
-
-func (s Callstack) String() string {
-	var b strings.Builder
-
-	for i := range s {
-		frame := s[len(s)-i-1]
-		b.WriteString("0x")
-		b.WriteString(frame.Addr.String())
-		b.WriteString(" ")
-
-		if frame.Addr.InSystemRange() && frame.Module == unbacked {
-			b.WriteString("?")
-		} else {
-			b.WriteString(frame.Module)
-		}
-
-		b.WriteRune('!')
-		if frame.Symbol != "" && frame.Symbol != "?" {
-			b.WriteString(frame.Symbol)
-		} else {
-			b.WriteRune('?')
-		}
-
-		if frame.Offset != 0 {
-			b.WriteString("+0x")
-			b.WriteString(strconv.FormatUint(frame.Offset, 16))
-		}
-
-		if i != len(s)-1 {
-			b.WriteRune('|')
-		}
-	}
-	return b.String()
-}
-
-// ContainsUnbacked returns true if there is a frame
-// pertaining to the function call initiated from the
-// unbacked memory section. This method only checks
-// user space frames for such a condition.
-func (s Callstack) ContainsUnbacked() bool {
-	for _, frame := range s {
-		if !frame.Addr.InSystemRange() && frame.IsUnbacked() {
-			return true
-		}
-	}
-	return false
-}
-
-// ContainsSymbol checks if the supplied symbol name is present in the callstack.
-func (s Callstack) ContainsSymbol(sym string) bool {
-	for _, frame := range s {
-		if frame.Symbol == sym {
-			return true
-		}
-	}
-	return false
-}
-
-// Addresses returns stack retrun addresses.
-func (s Callstack) Addresses() []string {
-	addrs := make([]string, len(s))
-	for i, frame := range s {
-		addrs[i] = frame.Addr.String()
-	}
-	return addrs
-}
-
-// Modules returns all modules comprising the thread stack.
-func (s Callstack) Modules() []string {
-	mods := make([]string, len(s))
-	for i, f := range s {
-		mods[i] = f.Module
-	}
-	return mods
-}
-
-// Symbols returns all symbols comprising the call stack.
-// Each symbol name is prefixed with the source module.
-func (s Callstack) Symbols() []string {
-	// the symbols are slices of one string instead of a string per frame
-	syms := make([]string, len(s))
-	var n int
-	for i, f := range s {
-		syms[i] = filepath.Base(f.Module)
-		n += len(syms[i]) + 1 + len(f.Symbol)
-	}
-	var b strings.Builder
-	b.Grow(n)
-	for i, f := range s {
-		b.WriteString(syms[i])
-		b.WriteByte('!')
-		b.WriteString(f.Symbol)
-	}
-	buf := b.String()
-	for i, f := range s {
-		n = len(syms[i]) + 1 + len(f.Symbol)
-		syms[i], buf = buf[:n], buf[n:]
-	}
-	return syms
 }
 
 // AllocationSizes returns allocation size of each stack frame

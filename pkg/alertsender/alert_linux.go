@@ -87,7 +87,3 @@ func newAlertProcess(e *event.Event) *alertProcess {
 	}
 	return proc
 }
-
-func alertCallstack(*event.Event) []string {
-	return nil
-}
