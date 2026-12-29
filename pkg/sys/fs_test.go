@@ -26,10 +26,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/util/testutil/oplock"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
 )
@@ -359,6 +362,87 @@ func TestOpenFileAsksTheHolder(t *testing.T) {
 	b, err := ReadFile(path, 10, time.Second)
 	require.NoError(t, err)
 	require.Equal(t, "hello", string(b))
+}
+
+func TestLimitFileWait(t *testing.T) {
+	t.Cleanup(func() { oplockBackoffEnd.Store(0) })
+	path := writeTemp(t, []byte("hello"))
+	open := func() (err error) {
+		LimitFileWait(func() {
+			// Windows opens more than one file in some functions
+			for range 2 {
+				_, err = os.Stat(path)
+				require.NoError(t, err)
+				var f *os.File
+				if f, err = os.Open(path); err == nil {
+					_ = f.Close()
+				}
+			}
+		})
+		return err
+	}
+	require.NoError(t, open())
+	require.False(t, inOplockBackoff())
+
+	release := oplock.Hold(t, path)
+	start := time.Now()
+	require.ErrorIs(t, open(), windows.ERROR_OPERATION_ABORTED)
+	require.Less(t, time.Since(start), 10*oplockTimeout)
+
+	// many files can't add up to a long wait
+	start = time.Now()
+	require.ErrorIs(t, open(), windows.ERROR_OPERATION_ABORTED)
+	require.Less(t, time.Since(start), oplockTimeout)
+
+	release()
+	require.NoError(t, open())
+}
+
+// Windows can mistake the next open for the one it is canceling, mostly on a busy
+// machine, and waits for it then.
+func TestLimitFileWaitManyThreads(t *testing.T) {
+	t.Cleanup(func() { oplockBackoffEnd.Store(0) })
+	var wg sync.WaitGroup
+	start := time.Now()
+	for range 4 * runtime.GOMAXPROCS(0) {
+		path := writeTemp(t, []byte("hello"))
+		oplock.Hold(t, path)
+		wg.Go(func() {
+			LimitFileWait(func() {
+				for range 5 {
+					_, err := os.ReadFile(path)
+					assert.ErrorIs(t, err, windows.ERROR_OPERATION_ABORTED)
+				}
+			})
+		})
+	}
+	wg.Wait()
+	require.Less(t, time.Since(start), 20*oplockTimeout)
+}
+
+// The thread is used for other work afterwards, which must never be canceled.
+func TestLimitFileWaitOnlyCancelsTheFunction(t *testing.T) {
+	t.Cleanup(func() { oplockBackoffEnd.Store(0) })
+	path := writeTemp(t, payload(1<<20))
+	buf := make([]byte, 1<<20)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	for i := range 100 {
+		oplockBackoffEnd.Store(time.Now().Add(time.Minute).UnixNano())
+		LimitFileWait(func() { time.Sleep(oplockBackoffTimeout + time.Duration(i-50)*100*time.Microsecond) })
+		f, err := os.Open(path)
+		require.NoError(t, err)
+		_, err = f.Read(buf)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+	}
+}
+
+func BenchmarkLimitFileWait(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		LimitFileWait(func() {})
+	}
 }
 
 func BenchmarkReadFile(b *testing.B) {

@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -163,6 +164,13 @@ const (
 	// oplockBackoff is how long nobody waits for a file after a program exceeded the
 	// timeout. A few held files per second could stall the sensor otherwise.
 	oplockBackoff = 10 * time.Second
+	// oplockBackoffTimeout is the timeout in that time for the functions of Windows,
+	// which don't tell if they wait. They rarely take that long.
+	oplockBackoffTimeout = 20 * time.Millisecond
+	// oplockInterval is the time between two attempts to open or cancel.
+	oplockInterval = 5 * time.Millisecond
+	// maxCancels limits the threads that cancel the waits of another one.
+	maxCancels = 16
 )
 
 // ErrFileHeld signals that another program holds back the file with an oplock.
@@ -170,6 +178,12 @@ var ErrFileHeld = errors.New("file is held back by another program")
 
 // oplockBackoffEnd is the time in Unix nanoseconds the backoff ends at.
 var oplockBackoffEnd atomic.Int64
+
+func inOplockBackoff() bool { return time.Now().UnixNano() < oplockBackoffEnd.Load() }
+
+func startOplockBackoff() {
+	oplockBackoffEnd.Store(time.Now().Add(oplockBackoff).UnixNano())
+}
 
 // OpenFile opens a file named by an event for reading. The file can belong to an
 // attacker. Other ways to open it follow links to a share or a pipe, and wait for
@@ -209,7 +223,7 @@ func openFile(path string, access, options uint32) (windows.Handle, error) {
 	}
 	options |= windows.FILE_NON_DIRECTORY_FILE | windows.FILE_OPEN_NO_RECALL | windows.FILE_COMPLETE_IF_OPLOCKED
 
-	for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+	for start := time.Now(); ; time.Sleep(oplockInterval) {
 		var handle windows.Handle
 		var iosb windows.IO_STATUS_BLOCK
 		err := windows.NtCreateFile(
@@ -239,16 +253,77 @@ func openFile(path string, access, options uint32) (windows.Handle, error) {
 		// The file is open, but reads would wait until the program lets go of it.
 		// It has just been asked to, and most do that right away.
 		_ = windows.CloseHandle(handle)
-		now := time.Now()
-		if now.UnixNano() < oplockBackoffEnd.Load() {
+		if inOplockBackoff() {
 			return 0, ErrFileHeld
 		}
-		if now.Sub(start) > oplockTimeout {
-			oplockBackoffEnd.Store(now.Add(oplockBackoff).UnixNano())
+		if time.Since(start) > oplockTimeout {
+			startOplockBackoff()
 			log.Warnf("unable to open %s: %v", path, ErrFileHeld)
 			return 0, ErrFileHeld
 		}
 	}
+}
+
+// LimitFileWait calls f, which runs a function of Windows that opens files on its own.
+// An open that waits because another program holds back the file is canceled. So are
+// reads and writes, which is why f must not do any that take long.
+func LimitFileWait(f func()) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	thread, err := windows.OpenThread(windows.THREAD_TERMINATE, false, windows.GetCurrentThreadId())
+	if err != nil {
+		log.Warnf("unable to limit the wait for files: %v", err)
+		f()
+		return
+	}
+	defer windows.CloseHandle(thread) //nolint:errcheck
+
+	timeout := oplockTimeout
+	if inOplockBackoff() {
+		timeout = oplockBackoffTimeout
+	}
+	returned, stopped := make(chan struct{}), make(chan struct{})
+	timer := time.AfterFunc(timeout, func() {
+		defer close(stopped)
+		var cancels sync.WaitGroup
+		defer cancels.Wait()
+		slots := make(chan struct{}, maxCancels)
+		for {
+			// Windows waits for what it cancels. It can mistake the next file of f
+			// for that and get stuck, so it takes another thread to cancel that one.
+			select {
+			case slots <- struct{}{}:
+				cancels.Go(func() {
+					cancelFileWait(thread)
+					<-slots
+				})
+			default:
+			}
+			select {
+			case <-returned:
+				return
+			case <-time.After(oplockInterval):
+			}
+		}
+	})
+	defer func() {
+		close(returned)
+		// what the thread does next must not be canceled
+		if !timer.Stop() {
+			<-stopped
+		}
+	}()
+	f()
+}
+
+func cancelFileWait(thread windows.Handle) {
+	if CancelSynchronousIo(thread) != nil {
+		return
+	}
+	if !inOplockBackoff() {
+		log.Warnf("canceled the wait for a file: %v", ErrFileHeld)
+	}
+	startOplockBackoff()
 }
 
 // devicePath puts the device in the place of the drive letter. No links are left in
