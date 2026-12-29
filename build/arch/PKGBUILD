@@ -1,0 +1,44 @@
+# Maintainer: Nedim Sabic Sabic <https://fibratus.io>
+#
+# Copyright 2019-2026 by Nedim Sabic Sabic
+# https://www.fibratus.io
+# All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#  http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# build.sh fills in the version and the checksum. Its result can be published to the AUR.
+pkgname=fibratus
+pkgver=0.0.0
+pkgrel=1
+pkgdesc='Adversary tradecraft detection, protection, and hunting'
+arch=('x86_64')
+url='https://www.fibratus.io'
+license=('Apache-2.0')
+makedepends=('go')
+optdepends=('ca-certificates: send alerts and events over TLS')
+options=('!debug')
+install=fibratus.install
+source=("$pkgname-$pkgver.tar.gz::https://github.com/rabbitstack/fibratus/archive/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+	cd "$pkgname-$pkgver"
+	make build VERSION="$pkgver"
+}
+
+package() {
+	cd "$pkgname-$pkgver"
+	make install DESTDIR="$pkgdir"
+	# Edits to the configuration and the rules survive an upgrade.
+	mapfile -t backup < <(cd "$pkgdir" && find etc -type f | sort)
+}

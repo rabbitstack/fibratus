@@ -211,6 +211,11 @@ pkg-deb: build
 pkg-rpm: build
 	sh build/rpm/build.sh $(VERSION) $(TARGET_ARCH) $(PKG_DIR)
 
+# Builds from the last commit rather than the working tree. Needs Arch Linux.
+.PHONY: pkg-arch
+pkg-arch:
+	bash build/arch/build.sh $(VERSION) $(PKG_DIR)
+
 .PHONY: clean
 clean:
 	rm -f cmd/fibratus/fibratus
