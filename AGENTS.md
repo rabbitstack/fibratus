@@ -66,7 +66,8 @@ Example of the expected density, structure, and style can be observed in the sou
 - `configs/`: shipped configuration.
 - `docs/`: documentation site sources.
 - `test/`: Python system tests.
-- `build/`: MSI and deb/rpm packaging.
+- `init/`: systemd unit.
+- `build/`: packaging, one directory per format (`msi`, `deb`, `rpm`, `arch`, `nix`). `make install` decides which files the Linux packages contain and where they go. Shipped rules are configuration files, so edits survive an upgrade. Update `vendorHash` in `build/nix/package.nix` whenever `go.mod` changes.
 
 ## Build, test, lint
 
@@ -78,6 +79,8 @@ make test             # unit tests
 make test-race
 make lint
 make test-integration # root, kernel 5.18+ with BTF
+make pkg              # deb and rpm, needs dpkg-deb and rpmbuild
+make pkg-arch         # needs Arch Linux
 ```
 
 Windows (`make.bat`, from PowerShell; select features with `$env:TAGS="filament,cap,yara"`):
