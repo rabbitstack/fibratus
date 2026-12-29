@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := build
 
-SHELL := /bin/bash
+SHELL := bash
 .SHELLFLAGS := -euo pipefail -c
 
 GOLANGCI_LINT_VERSION := v2.9.0
@@ -20,6 +20,17 @@ TARGET_ARCH ?= amd64
 
 # Specifies a list of build flags
 TAGS ?=
+
+VERSION ?= 0.0.0
+COMMIT ?= $(shell git rev-parse --short=8 HEAD 2>/dev/null)
+# SOURCE_DATE_EPOCH is set by package builders that want reproducible binaries.
+BUILD_DATE ?= $(shell date -u $(if $(SOURCE_DATE_EPOCH),-d @$(SOURCE_DATE_EPOCH)) +%d-%m-%Y.%H:%M:%S)
+
+APP_PKG := github.com/rabbitstack/fibratus/cmd/fibratus/app
+LDFLAGS := -s -w \
+	-X $(APP_PKG).version=$(VERSION) \
+	-X $(APP_PKG).commit=$(COMMIT) \
+	-X $(APP_PKG).date=$(BUILD_DATE)
 
 BPF_DIR := internal/ebpf
 BPF_SOURCE_DIR := $(BPF_DIR)/c
@@ -113,10 +124,14 @@ check-clang:
 vmlinux:
 	$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c > $(BPF_SOURCE_DIR)/definitions/x86_64/vmlinux.h
 
+# Without cgo the binary is static. It would otherwise be tied to the glibc of
+# the machine it was built on. The optional features need cgo.
 ifeq ($(strip $(TAGS)),)
 BUILD_TAGS :=
+CGO_ENABLED ?= 0
 else
 BUILD_TAGS := -tags $(TAGS)
+CGO_ENABLED ?= 1
 endif
 
 # Builds from the committed object alone, so a fresh checkout needs no clang
@@ -124,7 +139,25 @@ endif
 # developer machine that is neither, which is the cheapest way to prove it.
 .PHONY: build
 build:
-	GOOS=linux GOARCH=$(TARGET_ARCH) $(GO) build $(BUILD_TAGS) -o ./cmd/fibratus/fibratus ./cmd/fibratus/
+	CGO_ENABLED=$(CGO_ENABLED) GOOS=linux GOARCH=$(TARGET_ARCH) $(GO) build -trimpath $(BUILD_TAGS) \
+		-ldflags "$(LDFLAGS)" -o ./cmd/fibratus/fibratus ./cmd/fibratus/
+
+DESTDIR ?=
+PREFIX ?= /usr
+SYSCONFDIR ?= /etc
+UNITDIR ?= $(PREFIX)/lib/systemd/system
+
+# All packages are assembled with this target, so it is the only place that knows
+# where the files go. The eBPF object is embedded in the binary.
+.PHONY: install
+install:
+	install -D -m 0755 cmd/fibratus/fibratus $(DESTDIR)$(PREFIX)/bin/fibratus
+	install -D -m 0644 configs/fibratus-linux.yml $(DESTDIR)$(SYSCONFDIR)/fibratus/fibratus.yml
+	install -D -m 0644 -t $(DESTDIR)$(SYSCONFDIR)/fibratus/rules rules/linux/*.yml
+	install -D -m 0644 -t $(DESTDIR)$(SYSCONFDIR)/fibratus/rules/macros rules/linux/macros/*.yml
+	install -d $(DESTDIR)$(UNITDIR)
+	sed 's|/usr/bin/|$(PREFIX)/bin/|' init/fibratus.service > $(DESTDIR)$(UNITDIR)/fibratus.service
+	chmod 0644 $(DESTDIR)$(UNITDIR)/fibratus.service
 
 .PHONY: fmt
 fmt:
@@ -166,7 +199,6 @@ LINT_PKGS := \
 lint:
 	golangci-lint run $(LINT_PKGS)
 
-VERSION ?= 0.0.0
 PKG_DIR := build/pkg
 NFPM ?= go run github.com/goreleaser/nfpm/v2/cmd/nfpm@$(NFPM_VERSION)
 

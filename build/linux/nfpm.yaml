@@ -27,8 +27,8 @@ contents:
   - src: ./rules/linux/macros/macros.yml
     dst: /etc/fibratus/rules/macros/macros.yml
 
-  - src: ./build/linux/fibratus.service
-    dst: /lib/systemd/system/fibratus.service
+  - src: ./init/fibratus.service
+    dst: /usr/lib/systemd/system/fibratus.service
 
 overrides:
   rpm:
@@ -42,5 +42,5 @@ overrides:
         dst: /etc/fibratus/rules/
       - src: ./rules/linux/macros/macros.yml
         dst: /etc/fibratus/rules/macros/macros.yml
-      - src: ./build/linux/fibratus.service
+      - src: ./init/fibratus.service
         dst: /usr/lib/systemd/system/fibratus.service

@@ -7,3 +7,8 @@ make.bat linguist-detectable=false
 Makefile text eol=lf
 internal/ebpf/c/** text eol=lf
 *.o binary
+
+# These files end up in the Linux packages.
+configs/fibratus-linux.yml text eol=lf
+init/** text eol=lf
+rules/linux/** text eol=lf
