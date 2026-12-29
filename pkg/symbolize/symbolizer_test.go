@@ -19,6 +19,7 @@
 package symbolize
 
 import (
+	"errors"
 	"math/rand"
 	"os"
 	"testing"
@@ -106,6 +107,41 @@ func assertQualified(t *testing.T, s callstack.Callstack) {
 	t.Helper()
 	for _, f := range s {
 		assert.Equal(t, callstack.QualifySymbol(f.Module, f.Symbol), f.QualifiedSymbol)
+	}
+}
+
+func TestProcessIsClosedIfSymbolsAreUnavailable(t *testing.T) {
+	pid := uint32(os.Getpid())
+	stack := event.NewParam(params.Callstack, params.Slice, params.Addresses([]va.Address{0x7ffb5c1d0396}))
+	var tests = []struct {
+		name string
+		e    *event.Event
+	}{
+		{"event without process state", &event.Event{Type: event.CreateFile, PID: pid, Params: event.ParamsOf(stack)}},
+		{"frame", &event.Event{Type: event.CreateFile, PID: pid, PS: &pstypes.PS{}, Params: event.ParamsOf(stack)}},
+		{"thread start address", &event.Event{Type: event.CreateThread, PID: pid, PS: &pstypes.PS{}, Params: event.ParamsOf(
+			event.NewParam(params.ProcessID, params.PID, params.U32(pid)),
+			event.NewParam(params.StartAddress, params.Address, params.U64(0x7ffb5c1d0396)),
+			event.NewParam(params.Callstack, params.Slice, params.Addresses(nil)),
+		)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var procs []windows.Handle
+			r := new(MockResolver)
+			r.On("Initialize", mock.Anything, mock.Anything).Return(errors.New("unavailable")).Run(func(args mock.Arguments) {
+				procs = append(procs, args.Get(0).(windows.Handle))
+			})
+			s := NewSymbolizer(r, new(ps.SnapshotterMock), &config.Config{})
+			defer s.Close()
+
+			require.NoError(t, s.HandleEvent(tt.e))
+			require.NotEmpty(t, procs)
+			for _, proc := range procs {
+				_, err := windows.GetProcessId(proc)
+				require.ErrorIs(t, err, windows.ERROR_INVALID_HANDLE)
+			}
+		})
 	}
 }
 
