@@ -392,13 +392,11 @@ func (p *Probe) Close() error {
 		log.Warnf("unable to lift the host isolation: %v", err)
 	}
 
-	// Flush and stop the user trace
-	if err := p.userTrace.Shutdown(); err != nil {
-		return err
-	}
-
-	// Flush and stop the kernel trace
-	if err := p.kernelTrace.Shutdown(); err != nil {
+	// Flush and stop both traces. The first one fails if somebody else already
+	// stopped it, which must not leave the other one running.
+	err := errors.Join(p.userTrace.Shutdown(), p.kernelTrace.Shutdown())
+	if errors.Is(err, errStillProcessing) {
+		// waiting for the callback could take forever
 		return err
 	}
 
@@ -407,7 +405,7 @@ func (p *Probe) Close() error {
 	p.cancelFunc()
 	p.wg.Wait()
 
-	return nil
+	return err
 }
 
 // ProcessEvent is the entry point for every ETW event record delivered by the
