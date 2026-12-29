@@ -267,7 +267,7 @@ func (l Logger) Log(level peparserlog.Level, keyvals ...interface{}) error {
 // openFile reads the file into a pooled buffer or maps it if it is too large. The
 // returned function releases the file, and has to be called once it is parsed.
 func openFile(path string, opts *peparser.Options) (*peparser.File, func(), error) {
-	info, err := os.Stat(path)
+	info, err := sys.StatFile(path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -294,23 +294,11 @@ func openFile(path string, opts *peparser.Options) (*peparser.File, func(), erro
 // mapFile maps the file. The other processes can still rename or delete it, which the
 // handle opened by the PE package doesn't allow.
 func mapFile(path string, opts *peparser.Options) (*peparser.File, func(), error) {
-	p, err := windows.UTF16PtrFromString(path)
+	f, err := sys.OpenFile(path)
 	if err != nil {
 		return nil, nil, err
 	}
-	h, err := windows.CreateFile(
-		p,
-		windows.GENERIC_READ,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_NO_RECALL,
-		0,
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-	pe, err := peparser.NewFile(os.NewFile(uintptr(h), path), opts)
+	pe, err := peparser.NewFile(f, opts)
 	if err != nil {
 		return nil, nil, err
 	}

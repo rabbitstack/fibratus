@@ -23,10 +23,14 @@ package sys
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
+	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/windows"
 )
 
@@ -133,19 +137,7 @@ type fileBasicInfo struct {
 
 // GetFileStamp returns the stamp of the file.
 func GetFileStamp(path string) (FileStamp, error) {
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return FileStamp{}, err
-	}
-	handle, err := windows.CreateFile(
-		p,
-		windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_NO_RECALL,
-		0,
-	)
+	handle, err := openFile(path, windows.FILE_READ_ATTRIBUTES, windows.FILE_SYNCHRONOUS_IO_NONALERT)
 	if err != nil {
 		return FileStamp{}, err
 	}
@@ -163,6 +155,122 @@ func GetFileStamp(path string) (FileStamp, error) {
 		return FileStamp{}, err
 	}
 	return FileStamp{LastWriteTime: info.LastWriteTime, ChangeTime: info.ChangeTime}, nil
+}
+
+const (
+	// oplockTimeout is how long a program may hold back a file from the sensor.
+	oplockTimeout = 500 * time.Millisecond
+	// oplockBackoff is how long nobody waits for a file after a program exceeded the
+	// timeout. A few held files per second could stall the sensor otherwise.
+	oplockBackoff = 10 * time.Second
+)
+
+// ErrFileHeld signals that another program holds back the file with an oplock.
+var ErrFileHeld = errors.New("file is held back by another program")
+
+// oplockBackoffEnd is the time in Unix nanoseconds the backoff ends at.
+var oplockBackoffEnd atomic.Int64
+
+// OpenFile opens a file named by an event for reading. The file can belong to an
+// attacker. Other ways to open it follow links to a share or a pipe, and wait for
+// as long as a program holds it back with an oplock.
+func OpenFile(path string) (*os.File, error) {
+	handle, err := openFile(path, windows.GENERIC_READ, windows.FILE_SYNCHRONOUS_IO_NONALERT)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(handle), path), nil
+}
+
+// StatFile is os.Stat for the files that OpenFile is for.
+func StatFile(path string) (os.FileInfo, error) {
+	handle, err := openFile(path, windows.FILE_READ_ATTRIBUTES, windows.FILE_SYNCHRONOUS_IO_NONALERT)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(handle), path)
+	defer f.Close()
+	return f.Stat()
+}
+
+func openFile(path string, access, options uint32) (windows.Handle, error) {
+	device, err := devicePath(path)
+	if err != nil {
+		return 0, err
+	}
+	name, err := windows.NewNTUnicodeString(device)
+	if err != nil {
+		return 0, err
+	}
+	attrs := windows.OBJECT_ATTRIBUTES{
+		Length:     uint32(unsafe.Sizeof(windows.OBJECT_ATTRIBUTES{})),
+		ObjectName: name,
+		Attributes: windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE,
+	}
+	options |= windows.FILE_NON_DIRECTORY_FILE | windows.FILE_OPEN_NO_RECALL | windows.FILE_COMPLETE_IF_OPLOCKED
+
+	for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		var handle windows.Handle
+		var iosb windows.IO_STATUS_BLOCK
+		err := windows.NtCreateFile(
+			&handle,
+			access|windows.SYNCHRONIZE,
+			&attrs,
+			&iosb,
+			nil,
+			0,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+			windows.FILE_OPEN,
+			options,
+			0,
+			0,
+		)
+		if err == nil {
+			return handle, nil
+		}
+		if err != windows.STATUS_OPLOCK_BREAK_IN_PROGRESS {
+			var status windows.NTStatus
+			if errors.As(err, &status) {
+				return 0, status.Errno()
+			}
+			return 0, err
+		}
+
+		// The file is open, but reads would wait until the program lets go of it.
+		// It has just been asked to, and most do that right away.
+		_ = windows.CloseHandle(handle)
+		now := time.Now()
+		if now.UnixNano() < oplockBackoffEnd.Load() {
+			return 0, ErrFileHeld
+		}
+		if now.Sub(start) > oplockTimeout {
+			oplockBackoffEnd.Store(now.Add(oplockBackoff).UnixNano())
+			log.Warnf("unable to open %s: %v", path, ErrFileHeld)
+			return 0, ErrFileHeld
+		}
+	}
+}
+
+// devicePath puts the device in the place of the drive letter. No links are left in
+// the paths of events then, so any that is found was placed there afterwards.
+func devicePath(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return "", err
+		}
+		path = abs
+	}
+	path = filepath.Clean(path)
+	drive := filepath.VolumeName(path)
+	if len(drive) != 2 {
+		return "", windows.ERROR_PATH_NOT_FOUND
+	}
+	device, err := QueryDosDevice(drive)
+	if err != nil {
+		return "", err
+	}
+	return device + path[2:], nil
 }
 
 // WaitTimeout indicates the time-out interval
@@ -201,21 +309,8 @@ func ReadFile(path string, size int, timeout time.Duration) ([]byte, error) {
 // The file is read into dst if it has the capacity, otherwise into a new buffer that
 // is never larger than the file.
 func ReadFileWithPredicate(path string, dst []byte, size, probeSize int, timeout time.Duration, accept func(head []byte) error) ([]byte, error) {
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return nil, err
-	}
-
 	// open file asynchronously
-	handle, err := windows.CreateFile(
-		p,
-		windows.GENERIC_READ,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OVERLAPPED|windows.FILE_FLAG_OPEN_NO_RECALL,
-		0,
-	)
+	handle, err := openFile(path, windows.GENERIC_READ, 0)
 	if err != nil {
 		return nil, err
 	}

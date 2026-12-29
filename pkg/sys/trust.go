@@ -40,7 +40,6 @@ import (
 	"github.com/hashicorp/golang-lru/v2/expirable"
 	"github.com/rabbitstack/fibratus/pkg/util/bytes"
 	"github.com/rabbitstack/fibratus/pkg/util/format"
-	"github.com/rabbitstack/fibratus/pkg/util/multierror"
 	log "github.com/sirupsen/logrus"
 	"go.mozilla.org/pkcs7"
 	"golang.org/x/sys/windows"
@@ -196,18 +195,19 @@ func (t *WintrustData) verifyTrust() (SignatureStatus, error) {
 	}
 }
 
-// VerifyFile verifies the provided file trust. The trust provider
+// VerifyFile verifies the trust of the open file. The trust provider
 // should perform the verification action without the user's assistance.
 // This is achieved by providing INVALID_HANDLE_VALUE as a first parameter
 // in the WinVerifyTrust call.
-func (t *WintrustData) VerifyFile(filename string) (SignatureStatus, error) {
+func (t *WintrustData) VerifyFile(fd uintptr, filename string) (SignatureStatus, error) {
 	p, err := windows.UTF16PtrFromString(filename)
 	if err != nil {
 		return SignatureNotTrusted, err
 	}
 	t.fileInfo = &WintrustFileInfo{
-		Size:     uint32(unsafe.Sizeof(WintrustFileInfo{})),
-		FilePath: p,
+		Size:       uint32(unsafe.Sizeof(WintrustFileInfo{})),
+		FilePath:   p,
+		FileHandle: fd,
 	}
 	t.Union = uintptr(unsafe.Pointer(t.fileInfo))
 	return t.verifyTrust()
@@ -373,20 +373,17 @@ func NewCatalog() *Cat {
 }
 
 // Open opens the catalog and acquires the hash for the given file. If the
-// file is catalog-signed, a valid catalog handle is stored internally.
-func (c *Cat) Open(filename string) error {
+// file is catalog-signed, a valid catalog handle is stored internally. The
+// file belongs to the caller and has to stay open until the catalog is closed.
+func (c *Cat) Open(f *os.File) error {
 	// acquire handle to a catalog administrator context
 	if err := CryptCatalogAdminAcquireContext(&c.admin, nil, nil, 0, 0); err != nil {
 		return err
 	}
-	f, err := os.Open(filename)
-	if err != nil {
-		return err
-	}
-	c.file = f // Close() releases it
+	c.file = f
 
 	// calculate file hash
-	err = CryptCatalogAdminCalcHashFromFileHandle(c.admin, f.Fd(), &c.size, &c.hash[0], 0)
+	err := CryptCatalogAdminCalcHashFromFileHandle(c.admin, f.Fd(), &c.size, &c.hash[0], 0)
 	if err == windows.ERROR_INSUFFICIENT_BUFFER {
 		// reallocate with the size the API asked for, rewind and retry
 		c.hash = make([]byte, c.size)
@@ -565,14 +562,10 @@ func (c *Cat) Close() error {
 	if c.admin != 0 {
 		defer CryptCatalogAdminReleaseContext(c.admin, 0)
 	}
-	var err error
 	if c.admin != 0 && c.catalog != 0 {
-		err = CryptCatalogAdminReleaseCatalogContext(c.admin, c.catalog, 0)
+		return CryptCatalogAdminReleaseCatalogContext(c.admin, c.catalog, 0)
 	}
-	if c.file != nil {
-		return multierror.Wrap(c.file.Close(), err)
-	}
-	return err
+	return nil
 }
 
 // Cert represents certificate information embedded in the PE or catalog.
