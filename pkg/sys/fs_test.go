@@ -22,11 +22,14 @@ package sys
 
 import (
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/rabbitstack/fibratus/pkg/util/testutil/oplock"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
 )
@@ -266,4 +269,106 @@ func TestGetFileStamp(t *testing.T) {
 
 	_, err = GetFileStamp(filepath.Join(t.TempDir(), "missing.bin"))
 	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestOpenFile(t *testing.T) {
+	path := writeTemp(t, []byte("hello"))
+	require.NoError(t, os.WriteFile(path+":stream", []byte("stream"), 0600))
+	dir := filepath.Dir(path)
+	// the usual functions drop the space
+	require.NoError(t, os.WriteFile(`\\?\`+path+" ", []byte("space"), 0600))
+	t.Chdir(dir)
+
+	var tests = []struct {
+		name    string
+		path    string
+		content string
+		err     error
+	}{
+		{"absolute path", path, "hello", nil},
+		{"relative path", filepath.Base(path), "hello", nil},
+		{"parent directory", filepath.Join(dir, "sub") + `\..\` + filepath.Base(path), "hello", nil},
+		{"stream", path + ":stream", "stream", nil},
+		{"space at the end", path + " ", "space", nil},
+		{"missing file", path + ".missing", "", os.ErrNotExist},
+		{"missing directory", filepath.Join(dir, "missing", "test.bin"), "", os.ErrNotExist},
+		{"directory", dir, "", os.ErrPermission},
+		{"share", `\\localhost\C$\Windows\win.ini`, "", os.ErrNotExist},
+		{"pipe", `\\.\pipe\lsass`, "", os.ErrNotExist},
+		{"device path", `\Device\Null`, "", os.ErrNotExist},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := OpenFile(tt.path)
+			_, statErr := StatFile(tt.path)
+			require.ErrorIs(t, err, tt.err)
+			require.ErrorIs(t, statErr, tt.err)
+			if err != nil {
+				return
+			}
+			defer f.Close()
+			b, err := io.ReadAll(f)
+			require.NoError(t, err)
+			require.Equal(t, tt.content, string(b))
+		})
+	}
+}
+
+func TestOpenFileDoesNotFollowLinks(t *testing.T) {
+	path := writeTemp(t, []byte("hello"))
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, exec.Command("cmd.exe", "/c", "mklink", "/J", link, filepath.Dir(path)).Run())
+
+	linked := filepath.Join(link, filepath.Base(path))
+	_, err := os.Stat(linked)
+	require.NoError(t, err)
+
+	_, err = OpenFile(linked)
+	require.ErrorIs(t, err, windows.ERROR_REPARSE_POINT_ENCOUNTERED)
+	_, err = StatFile(linked)
+	require.ErrorIs(t, err, windows.ERROR_REPARSE_POINT_ENCOUNTERED)
+}
+
+func TestOpenFileGivesUpOnHeldFiles(t *testing.T) {
+	t.Cleanup(func() { oplockBackoffEnd.Store(0) })
+	first, second := writeTemp(t, []byte("first")), writeTemp(t, []byte("second"))
+	release := oplock.Hold(t, first)
+	start := time.Now()
+	_, err := OpenFile(first)
+	require.ErrorIs(t, err, ErrFileHeld)
+	require.Less(t, time.Since(start), 10*oplockTimeout)
+	_, err = StatFile(first)
+	require.NoError(t, err)
+
+	// many files can't add up to a long wait
+	oplock.Hold(t, second)
+	start = time.Now()
+	_, err = ReadFile(second, 10, time.Second)
+	require.ErrorIs(t, err, ErrFileHeld)
+	require.Less(t, time.Since(start), oplockTimeout)
+
+	release()
+	f, err := OpenFile(first)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+}
+
+func TestOpenFileAsksTheHolder(t *testing.T) {
+	path := writeTemp(t, []byte("hello"))
+	oplock.Lend(t, path)
+	b, err := ReadFile(path, 10, time.Second)
+	require.NoError(t, err)
+	require.Equal(t, "hello", string(b))
+}
+
+func BenchmarkReadFile(b *testing.B) {
+	path := filepath.Join(b.TempDir(), "test.bin")
+	require.NoError(b, os.WriteFile(path, payload(4096), 0600))
+	buf := make([]byte, 0, 4096)
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := ReadFileWithPredicate(path, buf, 4096, 0, time.Second, nil); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

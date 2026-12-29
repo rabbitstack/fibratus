@@ -152,11 +152,11 @@ func isImageOf(proc windows.Handle, path string) bool {
 	if err := windows.QueryFullProcessImageName(proc, 0, &name[0], &size); err != nil {
 		return false
 	}
-	image, err := os.Stat(windows.UTF16ToString(name[:size]))
+	image, err := sys.StatFile(windows.UTF16ToString(name[:size]))
 	if err != nil {
 		return false
 	}
-	file, err := os.Stat(path)
+	file, err := sys.StatFile(path)
 	return err == nil && os.SameFile(image, file)
 }
 

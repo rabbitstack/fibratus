@@ -29,6 +29,7 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/pe"
 	"github.com/rabbitstack/fibratus/pkg/sys"
+	"github.com/rabbitstack/fibratus/pkg/util/testutil/oplock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -446,6 +447,41 @@ func TestSignatureCheckCatalogSigned(t *testing.T) {
 	}
 	if sig.Exists() && sig.Type() == TypeNone {
 		t.Error("notepad.exe Exists=true but Type=None is inconsistent")
+	}
+}
+
+func TestSignatureCheckHeldFile(t *testing.T) {
+	if !isWintrustAvailable() {
+		t.Skip("wintrust not available")
+	}
+	image, err := os.ReadFile(embeddedSignedDLL)
+	require.NoError(t, err)
+
+	var tests = []struct {
+		name string
+		hold func(t testing.TB, path string)
+		err  error
+	}{
+		{"open for writing", oplock.HoldForWriting, nil},
+		{"held back from everybody", func(t testing.TB, path string) { oplock.Hold(t, path) }, sys.ErrFileHeld},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "signed.dll")
+			require.NoError(t, os.WriteFile(path, image, 0600))
+			tt.hold(t, path)
+
+			sig := newUncheckedSignature(path)
+			checked := make(chan error, 1)
+			go func() { checked <- sig.check() }()
+			select {
+			case err := <-checked:
+				require.ErrorIs(t, err, tt.err)
+				require.Equal(t, tt.err == nil, sig.IsTrusted())
+			case <-time.After(10 * time.Second):
+				require.Fail(t, "check() still waits for the file")
+			}
+		})
 	}
 }
 

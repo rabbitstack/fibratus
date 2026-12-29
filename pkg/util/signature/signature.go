@@ -506,8 +506,14 @@ func (s *Signature) check() error {
 		return ErrNilSignature
 	}
 
+	f, err := sys.OpenFile(s.Path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
 	// check if the signature is embedded in PE
-	signed, cert, err := parseSecurityDirectory(s.Path)
+	signed, cert, err := parseSecurityDirectory(f)
 	if err != nil {
 		return err
 	}
@@ -519,7 +525,7 @@ func (s *Signature) check() error {
 		if !sys.IsWintrustFound() {
 			return ErrWintrustUnavailable
 		}
-		return s.verifyFile()
+		return s.verifyFile(f)
 	}
 
 	if !sys.IsWintrustFound() {
@@ -529,7 +535,7 @@ func (s *Signature) check() error {
 	// maybe the signature is in the catalog?
 	catalog := sys.NewCatalog()
 	defer catalog.Close()
-	if err := catalog.Open(s.Path); err != nil {
+	if err := catalog.Open(f); err != nil {
 		return ErrNoSignature
 	}
 
