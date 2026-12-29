@@ -48,6 +48,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 // processEventType is the process event the shared tests use.
@@ -173,8 +174,23 @@ func TestProcessFieldEvaluatorsWindows(t *testing.T) {
 		PID: 1023,
 	}
 	runFieldTests(t, openProcess, []fieldTest{
+		{`ps.access.mask = '0x1400'`, true},
 		{`ps.access.mask.names in ('QUERY_INFORMATION', 'QUERY_LIMITED_INFORMATION')`, true},
 		{`ps.access.mask.names in ('ALL_ACCESS')`, false},
+		{`thread.access.mask = ''`, true},
+	})
+
+	openThread := &event.Event{
+		Type: event.OpenThread,
+		Params: event.ParamsOf(
+			event.NewParam(params.DesiredAccess, params.Flags32, params.U32(uint32(0x1fffff)), params.WithFlags(params.ThreadAccessRightFlags)),
+		),
+		PID: 1023,
+	}
+	runFieldTests(t, openThread, []fieldTest{
+		{`thread.access.mask = '0x1fffff'`, true},
+		{`thread.access.mask.names in ('ALL_ACCESS')`, true},
+		{`ps.access.mask = ''`, true},
 	})
 }
 
@@ -736,7 +752,7 @@ func TestRegistryFieldEvaluators(t *testing.T) {
 	evt.SetParam(params.RegPath, params.Str(`HKEY_LOCAL_MACHINE\SYSTEM\Setup\Pid`))
 	evt.SetParam(params.RegData, params.U32(uint32(10234)))
 	evt.SetParam(params.RegValue, params.Str("Pid"))
-	evt.SetParam(params.RegValueType, params.Str("DWORD"))
+	evt.SetParam(params.RegValueType, params.U32(registry.DWORD))
 	evt.SetParam(params.NTStatus, params.U32(0))
 	evt.SetParam(params.RegKCB, params.U64(uint64(18446666033449935464)))
 
@@ -745,7 +761,7 @@ func TestRegistryFieldEvaluators(t *testing.T) {
 		{`registry.path = 'HKEY_LOCAL_MACHINE\\SYSTEM\\Setup\\Pid'`, true},
 		{`registry.key.name icontains ('Setup', 'setup')`, true},
 		{`registry.value = 'Pid'`, true},
-		{`registry.value.type in ('DWORD', 'QWORD')`, true},
+		{`registry.value.type in ('REG_DWORD', 'REG_QWORD')`, true},
 		{`registry.data = '10234'`, true},
 		{`md5(registry.path) = 'eab870b2a516206575d2ffa2b98d8af5'`, true},
 	})
