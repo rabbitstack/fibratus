@@ -362,6 +362,7 @@ func (s *Symbolizer) processCallstack(e *event.Event) error {
 		opts := uint32(sys.SymUndname | sys.SymCaseInsensitive | sys.SymAutoPublics | sys.SymOmapFindNearest | sys.SymDeferredLoads)
 		err = s.r.Initialize(handle, opts)
 		if err != nil {
+			_ = windows.CloseHandle(handle)
 			s.pushFrames(addrs, e)
 			return ErrSymInitialize(pid)
 		}
@@ -503,6 +504,7 @@ func (s *Symbolizer) produceFrame(addr va.Address, e *event.Event) callstack.Fra
 		opts := uint32(sys.SymUndname | sys.SymCaseInsensitive | sys.SymAutoPublics | sys.SymOmapFindNearest | sys.SymDeferredLoads)
 		err = s.r.Initialize(handle, opts)
 		if err != nil {
+			_ = windows.CloseHandle(handle)
 			s.cacheSymbolUnbacked(pid, addr, &frame)
 			return frame
 		}
@@ -563,6 +565,7 @@ fallback:
 			opts := uint32(sys.SymUndname | sys.SymCaseInsensitive | sys.SymAutoPublics | sys.SymOmapFindNearest | sys.SymDeferredLoads)
 			err = s.r.Initialize(handle, opts)
 			if err != nil {
+				_ = windows.CloseHandle(handle)
 				return ""
 			}
 
