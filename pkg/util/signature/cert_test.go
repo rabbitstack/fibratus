@@ -435,12 +435,20 @@ func TestParseSecurityDirectoryLargeImage(t *testing.T) {
 func TestParseSecurityDirectoryFile(t *testing.T) {
 	signer := newIdentity(t, fullName("File Corp", "File Signer"), big.NewInt(88), nil)
 	table := winCert(signBlob(t, signer))
+	parse := func(path string) (bool, *sys.Cert, error) {
+		f, err := sys.OpenFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		return parseSecurityDirectory(f)
+	}
 
 	t.Run("signed file larger than 8MB", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "big.dll")
 		buildImage(spec{table: table, padTo: 12 << 20}).writeTo(t, path)
 
-		signed, cert, err := parseSecurityDirectory(path)
+		signed, cert, err := parse(path)
 		if err != nil || !signed {
 			t.Fatalf("got (%t, _, %v), want (true, _, nil)", signed, err)
 		}
@@ -451,16 +459,9 @@ func TestParseSecurityDirectoryFile(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "unsigned.dll")
 		buildImage(spec{}).writeTo(t, path)
 
-		signed, cert, err := parseSecurityDirectory(path)
+		signed, cert, err := parse(path)
 		if err != nil || signed || cert != nil {
 			t.Fatalf("got (%t, %v, %v), want (false, nil, nil)", signed, cert, err)
-		}
-	})
-
-	t.Run("missing file", func(t *testing.T) {
-		signed, cert, err := parseSecurityDirectory(filepath.Join(t.TempDir(), "nope.dll"))
-		if !errors.Is(err, os.ErrNotExist) || signed || cert != nil {
-			t.Fatalf("got (%t, %v, %v), want (false, nil, ErrNotExist)", signed, cert, err)
 		}
 	})
 
@@ -469,7 +470,7 @@ func TestParseSecurityDirectoryFile(t *testing.T) {
 		if err := os.WriteFile(path, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		signed, cert, err := parseSecurityDirectory(path)
+		signed, cert, err := parse(path)
 		if !errors.Is(err, errNotPE) || signed || cert != nil {
 			t.Fatalf("got (%t, %v, %v), want (false, nil, errNotPE)", signed, cert, err)
 		}

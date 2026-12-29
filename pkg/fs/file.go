@@ -773,7 +773,7 @@ func GetFileType(filename string, opts, status uint32) FileType {
 var queryVolumeCalls = expvar.NewInt("file.query.volume.info.calls")
 
 func getFileTypeFromVolumeInfo(filename string) FileType {
-	f, err := os.Open(filename)
+	f, err := sys.OpenFile(filename)
 	if err != nil {
 		return Other
 	}

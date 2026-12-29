@@ -21,6 +21,7 @@ package signature
 import (
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -285,10 +286,10 @@ func (s *Signature) HasCertificate() bool {
 // verifyFile performs a trust verification action on the PE file
 // by passing the inquiry to a trust provider that supports the action
 // identifier.
-func (s *Signature) verifyFile() error {
+func (s *Signature) verifyFile(f *os.File) error {
 	trust := sys.NewWintrustData(sys.WtdChoiceFile)
 	defer trust.Close()
-	status, err := trust.VerifyFile(s.Path)
+	status, err := trust.VerifyFile(f.Fd(), s.Path)
 	s.setStatus(status)
 	return err
 }
@@ -315,9 +316,15 @@ func (s *Signature) parseCertificate(skipEmbedded bool) (*sys.Cert, error) {
 		return nil, ErrNoSignature
 	}
 
+	f, err := sys.OpenFile(s.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
 	if !skipEmbedded {
 		// parse PE certificate
-		if _, cert, err := parseSecurityDirectory(s.Path); err == nil && cert != nil {
+		if _, cert, err := parseSecurityDirectory(f); err == nil && cert != nil {
 			return cert, nil
 		}
 	}
@@ -329,7 +336,7 @@ func (s *Signature) parseCertificate(skipEmbedded bool) (*sys.Cert, error) {
 	// parse catalog certificate
 	catalog := sys.NewCatalog()
 	defer catalog.Close()
-	if err := catalog.Open(s.Path); err != nil {
+	if err := catalog.Open(f); err != nil {
 		return nil, err
 	}
 	return catalog.ParseCertificate()

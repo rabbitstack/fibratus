@@ -58,8 +58,11 @@ func TestIsCatalogSigned(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.filename, func(t *testing.T) {
+			f, err := OpenFile(tt.filename)
+			require.NoError(t, err)
+			defer f.Close()
 			c := NewCatalog()
-			err := c.Open(tt.filename)
+			err = c.Open(f)
 			defer c.Close()
 			assert.Equal(t, tt.want, err == nil && c.IsCatalogSigned())
 			cert, err := c.ParseCertificate()

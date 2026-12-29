@@ -72,13 +72,7 @@ var errNotPE = errors.New("not a PE image")
 // The certificate table is placed at the very end of the image, so the file is
 // accessed with positioned reads. The cost is a few hundred bytes of headers plus
 // the signature blob regardless of the image size.
-func parseSecurityDirectory(path string) (bool, *sys.Cert, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return false, nil, err
-	}
-	defer f.Close()
-
+func parseSecurityDirectory(f *os.File) (bool, *sys.Cert, error) {
 	fi, err := f.Stat()
 	if err != nil {
 		return false, nil, err
