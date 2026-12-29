@@ -288,6 +288,18 @@ func TestNew(t *testing.T) {
 	})
 }
 
+// Stopping a session fails if somebody else already did.
+func TestCloseWithoutSessions(t *testing.T) {
+	if windows.GetCurrentProcessToken().IsElevated() {
+		t.Skip("stops the sessions of a running sensor")
+	}
+	p := newTestProbe(t, testConfig(), new(ps.SnapshotterMock))
+	p.wg.Go(p.pipeline.Start)
+	require.Error(t, p.Close())
+	require.Error(t, p.ctx.Err())
+	assert.Nil(t, p.pipeline.Acquire(pipeline.SourceKernel))
+}
+
 func TestPipelineLagFollowsFlushTimer(t *testing.T) {
 	var tests = []struct {
 		flush time.Duration

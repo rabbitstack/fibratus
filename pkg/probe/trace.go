@@ -148,6 +148,9 @@ func (t *Trace[T]) Run(wg *sync.WaitGroup, errs chan error) error {
 // records the session still had buffered when it was stopped.
 const shutdownWait = 5 * time.Second
 
+// errStillProcessing signals a callback that didn't return within shutdownWait.
+var errStillProcessing = errors.New("processing did not stop")
+
 // Shutdown marks the trace terminated, then flushes, closes, and stops the
 // tracing session. All three operations are attempted and their errors are joined.
 // It returns after the processing goroutine has exited, so no record is published
@@ -161,7 +164,7 @@ func (t *Trace[T]) Shutdown() error {
 		select {
 		case <-t.done:
 		case <-time.After(shutdownWait):
-			err = errors.Join(err, fmt.Errorf("trace [%s] processing did not stop within %s", t.Trace.Name(), shutdownWait))
+			err = errors.Join(err, fmt.Errorf("trace [%s] %w within %s", t.Trace.Name(), errStillProcessing, shutdownWait))
 		}
 	}
 	return err
