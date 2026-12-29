@@ -1251,7 +1251,7 @@ func TestProbeWin32kEvents(t *testing.T) {
 				_, _, _ = procGetAsyncKeyState.Call(unassignedKey)
 			},
 			match: func(e *event.Event) bool {
-				return e.Type == event.GetAsyncKeyState && e.CurrentPid() &&
+				return e.Type == event.GetAsyncKeyState && e.CurrentPid() && e.Tid == 0 &&
 					e.Params.GetUint32ByName(params.KeyStateBackgroundCalls) > 1
 			},
 		},

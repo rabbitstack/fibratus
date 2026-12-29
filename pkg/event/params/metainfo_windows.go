@@ -1016,7 +1016,8 @@ var SetWindowsHookDescriptor = []ParamInfo{
 }
 
 // GetAsyncKeyStateDescriptor is the parameters schema for the key state events. The callstack
-// is not collected because it may belong to a process other than the one that polls the key state.
+// is not collected because it belongs to the thread that handles the key press, not to the one
+// that polls the key state.
 var GetAsyncKeyStateDescriptor = []ParamInfo{
 	{Name: ProcessID, Type: PID, WireFormat: WireU32},
 	{Name: KeyStateElapsed, Type: Uint32, WireFormat: WireU32},
