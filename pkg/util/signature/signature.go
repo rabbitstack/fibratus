@@ -37,6 +37,10 @@ import (
 // requestQueueSize is the signature request input channel size
 const requestQueueSize = 2048
 
+// urgentQueueSize bounds the requests of callers that wait for the result.
+// There is one such caller per event handler or consumer.
+const urgentQueueSize = 64
+
 // maxInlineChecks bounds the number of signature checks that can run
 // concurrently on caller goroutines when the request queue is saturated.
 const maxInlineChecks = 2
@@ -134,6 +138,7 @@ type Signatures struct {
 	signatures map[string][]signature
 
 	requests chan Request
+	urgent   chan Request // somebody waits for the result
 	certs    chan Request
 
 	mux    sync.RWMutex
@@ -178,6 +183,7 @@ func newSignatures() *Signatures {
 		signatures: make(map[string][]signature, 512),
 		purger:     time.NewTicker(time.Minute),
 		requests:   make(chan Request, requestQueueSize),
+		urgent:     make(chan Request, urgentQueueSize),
 		certs:      make(chan Request, requestQueueSize),
 		inline:     make(chan struct{}, maxInlineChecks),
 		stop:       make(chan struct{}),
@@ -225,7 +231,7 @@ func (s *Signatures) DoRequest(key Key) *Signature {
 
 	ch := make(chan *Signature, 1)
 	select {
-	case s.requests <- Request{Key: key, Response: ch}:
+	case s.urgent <- Request{Key: key, Response: ch}:
 	default:
 		// queue full: fall back to inline check rather than
 		// dropping a decision that has a security consequence.
@@ -403,7 +409,17 @@ func (s *Signatures) runWorker() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	for {
+		// The rule engine holds up all events while it waits. Its requests
+		// overtake the modules that are checked in advance.
 		select {
+		case req := <-s.urgent:
+			s.processRequest(req)
+			continue
+		default:
+		}
+		select {
+		case req := <-s.urgent:
+			s.processRequest(req)
 		case req := <-s.requests:
 			s.processRequest(req)
 		case req := <-s.certs:
