@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rabbitstack/fibratus/pkg/callstack"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -127,6 +128,27 @@ func TestMarshalJSONProcess(t *testing.T) {
 			assert.JSONEq(t, tt.want, string(decoded.PS))
 		})
 	}
+}
+
+func TestMarshalJSONCallstack(t *testing.T) {
+	var decoded struct {
+		Callstack json.RawMessage `json:"callstack"`
+	}
+	evt := &Event{Type: Connect}
+	require.NoError(t, json.Unmarshal(evt.MarshalJSON(), &decoded))
+	assert.Empty(t, decoded.Callstack)
+
+	evt.Callstack = callstack.Callstack{
+		{Addr: 0x7f0000500000, Module: callstack.Unknown, Symbol: callstack.Unknown},
+		{Addr: 0x400100, Module: "/usr/bin/app", Symbol: callstack.Unknown, Protection: "RX", Guessed: true},
+		{Addr: 0x7f0000100017, Module: "/usr/lib/libc.so.6", Symbol: "connect", Offset: 23, Protection: "RX"},
+	}
+	require.NoError(t, json.Unmarshal(evt.MarshalJSON(), &decoded))
+	assert.JSONEq(t, `[
+		{"address": "7f0000100017", "module": "/usr/lib/libc.so.6", "symbol": "connect", "offset": 23, "protection": "RX"},
+		{"address": "400100", "module": "/usr/bin/app", "protection": "RX", "is_guessed": true},
+		{"address": "7f0000500000"}
+	]`, string(decoded.Callstack))
 }
 
 func BenchmarkMarshalJSON(b *testing.B) {

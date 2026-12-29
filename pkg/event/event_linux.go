@@ -51,6 +51,9 @@ func (e *Event) Parse(rec *ebpf.EventRecord, dec *ParamDecoder, clock *ebpf.Cloc
 	if err := dec.Decode(rec, e); err != nil {
 		return fmt.Errorf("decoding %s: %w", typ, err)
 	}
+	if err := decodeCallstack(rec, e); err != nil {
+		return fmt.Errorf("decoding the callstack of %s: %w", typ, err)
+	}
 	return nil
 }
 

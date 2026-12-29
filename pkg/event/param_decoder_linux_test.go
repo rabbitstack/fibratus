@@ -658,8 +658,9 @@ func FuzzParse(f *testing.F) {
 	f.Add(newRecord(Mprotect, unix.SYS_MPROTECT, 0, "", uint64(4096), uint64(4096), uint32(5), int32(-1)).Encode())
 	f.Add(newRecord(Capset, unix.SYS_CAPSET, 0, uint64(1), uint64(math.MaxUint64), uint64(0)).Encode())
 	f.Add(newRecord(BPF, unix.SYS_BPF, 7, uint32(5), uint32(2), "prog", uint32(0), "").Encode())
+	f.Add(mprotectRecord().Encode())
 	clock := ebpf.NewClock()
-	f.Fuzz(func(_ *testing.T, b []byte) {
+	f.Fuzz(func(t *testing.T, b []byte) {
 		var rec ebpf.EventRecord
 		if rec.Decode(b) != nil {
 			return
@@ -668,6 +669,8 @@ func FuzzParse(f *testing.F) {
 		if evt.Parse(&rec, &ParamDecoder{}, clock) == nil {
 			_ = evt.Params.String()
 			_ = evt.MarshalJSON()
+			_ = evt.Callstack.String()
+			assert.LessOrEqual(t, evt.Callstack.Depth(), ebpf.MaxFrames)
 		}
 	})
 }
@@ -677,6 +680,8 @@ func BenchmarkParse(b *testing.B) {
 		"execve": execveRecord(),
 		"openat": openatRecord(),
 		"kill":   newRecord(Kill, unix.SYS_KILL, 0, int32(1), int32(9)),
+
+		"mprotect with a callstack": mprotectRecord(),
 	}
 	for name, r := range records {
 		b.Run(name, func(b *testing.B) {

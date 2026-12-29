@@ -44,7 +44,7 @@ var ErrShortBuffer = errors.New("event buffer too short")
 type Cursor struct {
 	r    *ebpf.EventRecord
 	off  uint16
-	size uint16 // total length of the record
+	size uint16 // where the cursor has to stop, which is the end of the record or of a part
 	err  error
 
 	family uint16 // address family of the current socket
@@ -144,6 +144,10 @@ func (c *Cursor) Str() string {
 		return ""
 	}
 	s, next := c.r.ReadString(c.off)
+	if next > c.size {
+		c.fail()
+		return ""
+	}
 	c.off = next
 	return s
 }

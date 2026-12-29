@@ -51,6 +51,10 @@ func (f *Formatter) Format(evt *Event) []byte {
 		}
 	}
 
+	if !evt.Callstack.IsEmpty() {
+		values[cstack] = evt.Callstack.String()
+	}
+
 	if f.expandParamsDot {
 		for _, par := range evt.Params.WithoutNulls() {
 			values[".Params."+caser.String(par.Name())] = par.String()

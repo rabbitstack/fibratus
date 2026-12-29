@@ -414,6 +414,10 @@ func (t Type) String() string { return table[t].Name }
 // OnlyState determines whether the event type is solely used for state management.
 func (t Type) OnlyState() bool { return table[t].Flags&OnlyState != 0 }
 
+// HasCallstack determines whether the events of the type can have a callstack. It is up
+// to the provider, so there is no type that is known to lack it.
+func (t Type) HasCallstack() bool { return true }
+
 // StateSnapshot indicates if this type represents a rundown event that seeds the state.
 func (t Type) StateSnapshot() bool { return table[t].Flags&StateSnapshot != 0 }
 

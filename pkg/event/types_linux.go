@@ -43,6 +43,8 @@ const (
 const (
 	// OnlyState determines if the event type is only used for state management.
 	OnlyState InfoFlags = 1 << iota
+	// HasCallstack determines if the programs are able to collect the callstack.
+	HasCallstack
 )
 
 // Type identifies a Linux event type. Most events are named after a syscall and go
@@ -119,6 +121,9 @@ func (t Type) String() string {
 
 // OnlyState determines whether the event type is solely used for state management.
 func (t Type) OnlyState() bool { return t < MaxEvent && table[t].Flags&OnlyState != 0 }
+
+// HasCallstack determines whether the events of the type can have a callstack.
+func (t Type) HasCallstack() bool { return t < MaxEvent && table[t].Flags&HasCallstack != 0 }
 
 func (t Type) color() string {
 	return colorizer.SpanBold(colorizer.White, t.String())

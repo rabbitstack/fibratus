@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rabbitstack/fibratus/pkg/callstack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -39,4 +40,9 @@ func TestFormatter(t *testing.T) {
 		Type:      Execve,
 	}
 	assert.Equal(t, "execve pid=42 tid=43", string(formatter.Format(event)))
+
+	formatter, err = NewFormatter("{{.Type}} {{.Callstack}}")
+	require.NoError(t, err)
+	event.Callstack = callstack.Callstack{{Addr: 0x10, Module: "/usr/bin/app", Symbol: "main", Offset: 5}}
+	assert.Equal(t, "execve 0x10 /usr/bin/app!main+0x5", string(formatter.Format(event)))
 }

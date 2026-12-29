@@ -23,8 +23,10 @@ package event
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
+	"github.com/rabbitstack/fibratus/pkg/callstack"
 	capver "github.com/rabbitstack/fibratus/pkg/cap/version"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
@@ -36,7 +38,7 @@ var SerializeEnvs bool
 
 // MarshalJSON serializes the event to JSON. The payload has the same shape as
 // on Windows: event header fields, typed parameters, tags and, when
-// available, a summary of the process state.
+// available, a summary of the process state. The callstack comes on top.
 func (e *Event) MarshalJSON() []byte {
 	if e == nil {
 		return []byte{}
@@ -87,6 +89,7 @@ func (e *Event) MarshalJSON() []byte {
 		Params      map[string]any  `json:"params"`
 		Tags        Tags            `json:"tags"`
 		PS          *processSummary `json:"ps,omitempty"`
+		Callstack   []frameSummary  `json:"callstack,omitempty"`
 	}{
 		Num:         e.Num,
 		PID:         e.PID,
@@ -99,6 +102,7 @@ func (e *Event) MarshalJSON() []byte {
 		Timestamp:   e.Time().Format(time.RFC3339Nano),
 		Params:      pars,
 		Tags:        tags,
+		Callstack:   summarizeCallstack(e.Callstack),
 	}
 	if e.PS != nil {
 		payload.PS = &processSummary{
@@ -141,6 +145,35 @@ type processSummary struct {
 	Stdin         pstypes.StreamInfo `json:"stdin,omitzero"`
 	Stdout        pstypes.StreamInfo `json:"stdout,omitzero"`
 	Stderr        pstypes.StreamInfo `json:"stderr,omitzero"`
+}
+
+// frameSummary is a frame of the callstack in the JSON payload. A module or a symbol that is
+// unknown is left out.
+type frameSummary struct {
+	Address    string `json:"address"`
+	Module     string `json:"module,omitempty"`
+	Symbol     string `json:"symbol,omitempty"`
+	Offset     uint64 `json:"offset,omitempty"`
+	Protection string `json:"protection,omitempty"`
+	IsGuessed  bool   `json:"is_guessed,omitempty"`
+}
+
+// summarizeCallstack returns the frames beginning with the innermost one, like the alerts.
+func summarizeCallstack(s callstack.Callstack) []frameSummary {
+	known := func(name string) string {
+		if name == callstack.Unknown {
+			return ""
+		}
+		return name
+	}
+	frames := make([]frameSummary, 0, len(s))
+	for _, f := range slices.Backward(s) {
+		frames = append(frames, frameSummary{
+			Address: f.Addr.String(), Module: known(f.Module), Symbol: known(f.Symbol), Offset: f.Offset,
+			Protection: f.Protection, IsGuessed: f.Guessed,
+		})
+	}
+	return frames
 }
 
 // UnmarshalRaw recovers an event from a capture buffer.
