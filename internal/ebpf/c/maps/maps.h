@@ -40,8 +40,7 @@ u64 last_wakeup __weak;
 static __always_inline bool is_state_event(enum event_type type)
 {
   return type == EVT_CLONE || type == EVT_EXECVE || type == EVT_EXIT
-         || type == EVT_EXIT_THREAD || type == EVT_CHDIR
-         || type == EVT_MAPPING;
+         || type == EVT_EXIT_THREAD || type == EVT_CHDIR;
 }
 
 /*

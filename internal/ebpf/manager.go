@@ -22,7 +22,6 @@ package ebpf
 
 import (
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -380,9 +379,9 @@ func (m *Manager) RunProgram(id ProbeIdentificationPair) error {
 
 // RunIterator runs an iterator probe on the calling goroutine and hands the
 // records it writes to the handler. They don't pass through the ring buffers.
-// An error returned by the handler ends the run, and so does the context. The
-// iterator must be attached and its runs are serialized.
-func (m *Manager) RunIterator(ctx context.Context, id ProbeIdentificationPair, handler EventRecordHandler) error {
+// An error returned by the handler ends the run. The iterator must be attached
+// and its runs are serialized.
+func (m *Manager) RunIterator(id ProbeIdentificationPair, handler EventRecordHandler) error {
 	p, err := m.GetProbe(id)
 	if err != nil {
 		return err
@@ -399,7 +398,7 @@ func (m *Manager) RunIterator(ctx context.Context, id ProbeIdentificationPair, h
 		return err
 	}
 
-	return errors.Join(readRecords(ctx, r, handler), r.Close())
+	return errors.Join(readRecords(r, handler), r.Close())
 }
 
 // GetProbe returns the probe with the given identification pair.

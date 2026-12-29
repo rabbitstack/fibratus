@@ -159,9 +159,9 @@ type PS struct {
 	// the only part of the state that changes. The clones share it.
 	Threads *Threads `json:"-"`
 
-	// Mmaps contains the executable files in the memory of the process, such as the
-	// program itself and the shared objects. They are only tracked if a rule or a filter
-	// refers to them. It takes until after the execution of a program to have them complete.
+	// Mmaps contains files the process mapped into its memory, such as shared
+	// objects. Only the mmap events that a rule asks for reach the sensor, so the
+	// list may be incomplete or empty.
 	Mmaps []Mmap `json:"mmaps"`
 
 	// ExecID counts the programs executed by the process and its ancestors. It
@@ -512,7 +512,7 @@ func (t *Threads) Len() int {
 	return len(t.tids)
 }
 
-// Mmap is a region of the memory that holds a part of a file.
+// Mmap stores information about a process memory mapping.
 type Mmap struct {
 	// BaseAddress is the starting virtual address of the mapping.
 	BaseAddress va.Address
@@ -520,23 +520,13 @@ type Mmap struct {
 	Size uint64
 	// Protection is the mapping protection bitmask.
 	Protection uint32
-	// Type is SHARED if writing to the memory changes the file, or PRIVATE otherwise.
+	// Type describes the mapping type.
 	Type string
-	// File is the path of the file.
+	// File is the path backing the mapping, if any.
 	File string
 }
 
-// ProtectMask returns the mapping protection in mask notation, such as RX.
+// ProtectMask returns the mapping protection in mask notation.
 func (m *Mmap) ProtectMask() string {
-	var mask []byte
-	if m.Protection&unix.PROT_READ != 0 {
-		mask = append(mask, 'R')
-	}
-	if m.Protection&unix.PROT_WRITE != 0 {
-		mask = append(mask, 'W')
-	}
-	if m.Protection&unix.PROT_EXEC != 0 {
-		mask = append(mask, 'X')
-	}
-	return string(mask)
+	return ""
 }

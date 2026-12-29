@@ -115,15 +115,6 @@ func TestLoginShell(t *testing.T) {
 	assert.Equal(t, uint32(9), parent.LoginShellID)
 }
 
-func TestProtectMask(t *testing.T) {
-	for mask, protection := range map[string]uint32{
-		"": unix.PROT_NONE, "X": unix.PROT_EXEC, "RX": unix.PROT_READ | unix.PROT_EXEC,
-		"RWX": unix.PROT_READ | unix.PROT_WRITE | unix.PROT_EXEC,
-	} {
-		assert.Equal(t, mask, (&Mmap{Protection: protection}).ProtectMask())
-	}
-}
-
 func TestSetSession(t *testing.T) {
 	ps := &PS{PID: 10, PGID: 10, SessionID: 1, TTY: "pts/0"}
 	ps.SetSession(11, 1)

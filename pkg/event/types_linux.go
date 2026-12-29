@@ -38,8 +38,6 @@ const (
 	SchedTracepoint
 	// CgroupHook identifies events from the network hooks of the control groups.
 	CgroupHook
-	// FunctionHook identifies events from the hooks of kernel functions.
-	FunctionHook
 )
 
 const (
@@ -103,12 +101,9 @@ const (
 	// DNSLookup is not tied to a syscall, because there are many ways to send and
 	// receive the messages.
 	DNSLookup Type = 1024
-	// Mapping tells what a region of the memory holds from now on. Many syscalls can change
-	// that, and the kernel does so on its own when a program is executed.
-	Mapping Type = 1025
 
 	// MaxEvent exceeds the numbers of all events.
-	MaxEvent Type = 1026
+	MaxEvent Type = 1025
 )
 
 // IsKnown reports whether there is an event of this type.

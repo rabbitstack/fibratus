@@ -36,9 +36,7 @@ import (
 	"github.com/rabbitstack/fibratus/internal/ebpf/bytecode"
 	"github.com/rabbitstack/fibratus/internal/ebpf/kernel"
 	"github.com/rabbitstack/fibratus/internal/ebpf/probes"
-	"github.com/rabbitstack/fibratus/pkg/compiler/fields"
 	"github.com/rabbitstack/fibratus/pkg/config"
-	"github.com/rabbitstack/fibratus/pkg/eval"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/filter"
@@ -70,9 +68,6 @@ const (
 	// resyncInterval is the shortest time between two scans of the running
 	// processes that repair the state after records were lost.
 	resyncInterval = 30 * time.Second
-	// mmapScanTimeout bounds the search for memory mappings. A process whose main thread
-	// has exited is searched once per thread, each of which can have thousands of them.
-	mmapScanTimeout = 3 * time.Second
 )
 
 // Probe is the Linux event producer. It consumes the records emitted by the
@@ -109,8 +104,6 @@ type Probe struct {
 	// consumers.
 	enabledEventTypes atomic.Pointer[[event.MaxEvent]bool]
 
-	// filter is the one given on the command line, if any
-	filter filter.Filter
 	// enableMu makes sure that the last rule set wins if several are applied
 	enableMu sync.Mutex
 	// approvers are the ones in effect. There are none without a rule set.
@@ -118,9 +111,6 @@ type Probe struct {
 	// dnsCgroup is the control group whose DNS lookups are observed. It is empty if
 	// there are no DNS events.
 	dnsCgroup string
-	// tracksMmaps tells that the process state is meant to include the memory mappings, and
-	// scannedMmaps that the last scan did.
-	tracksMmaps, scannedMmaps atomic.Bool
 
 	wg         sync.WaitGroup
 	ctx        context.Context
@@ -232,17 +222,6 @@ func findCgroup() string {
 	return cgroup.Path
 }
 
-// SetFilter keeps the events that the filter doesn't match from the consumers and from the
-// handlers that are added afterwards. It must be called before the probe is started.
-func (p *Probe) SetFilter(f filter.Filter) error {
-	p.filter = f
-	p.AddEventHandler(filter.NewEvalEventHandler(f))
-	if err := p.enableEvents(); !errors.Is(err, ebpf.ErrNotInitialized) {
-		return err
-	}
-	return nil
-}
-
 // ApplyRuleSet narrows the events down to the ones the rules can match. If the probe
 // is running, the programs that the rules start or stop to need are attached and
 // detached. Otherwise, the rule set takes effect when the probe starts. If it can't be
@@ -281,16 +260,8 @@ func (p *Probe) enableEvents() error {
 		events[uint16(t)] = kernelApprovers(approvers, t)
 	}
 	p.enabledEventTypes.Store(enabled)
-	tracksMmaps := p.wantsMmaps(rs)
-	if tracksMmaps {
-		events[uint16(event.Mapping)] = nil
-	}
 	if err := probes.Enable(p.manager, events); err != nil {
 		return err
-	}
-	if p.tracksMmaps.Swap(tracksMmaps) != tracksMmaps {
-		// it takes a scan to find the ones that already exist, or to get rid of them
-		p.missed.Store(true)
 	}
 	p.approvers.Store(&approvers)
 	if rs != nil {
@@ -300,17 +271,6 @@ func (p *Probe) enableEvents() error {
 		log.Warnf("rules refer to events that aren't collected: %s", missing)
 	}
 	return nil
-}
-
-// wantsMmaps reports whether the process state has to include the memory mappings. That is
-// the case if a rule or the filter refers to them. Nobody else gets to see them.
-func (p *Probe) wantsMmaps(rs *rules.RuleSet) bool {
-	if slices.Contains(rs.ListFields(), string(fields.PsMmaps)) {
-		return true
-	}
-	return p.filter != nil && slices.ContainsFunc(p.filter.Program().GetFields(), func(f eval.Field) bool {
-		return f.Name == fields.PsMmaps
-	})
 }
 
 // enabledTypes returns the types of the events that are delivered to the handlers
@@ -504,7 +464,7 @@ func (p *Probe) runProgram(id ebpf.ProbeIdentificationPair) bool {
 
 // verifyHooks makes sure that the last self-test has run. The programs stay attached when
 // the kernel stops running them, so nothing else tells that events are missing. The
-// tracepoints aren't affected, so the process state only loses track of the mappings.
+// tracepoints aren't affected, and neither is most of the process state.
 func (p *Probe) verifyHooks(selfTests uint64) {
 	silent := selfTests == p.selfTests
 	p.selfTests = selfTests
@@ -517,7 +477,6 @@ func (p *Probe) verifyHooks(selfTests uint64) {
 	p.hooksSilent = silent
 	if !silent {
 		log.Info("the kernel runs the programs attached to its functions again")
-		p.missed.Store(true)
 		return
 	}
 	// this is the switch for all of them
@@ -545,21 +504,9 @@ func (p *Probe) sampleStats() (ebpf.Stats, error) {
 // events are being processed.
 func (p *Probe) scan() (*ps.Scan, error) {
 	scan := ps.NewScan(p.mapper)
-	scan.Start, scan.HasMmaps = p.clock.Now(), p.tracksMmaps.Load()
-	if p.scannedMmaps.Swap(scan.HasMmaps) != scan.HasMmaps {
-		// The processes created during the scan inherit what is known about their parents
-		// so far. It takes another one to find out about them.
-		p.missed.Store(true)
-	}
-	if err := p.manager.RunIterator(p.ctx, probes.TaskIterator, scan.Add); err != nil {
+	scan.Start = p.clock.Now()
+	if err := p.manager.RunIterator(probes.TaskIterator, scan.Add); err != nil {
 		return nil, err
-	}
-	if scan.HasMmaps {
-		ctx, cancel := context.WithTimeout(p.ctx, mmapScanTimeout)
-		defer cancel()
-		if err := p.manager.RunIterator(ctx, probes.MmapIterator, scan.AddMmap); err != nil {
-			p.report(fmt.Errorf("the memory mappings of some processes are unknown: %w", err))
-		}
 	}
 	scan.End = p.clock.Now()
 	scan.Complete = kernel.InInitialPIDNamespace()
@@ -574,7 +521,7 @@ func (p *Probe) localPID(pid uint32, startBootTime uint64) (uint32, error) {
 		return pid, nil
 	}
 	var local uint32
-	err := p.manager.RunIterator(p.ctx, probes.TaskIterator, func(rec *ebpf.EventRecord) error {
+	err := p.manager.RunIterator(probes.TaskIterator, func(rec *ebpf.EventRecord) error {
 		if rec.Header.PID == pid && rec.Task.StartBootTime == startBootTime {
 			local = uint32(rec.Header.Ret)
 		}
@@ -721,8 +668,17 @@ func (p *Probe) handleEvent(evt *event.Event) bool {
 		evt.PS = p.currentProcess(evt).Clone()
 		evt.PS.SetCwd(evt.GetParamAsString(params.FilePath), p.clock.BootTime(evt.Timestamp))
 		p.psnap.Put(evt.PS)
-	case event.Mapping:
-		evt.PS = p.psnap.SetMmap(p.currentProcess(evt), p.mapper.Mmap(evt), p.clock.BootTime(evt.Timestamp))
+	case event.Mmap:
+		evt.PS = p.currentProcess(evt)
+		if evt.IsMapFile() {
+			evt.PS = p.psnap.AddMmap(evt.PS, p.mapper.Mmap(evt))
+		}
+	case event.Munmap:
+		evt.PS = p.currentProcess(evt)
+		if evt.IsUnmap() {
+			addr, size := evt.GetParamAsUint64(params.MemBaseAddress), evt.GetParamAsUint64(params.MemRegionSize)
+			evt.PS = p.psnap.RemoveMmaps(evt.PS, addr, size)
+		}
 	case event.DNSLookup:
 		// A lookup is reported after the fact, so it tells nothing about the present. The
 		// process may have exited or changed its credentials in the meantime.

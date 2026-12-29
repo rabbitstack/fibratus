@@ -62,7 +62,6 @@ func All() []*ebpf.Probe {
 		dispatcherProbes(),
 		iteratorProbes(),
 		selfTestProbes(),
-		mappingProbes(), // a program maps its files as soon as its execution was reported
 		acceptProbes(),
 		bindProbes(),
 		bpfProbes(),
@@ -112,7 +111,6 @@ func All() []*ebpf.Probe {
 // types are the numbers of the syscalls the events are named after.
 var selectors = map[uint16]func() []ebpf.ProbesSelector{
 	DNS:                        dnsSelectors,
-	Mapping:                    mappingSelectors,
 	unix.SYS_ACCEPT:            acceptSelectors,
 	unix.SYS_BIND:              bindSelectors,
 	unix.SYS_BPF:               bpfSelectors,

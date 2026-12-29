@@ -21,7 +21,6 @@
 package probe
 
 import (
-	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -46,7 +45,6 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/config"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
-	"github.com/rabbitstack/fibratus/pkg/filter"
 	"github.com/rabbitstack/fibratus/pkg/health"
 	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
@@ -165,16 +163,8 @@ func applyRules(t *testing.T, p *Probe, conditions ...string) {
 	require.NoError(t, p.ApplyRuleSet(newRuleSet(t, conditions...)))
 }
 
-func newFilter(t *testing.T, expr string) filter.Filter {
-	t.Helper()
-	f, err := filter.New(expr)
-	require.NoError(t, err)
-	return f
-}
-
 // startProbe loads the programs into the kernel and starts the probe, which delivers
-// the events to the collector. Without rules, it does so with all events, and the process
-// state includes the memory mappings.
+// the events to the collector. The rules are optional.
 func startProbe(t *testing.T, cfg *config.Config, rules ...string) (*Probe, *eventCollector) {
 	t.Helper()
 	if os.Geteuid() != 0 {
@@ -189,9 +179,6 @@ func startProbe(t *testing.T, cfg *config.Config, rules ...string) (*Probe, *eve
 		applyRules(t, p, rules...)
 	}
 	require.NoError(t, p.Init())
-	if rules == nil {
-		require.NoError(t, p.SetFilter(newFilter(t, "evt.name != '' or foreach(ps._mmaps, $m, $m.size > 0)")))
-	}
 	require.NoError(t, p.Start())
 	t.Cleanup(func() { assert.NoError(t, p.Close()) })
 	return p, collector
@@ -212,17 +199,24 @@ func pidOf(evt *event.Event) int {
 // scan returns the running processes the way the kernel sees them.
 func scan(t *testing.T, p *Probe) map[uint32]*pstypes.PS {
 	t.Helper()
-	scan, err := p.scan()
-	require.NoError(t, err)
-	psnap := ps.NewSnapshotter()
-	psnap.Merge(scan)
-	return known(psnap)
+	procs := make(map[uint32]*pstypes.PS)
+	require.NoError(t, p.manager.RunIterator(probes.TaskIterator, func(rec *ebpf.EventRecord) error {
+		if rec.Header.Type != ebpf.RecordProcess {
+			return nil
+		}
+		proc, err := p.mapper.Proc(rec)
+		if err == nil {
+			procs[proc.PID] = proc
+		}
+		return err
+	}))
+	return procs
 }
 
 // scanFor returns the running process the test knows by the given identifier.
 func scanFor(t *testing.T, p *Probe, pid int) (proc *pstypes.PS) {
 	t.Helper()
-	require.NoError(t, p.manager.RunIterator(t.Context(), probes.TaskIterator, func(rec *ebpf.EventRecord) (err error) {
+	require.NoError(t, p.manager.RunIterator(probes.TaskIterator, func(rec *ebpf.EventRecord) (err error) {
 		if rec.Header.Type == ebpf.RecordProcess && rec.Header.Ret == int64(pid) {
 			proc, err = p.mapper.Proc(rec)
 		}
@@ -242,11 +236,11 @@ func find(t *testing.T, p *Probe, pid int) *pstypes.PS {
 
 // known returns the state of all processes. There are not that many PIDs, so it simply
 // tries them all.
-func known(psnap ps.Snapshotter) map[uint32]*pstypes.PS {
+func known(p *Probe) map[uint32]*pstypes.PS {
 	const maxPID = 1 << 22
 	procs := make(map[uint32]*pstypes.PS)
 	for pid := range uint32(maxPID) {
-		if proc, ok := psnap.Find(pid); ok {
+		if proc, ok := p.psnap.Find(pid); ok {
 			procs[pid] = proc
 		}
 	}
@@ -436,8 +430,6 @@ func TestProbeAllEvents(t *testing.T) {
 		{"lookups", testLookups},
 		{"memory and process control", testMemoryAndControlEvents},
 		{"memory protection", testMemoryProtection},
-		{"executable files in memory", testMmaps},
-		{"executable file that isn't cached", testMmapsOfUncachedFile},
 		{"files of an overlay", testOverlay},
 		{"users and groups", testUsersAndGroups},
 		{"process groups and sessions", testSessions},
@@ -482,7 +474,6 @@ func testRunningProcess(t *testing.T, p *Probe, pid int) {
 		assert.Equal(t, os.DevNull, stream.Path)
 	}
 	assert.Equal(t, "root", proc.Username)
-	assert.Equal(t, executableFilesOf(t, pid, pid), mapsOf(proc))
 	assert.WithinDuration(t, time.Now(), proc.StartTime, time.Hour)
 	require.NotNil(t, proc.Parent, "parent is not linked")
 	assert.Equal(t, kernel.SensorPID(), proc.Parent.PID)
@@ -1318,6 +1309,7 @@ syscall(11, 1, 4096)
 `, path)
 
 	var got []string
+	mapped := make(map[event.Type]bool)
 	for _, evt := range eventsOf(t, c, pid, event.Mprotect, event.Munmap) {
 		// the interpreter manages memory of its own
 		if addr := evt.Params.GetUint64ByName(params.MemBaseAddress); addr != 1 && (addr < first-4096 || addr > second) {
@@ -1326,6 +1318,7 @@ syscall(11, 1, 4096)
 		s := describe(evt, params.FilePath, params.MemBaseAddress, params.MemRegionSize, params.MemProtect, params.OldProtect,
 			params.Retval, params.SyscallID)
 		got = append(got, strings.ReplaceAll(s, dir, ""))
+		mapped[evt.Type] = slices.ContainsFunc(evt.PS.Mmaps, func(m pstypes.Mmap) bool { return m.File == path })
 	}
 	assert.Equal(t, []string{
 		"mprotect /mapped 10000000000 4096 PROT_READ|PROT_EXEC PROT_READ 0 10",
@@ -1337,202 +1330,7 @@ syscall(11, 1, 4096)
 		"munmap 10000000000 4097 0 11",
 		"munmap 1 4096 -22 11",
 	}, got)
-}
-
-// executableFiles returns the lines of /proc/<pid>/maps that belong to an executable file,
-// without the columns that the process state doesn't keep.
-func executableFiles(maps string) []string {
-	files := []string{}
-	for line := range strings.Lines(maps) {
-		// address, protection, offset, device, inode, path
-		if col := strings.Fields(line); len(col) > 5 && col[1][2] == 'x' && col[5][0] == '/' {
-			files = append(files, col[0]+" "+col[1]+" "+strings.TrimPrefix(col[5], "/"))
-		}
-	}
-	return files
-}
-
-// executableFilesOf does the same for the process that has a thread with the identifier.
-func executableFilesOf(t *testing.T, pid, tid int) []string {
-	t.Helper()
-	maps, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/maps", pid, tid))
-	require.NoError(t, err)
-	files := executableFiles(string(maps))
-	require.NotEmpty(t, files)
-	return files
-}
-
-// mapsOf renders the mappings of the process state in the same way.
-func mapsOf(proc *pstypes.PS) []string {
-	mmaps := slices.Clone(proc.Mmaps)
-	slices.SortFunc(mmaps, func(a, b pstypes.Mmap) int { return cmp.Compare(a.BaseAddress, b.BaseAddress) })
-	files := []string{}
-	for _, m := range mmaps {
-		protection := []byte("rwxs")
-		for i, bit := range []uint32{unix.PROT_READ, unix.PROT_WRITE, unix.PROT_EXEC} {
-			if m.Protection&bit == 0 {
-				protection[i] = '-'
-			}
-		}
-		if m.Type == "PRIVATE" {
-			protection[3] = 'p'
-		}
-		start := m.BaseAddress.Uint64()
-		files = append(files, fmt.Sprintf("%08x-%08x %s %s", start, start+m.Size, protection, strings.TrimPrefix(m.File, "/")))
-	}
-	return files
-}
-
-// Whatever a process does with its memory, the state agrees with the kernel afterwards. The
-// script saves what the kernel tells ahead of every kill event.
-func testMmaps(t *testing.T, _ *Probe, c *eventCollector) {
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	one, two, out := filepath.Join(dir, "one"), filepath.Join(dir, "two"), filepath.Join(dir, "out")
-	for _, path := range []string{one, two} {
-		require.NoError(t, os.WriteFile(path, make([]byte, 16*4096), 0o700))
-	}
-
-	runPython(t, `
-for fn in (libc.mmap, libc.mremap, libc.shmat): fn.restype = ctypes.c_void_p
-page, base = 4096, 1 << 40
-R, W, X, SHARED, PRIVATE = 1, 2, 4, 1, 2
-one, two = (os.open(path, os.O_RDWR) for path in sys.argv[1:3])
-
-def check(what):
-    with open(sys.argv[3], "a") as out:
-        print("#", os.getpid(), what, file=out)
-        out.write(open("/proc/self/maps").read())
-    os.kill(os.getpid(), 0)
-def at(n): return ctypes.c_void_p(base + n * page)
-def size(n): return ctypes.c_size_t(n * page)
-def map(first, count, prot, flags, fd, offset=0):
-    addr = libc.mmap(at(first), size(count), prot, flags | 0x10, fd, size(offset)) # MAP_FIXED
-    assert addr == at(first).value
-def remap(first, count, new_count, flags, new_first):
-    addr = libc.mremap(at(first), size(count), size(new_count), flags, at(new_first))
-    assert addr == at(new_first).value
-
-check("libraries")
-map(0, 8, R | X, PRIVATE, one); check("private")
-map(16, 4, R | X, SHARED, two); check("shared")
-map(2, 2, R | X, PRIVATE, two); check("replaced by a file")
-map(5, 1, R | W, PRIVATE | 0x20, -1); check("replaced by memory")
-assert libc.munmap(at(0), size(1)) == libc.munmap(at(7), 1) == 0; check("both ends unmapped")
-assert libc.munmap(at(8), size(4)) == 0; check("nothing unmapped")
-assert libc.mprotect(at(1), size(1), R | W) == 0; check("not executable anymore")
-assert libc.mprotect(at(1), size(1), R | X) == 0; check("executable again")
-assert libc.mprotect(at(2), size(3), R | W | X) == 0; check("writable")
-libc.mprotect(at(4), size(4), R); check("failed halfway") # 6.3.0 reports success
-assert libc.mprotect(at(16), 1, 0x7fffffff) == -1; check("invalid protection")
-remap(16, 4, 2, 0, 16); check("shrunk")
-remap(16, 2, 4, 0, 16); check("grown")
-remap(16, 4, 4, 3, 32); check("moved")                 # MREMAP_MAYMOVE | MREMAP_FIXED
-remap(32, 4, 2, 3, 2); check("moved onto another one")
-remap(2, 2, 2, 7, 48); check("moved and kept")         # MREMAP_DONTUNMAP
-assert libc.madvise(at(48), size(2), 4) == 0; check("content dropped")
-map(112, 2, R | X, PRIVATE, one); map(116, 2, R | X, PRIVATE, one, 4); check("two parts of a file")
-map(114, 2, R | X, PRIVATE, one, 2); check("merged by mmap")
-assert libc.mprotect(at(114), size(2), R) == 0; check("split by mprotect")
-assert libc.mprotect(at(114), size(2), R | X) == 0; check("merged by mprotect")
-map(120, 2, R | X, PRIVATE, one, 6); map(122, 2, R | X, PRIVATE, one, 2)
-remap(122, 2, 2, 3, 114); check("merged by mremap")
-assert libc.madvise(at(115), size(1), 16) == 0; check("split by madvise") # MADV_DONTDUMP
-os.ftruncate(two, 0); check("file truncated")
-code = os.memfd_create("code")
-os.ftruncate(code, page)
-map(64, 1, R | X, PRIVATE, code); check("file in memory")
-segment = libc.shmget(0, size(1), 0o1700)
-assert libc.shmat(segment, at(80), 0o100000) == at(80).value; check("shared memory")
-assert libc.shmat(segment, at(64), 0o40000) == at(64).value; check("replaced by shared memory") # SHM_REMAP
-assert libc.shmctl(segment, 0, None) == libc.shmdt(at(80)) == 0; check("shared memory detached")
-worker = threading.Thread(target=map, args=(96, 1, R | X, PRIVATE, one))
-worker.start(); worker.join(); check("mapped by a thread")
-
-child = os.fork()
-if child == 0:
-    check("inherited")
-    assert libc.munmap(at(0), size(200)) == 0; check("child on its own")
-    os._exit(0)
-os.waitpid(child, 0); check("forked")
-os.waitpid(os.posix_spawnp("true", ["true"], os.environ), 0); check("spawned")
-os.execvp("sh", ["sh", "-c", 'echo "# $$ executed" >> "$1"; cat /proc/$$/maps >> "$1"; kill -0 $$; exit', "sh", sys.argv[3]])
-`, one, two, out)
-
-	saved, err := os.ReadFile(out)
-	require.NoError(t, err)
-	events := make(map[int][]*event.Event)
-	checks := 0
-	for _, check := range strings.Split(string(saved), "# ")[1:] {
-		title, maps, _ := strings.Cut(check, "\n")
-		pid, what, _ := strings.Cut(title, " ")
-		id, err := strconv.Atoi(pid)
-		require.NoError(t, err)
-		if events[id] == nil {
-			events[id] = eventsOf(t, c, id, event.Kill)
-		}
-		require.NotEmpty(t, events[id], what)
-		want := executableFiles(maps)
-		assert.NotEmpty(t, want)
-		assert.Equal(t, want, mapsOf(events[id][0].PS), what)
-		events[id] = events[id][1:]
-		checks++
-	}
-	assert.Equal(t, 35, checks)
-}
-
-// Some file systems drop the content of a file from all mappings when it is mapped once
-// more. The mappings themselves are still there. One such file system is FUSE, as long as
-// it doesn't cache. The one below only consists of its root, which is a file.
-func testMmapsOfUncachedFile(t *testing.T, _ *Probe, c *eventCollector) {
-	if _, err := os.Stat("/dev/fuse"); err != nil {
-		t.Skip("requires FUSE")
-	}
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	path := filepath.Join(dir, "file")
-	require.NoError(t, os.WriteFile(path, nil, 0o600))
-
-	pid := runPython(t, `
-import struct
-def mount(type, target, flags, data):
-    return libc.mount(b"none", target, type, ctypes.c_ulong(flags), data)
-assert libc.unshare(0x20000) == 0                          # CLONE_NEWNS
-assert mount(None, b"/", 0x44000, None) == 0               # MS_REC | MS_PRIVATE
-device = os.open("/dev/fuse", os.O_RDWR)
-assert mount(b"fuse", sys.argv[1].encode(), 0, b"fd=%d,rootmode=100000,user_id=0,group_id=0" % device) == 0
-
-replies = {
-    3: struct.pack("<16x2Q44x2I20x", 1, 4096, 0o100700, 1), # FUSE_GETATTR
-    14: struct.pack("<8xI4x", 1),                           # FUSE_OPEN with FOPEN_DIRECT_IO
-    15: bytes(4096),                                        # FUSE_READ
-    26: struct.pack("<2I12xI40x", 7, 31, 4096),             # FUSE_INIT
-}
-if os.fork() == 0:
-    libc.prctl(1, 9)                                       # PR_SET_PDEATHSIG
-    while True:
-        opcode, request = struct.unpack_from("<IQ", os.read(device, 8192), 4)
-        reply, error = replies.get(opcode, b""), 0 if opcode in replies else -38
-        os.write(device, struct.pack("<IiQ", 16 + len(reply), error, request) + reply)
-os.close(device)
-
-file = os.open(sys.argv[1], os.O_RDONLY)
-assert os.fstat(file).st_size == 4096
-libc.mmap.restype = ctypes.c_void_p
-def map(address, prot, flags):
-    address = libc.mmap(ctypes.c_void_p(address), ctypes.c_size_t(4096), prot, flags, file, ctypes.c_size_t(0))
-    assert ctypes.string_at(address, 4096) == bytes(4096)
-    os.kill(os.getpid(), 0)
-map(1 << 40, 5, 0x12)                                      # MAP_PRIVATE | MAP_FIXED
-map((1 << 40) + 4096, 1, 0x12)
-map(1 << 40, 1, 2)                                         # the kernel picks another address
-`, path)
-
-	kills := eventsOf(t, c, pid, event.Kill)
-	assert.Len(t, kills, 3)
-	for _, evt := range kills {
-		assert.Contains(t, mapsOf(evt.PS), "10000000000-10000001000 r-xp "+strings.TrimPrefix(path, "/"))
-	}
+	assert.Equal(t, map[event.Type]bool{event.Mprotect: true, event.Munmap: false}, mapped)
 }
 
 // The files of a container usually belong to an overlay. The kernel may map the ones of the
@@ -2402,7 +2200,6 @@ def work():
     sys.stdin.read()
     os.close(os.open("/etc/hostname", os.O_RDONLY))
     libc.syscall(231, 5)
-threading.Thread(target=time.sleep, args=(60,)).start()
 threading.Thread(target=work).start()
 libc.syscall(60, 0)
 `)
@@ -2411,14 +2208,8 @@ libc.syscall(60, 0)
 	awaitMainThreadExit(t, pid)
 
 	// the program is gone from the main thread, but the scan still finds it
-	proc := scanFor(t, p, pid)
-	assert.Contains(t, proc.Exe, "python")
+	assert.Contains(t, scanFor(t, p, pid).Exe, "python")
 	assert.Contains(t, find(t, p, pid).Exe, "python")
-	threads, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
-	require.NoError(t, err)
-	tid, err := strconv.Atoi(threads[len(threads)-1].Name())
-	require.NoError(t, err)
-	assert.Equal(t, executableFilesOf(t, pid, tid), mapsOf(scan(t, p)[proc.PID]))
 
 	resume()
 	_ = cmd.Wait()
@@ -2462,7 +2253,7 @@ type program32 struct {
 
 const (
 	base32     = 0x08048000
-	codeOff32  = 52 + 2*32 // ELF header and the program headers
+	codeOff32  = 52 + 32 // ELF header and the only program header
 	dataOff32  = 0x800
 	imageLen32 = 0x1000
 )
@@ -2501,15 +2292,12 @@ func (p *program32) elf() []byte {
 	for _, v := range []uint32{1, base32 + codeOff32, 52, 0, 0} {
 		b = le.AppendUint32(b, v)
 	}
-	for _, v := range []uint16{52, 32, 2, 0, 0, 0} {
+	for _, v := range []uint16{52, 32, 1, 0, 0, 0} {
 		b = le.AppendUint16(b, v)
 	}
-	// PT_LOAD of the whole file with all permissions, and again without the one to write
-	for i, flags := range []uint32{7, 5} {
-		addr := base32 + 0x10000*uint32(i)
-		for _, v := range []uint32{1, 0, addr, addr, imageLen32, imageLen32, flags, 0x1000} {
-			b = le.AppendUint32(b, v)
-		}
+	// PT_LOAD of the whole file with all permissions
+	for _, v := range []uint32{1, 0, base32, base32, imageLen32, imageLen32, 7, 0x1000} {
+		b = le.AppendUint32(b, v)
 	}
 	b = append(b, make([]byte, imageLen32-len(b))...)
 	copy(b[codeOff32:dataOff32], p.code)
@@ -2558,10 +2346,6 @@ func test32BitProgram(t *testing.T, _ *Probe, c *eventCollector) {
 		// mmap, and mmap2 whose offset is a page number
 		{90, args{p.words(0, 4096, 1, 2, 3, 0)}, event.Mmap, "9", want{params.FilePath: "/etc/passwd", params.MemRegionSize: "4096", params.MmapOffset: "0"}},
 		{192, args{0, 4096, 1, 2, 3, 1}, event.Mmap, "9", want{params.FilePath: "/etc/passwd", params.MemProtect: "PROT_READ", params.MmapFlags: "MAP_PRIVATE", params.MmapOffset: "4096"}},
-		// mmap2, mremap and munmap of executable memory
-		{192, args{0x10000000, 8192, 5, 0x12, 3, 0}, event.Mmap, "9", want{params.FilePath: "/etc/passwd", params.MemProtect: "PROT_READ|PROT_EXEC", params.MemBaseAddress: "10000000"}},
-		{163, args{0x10000000, 8192, 8192, 3, 0x20000000}, 0, "", nil},
-		{91, args{0x20001000, 4096}, event.Munmap, "11", want{params.MemBaseAddress: "20001000", params.Retval: "0"}},
 		// socketcall with SYS_SOCKET and SYS_CONNECT, and connect
 		{102, args{1, p.words(syscall.AF_INET, 1, 0)}, 0, "", nil},
 		{102, args{3, p.words(5, addr, 16)}, event.Connect, "42", want{params.NetDIP: "127.0.0.1", params.NetDport: "1", params.FD: "5", params.Retval: "-111"}},
@@ -2692,15 +2476,6 @@ func test32BitProgram(t *testing.T, _ *Probe, c *eventCollector) {
 	assert.Equal(t, execve.PID, fork.PS.Ppid)
 	assert.Equal(t, "/", fork.PS.Cwd)
 	assert.Equal(t, "/proc", last.PS.Cwd)
-	// The program doesn't tell whether it needs an executable stack. The kernel makes all of
-	// the memory it can read executable then, including the first two mappings.
-	files := mapsOf(fork.PS)
-	require.Len(t, files, 5)
-	assert.Equal(t, "08048000-08049000 rwxp "+strings.TrimPrefix(path, "/"), files[0])
-	assert.Equal(t, "08058000-08059000 r-xp "+strings.TrimPrefix(path, "/"), files[1])
-	assert.Equal(t, "20000000-20001000 r-xp etc/passwd", files[2])
-	assert.Contains(t, files[3], " r-xp etc/passwd")
-	assert.Contains(t, files[4], " r-xp etc/passwd")
 }
 
 // A 64-bit program can make 32-bit syscalls too, which take their numbers from
@@ -2820,46 +2595,6 @@ os.rmdir(sys.argv[1] + "/dir")
 	assert.Equal(t, want, observed())
 }
 
-// The process state only has the executable files in memory while a rule refers to them.
-func TestProbeTracksMmapsOnDemand(t *testing.T) {
-	const (
-		clone     = "evt.name = 'clone'" // the helpers depend on it
-		condition = "evt.name = 'mkdir' and foreach(ps._mmaps, $m, $m.path imatches '*/libc.so*' and $m.protection = 'RX')"
-	)
-	running := exec.Command("sleep", "60")
-	require.NoError(t, running.Start())
-	t.Cleanup(func() { _ = running.Process.Kill(); _ = running.Wait() })
-
-	p, c := startProbe(t, testConfig(), clone, "evt.name = 'mkdir'")
-	pid := scanFor(t, p, running.Process.Pid).PID
-	awaitFiles := func(want []string) {
-		t.Helper()
-		require.Eventually(t, func() bool {
-			// it takes another event to have the result of the scan
-			_ = exec.Command("true").Run()
-			proc, ok := p.psnap.Find(pid)
-			return ok && slices.Equal(mapsOf(proc), want)
-		}, eventTimeout, 20*time.Millisecond)
-	}
-	rule := newFilter(t, condition)
-	matches := func() bool {
-		events := eventsOf(t, c, runPython(t, `os.mkdir(sys.argv[1])`, filepath.Join(t.TempDir(), "dir")), event.Mkdir)
-		require.Len(t, events, 1)
-		return rule.Eval(events[0])
-	}
-
-	awaitFiles([]string{})
-	assert.False(t, matches())
-	for range 2 {
-		applyRules(t, p, clone, condition)
-		awaitFiles(executableFilesOf(t, running.Process.Pid, running.Process.Pid))
-		assert.True(t, matches())
-		applyRules(t, p, clone, "evt.name = 'mkdir'")
-		awaitFiles([]string{})
-		assert.False(t, matches())
-	}
-}
-
 // A restart must not leak state across instances of the same probe.
 func TestProbeRestart(t *testing.T) {
 	for range 2 {
@@ -2899,7 +2634,7 @@ func assertStateMatchesKernel(t *testing.T, p *Probe) {
 	first := scan(t, p)
 	// the state is read once the events that precede the scan have been handled
 	time.Sleep(300 * time.Millisecond)
-	state := known(p.psnap)
+	state := known(p)
 	start := p.clock.Now()
 	last := scan(t, p)
 
@@ -2914,9 +2649,6 @@ func assertStateMatchesKernel(t *testing.T, p *Probe) {
 		}
 		assert.Equal(t, proc.Exe, state[pid].Exe)
 		assert.Equal(t, proc.ExecID, state[pid].ExecID)
-		if files := mapsOf(proc); slices.Equal(files, mapsOf(same)) {
-			assert.Equal(t, files, mapsOf(state[pid]), proc.Exe)
-		}
 	}
 	// If the tests run in a PID namespace, the scan is limited to the processes in there.
 	inReach := func(proc *pstypes.PS) bool {
@@ -2928,7 +2660,7 @@ func assertStateMatchesKernel(t *testing.T, p *Probe) {
 		return kernel.InInitialPIDNamespace()
 	}
 	gone := func() (procs []string) {
-		for pid, proc := range known(p.psnap) {
+		for pid, proc := range known(p) {
 			if inReach(proc) && proc.CaptureBootTime < start && last[pid] == nil {
 				procs = append(procs, fmt.Sprintf("%d (%s)", pid, proc.Exe))
 			}

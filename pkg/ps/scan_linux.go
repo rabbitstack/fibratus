@@ -26,12 +26,10 @@ import (
 	"slices"
 
 	"github.com/rabbitstack/fibratus/internal/ebpf"
-	"github.com/rabbitstack/fibratus/pkg/event"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 )
 
-// Scan holds the running processes found by the task iterator, and the executable files in
-// their memory found by the mapping iterator.
+// Scan holds the running processes found by the task iterator.
 type Scan struct {
 	// Start and End delimit the scan in nanoseconds since boot. A process that is
 	// not part of the scan wasn't running anymore when it started, or not yet.
@@ -39,17 +37,10 @@ type Scan struct {
 	// Complete tells that the scan covers all processes. It doesn't if the sensor runs in
 	// a PID namespace of its own, because it only finds the processes in there.
 	Complete bool
-	// HasMmaps tells that the scan covers the memory mappings. If it doesn't, nobody keeps
-	// track of them, and the ones that are known are outdated.
-	HasMmaps bool
 
 	mapper  *Mapper
 	procs   map[uint32]*pstypes.PS
 	threads map[instance]*pstypes.Threads
-
-	// these serve the decoding of the mappings
-	evt     event.Event
-	decoder event.ParamDecoder
 }
 
 // NewScan creates an empty scan. The mapper converts the records of the iterator.
@@ -82,22 +73,6 @@ func (s *Scan) Add(rec *ebpf.EventRecord) error {
 	}
 	proc.Threads = s.threads[id]
 	s.procs[proc.PID] = proc
-	return nil
-}
-
-// AddMmap adds the memory mapping described by the record of the mapping iterator to its
-// process, which must have been added before. The mappings of a process whose main thread has
-// exited are reported once per remaining thread.
-func (s *Scan) AddMmap(rec *ebpf.EventRecord) error {
-	proc := s.procs[rec.Header.PID]
-	if proc == nil || proc.StartBootTime != rec.Task.StartBootTime || proc.ExecID != rec.Task.ExecID {
-		return nil // it has started or executed a program since, so there are events about it
-	}
-	s.evt.Reset()
-	if err := s.evt.Parse(rec, &s.decoder, s.mapper.clock); err != nil {
-		return err
-	}
-	proc.Mmaps = overwrite(proc.Mmaps, s.mapper.Mmap(&s.evt))
 	return nil
 }
 

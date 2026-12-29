@@ -64,6 +64,15 @@ func (e *Event) IsCreateThread() bool {
 	return e.Type == Clone && e.succeeded() && e.Params.GetUint64ByName(params.CloneFlags)&unix.CLONE_THREAD != 0
 }
 
+// IsMapFile reports whether a file was mapped into memory. Anonymous mappings have
+// no file descriptor.
+func (e *Event) IsMapFile() bool {
+	return e.Type == Mmap && e.succeeded() && e.Params.Contains(params.FD)
+}
+
+// IsUnmap reports whether memory was unmapped.
+func (e *Event) IsUnmap() bool { return e.Type == Munmap && e.succeeded() }
+
 // succeeded reports whether the syscall did what it was asked to.
 func (e *Event) succeeded() bool { return e.Params.GetInt64ByName(params.Retval) >= 0 }
 
