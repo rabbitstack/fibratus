@@ -131,6 +131,18 @@ func TestMarshaller(t *testing.T) {
 	assert.Equal(t, "barzz", clone.Tags["fooz"])
 }
 
+func TestMarshallerRawInputUsage(t *testing.T) {
+	evt := &Event{Type: RegisterRawInputDevices, Timestamp: time.Now().UnixNano(), Params: NewParams(RegisterRawInputDevices)}
+	evt.SetParam(params.RawInputUsagePage, params.Str("65280"))
+	evt.SetParam(params.RawInputUsage, params.Str("6"))
+
+	clone, err := NewFromCapture(evt.MarshalRaw(), capver.EvtSecV4)
+	require.NoError(t, err)
+
+	assert.Equal(t, "65280", clone.GetParamAsString(params.RawInputUsagePage))
+	assert.Equal(t, "6", clone.GetParamAsString(params.RawInputUsage))
+}
+
 func TestMarshalJSONHeader(t *testing.T) {
 	ts := time.Date(2026, 3, 4, 5, 6, 7, 123456700, time.Local)
 	evt := &Event{Num: 7, Type: CreateFile, Timestamp: ts.UnixNano(), Tags: Tags{"env": "staging"}}

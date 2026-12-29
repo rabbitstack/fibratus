@@ -956,11 +956,30 @@ var SetWinEventHookDescriptor = []ParamInfo{
 
 // RegisterRawInputDevicesDescriptor is the parameters schema for the raw input device
 // registration events. The provider publishes one event per device. The attributes of the
-// calling thread that follow the target window are ignored.
+// calling thread that follow the target window are ignored. The binary layout is
+//
+//	UInt32  ReturnValue
+//	UInt16  UsagePage
+//	UInt16  Usage
+//	UInt32  Flags
+//	Pointer hwndTarget
+//
+// The name of the usage depends on the usage page, so both are read from the record.
 var RegisterRawInputDevicesDescriptor = []ParamInfo{
 	{Name: NTStatus, Type: Bool, WireFormat: WireU32Bool},
-	{Name: RawInputUsagePage, Type: Uint16, WireFormat: WireU16, Optional: true},
-	{Name: RawInputUsage, Type: Uint16, WireFormat: WireU16, Optional: true},
+	{WireFormat: WireSkip, Size: 4, Optional: true},
+	{Name: RawInputUsagePage, Type: String, FromRecord: func(rec *etw.EventRecord) Value {
+		if rec.BufferLen < 8 {
+			return Value{}
+		}
+		return Str(hidUsagePageName(rec.ReadUint16(4)))
+	}},
+	{Name: RawInputUsage, Type: String, FromRecord: func(rec *etw.EventRecord) Value {
+		if rec.BufferLen < 8 {
+			return Value{}
+		}
+		return Str(hidUsageName(rec.ReadUint16(4), rec.ReadUint16(6)))
+	}},
 	{Name: RawInputFlags, Type: Flags32, WireFormat: WireU32, Flags: RawInputDeviceFlags, Optional: true},
 	{Name: RawInputTarget, Type: Address, WireFormat: WireU64, Optional: true},
 	{Name: Callstack, Type: Slice, FromRecord: func(rec *etw.EventRecord) Value {

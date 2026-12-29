@@ -1215,8 +1215,8 @@ func TestProbeWin32kEvents(t *testing.T) {
 			match: func(e *event.Event) bool {
 				return e.Type == event.RegisterRawInputDevices && e.CurrentPid() &&
 					e.GetParamAsString(params.NTStatus) == "true" &&
-					e.Params.GetUint16ByName(params.RawInputUsagePage) == 1 &&
-					e.Params.GetUint16ByName(params.RawInputUsage) == 6 &&
+					e.GetParamAsString(params.RawInputUsagePage) == "GENERIC" &&
+					e.GetParamAsString(params.RawInputUsage) == "KEYBOARD" &&
 					hasFrame(e, "user32.dll!registerrawinputdevices", "win32u.dll!ntuserregisterrawinputdevices")
 			},
 		},

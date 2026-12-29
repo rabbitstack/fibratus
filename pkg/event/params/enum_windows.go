@@ -19,6 +19,8 @@
 package params
 
 import (
+	"strconv"
+
 	"github.com/rabbitstack/fibratus/pkg/util/va"
 	"golang.org/x/sys/windows"
 )
@@ -51,11 +53,11 @@ var DeviceTypes = Enumeration{
 	0x08: "DISK_FILE_SYSTEM",
 	0x09: "FILE_SYSTEM",
 	0x0a: "INPORT_PORT",
-	0x0b: "KEYBOARD",
+	0x0b: keyboardDevice,
 	0x0c: "MAILSLOT",
 	0x0d: "MIDI_IN",
 	0x0e: "MIDI_OUT",
-	0x0f: "MOUSE",
+	0x0f: mouseDevice,
 	0x10: "MULTI_UNC_PROVIDER",
 	0x11: "NAMED_PIPE",
 	0x12: "NETWORK",
@@ -216,18 +218,75 @@ var WindowsHookTypes = Enumeration{
 	0xffffffff: "MSGFILTER",
 	0:          "JOURNALRECORD",
 	1:          "JOURNALPLAYBACK",
-	2:          "KEYBOARD",
+	2:          keyboardDevice,
 	3:          "GETMESSAGE",
 	4:          "CALLWNDPROC",
 	5:          "CBT",
 	6:          "SYSMSGFILTER",
-	7:          "MOUSE",
+	7:          mouseDevice,
 	9:          "DEBUG",
 	10:         "SHELL",
 	11:         "FOREGROUNDIDLE",
 	12:         "CALLWNDPROCRET",
 	13:         "KEYBOARD_LL",
 	14:         "MOUSE_LL",
+}
+
+const (
+	keyboardDevice = "KEYBOARD"
+	mouseDevice    = "MOUSE"
+)
+
+// hidUsagePageGeneric is the HID usage page of the keyboards, mice, and game controllers.
+const hidUsagePageGeneric = 0x01
+
+// HIDUsagePages describes the HID_USAGE_PAGE_* usage pages.
+var HIDUsagePages = Enumeration{
+	hidUsagePageGeneric: "GENERIC",
+	0x02:                "SIMULATION",
+	0x03:                "VR",
+	0x04:                "SPORT",
+	0x05:                "GAME",
+	0x07:                keyboardDevice,
+	0x08:                "LED",
+	0x09:                "BUTTON",
+	0x0a:                "ORDINAL",
+	0x0b:                "TELEPHONY",
+	0x0c:                "CONSUMER",
+	0x0d:                "DIGITIZER",
+	0x10:                "UNICODE",
+	0x14:                "ALPHANUMERIC",
+}
+
+// HIDGenericUsages describes the HID_USAGE_GENERIC_* usages that identify the devices.
+var HIDGenericUsages = Enumeration{
+	0x01: "POINTER",
+	0x02: mouseDevice,
+	0x04: "JOYSTICK",
+	0x05: "GAMEPAD",
+	0x06: keyboardDevice,
+	0x07: "KEYPAD",
+	0x80: "SYSTEM_CTL",
+}
+
+// hidUsagePageName returns the name of the usage page. Vendors define
+// their own pages, so the number is returned for the unknown ones.
+func hidUsagePageName(page uint16) string {
+	if name, ok := HIDUsagePages[uint32(page)]; ok {
+		return name
+	}
+	return strconv.Itoa(int(page))
+}
+
+// hidUsageName returns the name of the usage. The usage has a different meaning
+// in every page, so the number is returned outside the generic page.
+func hidUsageName(page, usage uint16) string {
+	if page == hidUsagePageGeneric {
+		if name, ok := HIDGenericUsages[uint32(usage)]; ok {
+			return name
+		}
+	}
+	return strconv.Itoa(int(usage))
 }
 
 // DNSRecordTypes describes DNS record type values.
