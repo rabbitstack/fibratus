@@ -42,6 +42,7 @@ package sys
 //sys SetThreadPriority(handle windows.Handle, priority int32) (err error) = kernel32.SetThreadPriority
 
 // File Functions
+//sys CancelSynchronousIo(thread windows.Handle) (err error) = kernel32.CancelSynchronousIo
 //sys pathIsDirectory(path *uint16) (isDirectory bool) = shlwapi.PathIsDirectoryW
 
 // Device Functions

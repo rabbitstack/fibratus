@@ -472,17 +472,33 @@ func TestSignatureCheckHeldFile(t *testing.T) {
 			tt.hold(t, path)
 
 			sig := newUncheckedSignature(path)
-			checked := make(chan error, 1)
-			go func() { checked <- sig.check() }()
-			select {
-			case err := <-checked:
-				require.ErrorIs(t, err, tt.err)
-				require.Equal(t, tt.err == nil, sig.IsTrusted())
-			case <-time.After(10 * time.Second):
-				require.Fail(t, "check() still waits for the file")
-			}
+			start := time.Now()
+			require.ErrorIs(t, sig.check(), tt.err)
+			require.Less(t, time.Since(start), 10*time.Second)
+			require.Equal(t, tt.err == nil, sig.IsTrusted())
 		})
 	}
+}
+
+func TestHeldFileIsCheckedAgain(t *testing.T) {
+	if !isWintrustAvailable() {
+		t.Skip("wintrust not available")
+	}
+	ttl := heldTTL
+	heldTTL = 100 * time.Millisecond
+	t.Cleanup(func() { heldTTL = ttl })
+	image, err := os.ReadFile(embeddedSignedDLL)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "signed.dll")
+	require.NoError(t, os.WriteFile(path, image, 0600))
+	key := makeKeyForFile(t, path)
+	s := newSignatures()
+	defer s.Close()
+
+	release := oplock.Hold(t, path)
+	require.False(t, s.DoRequest(key).IsTrusted())
+	release()
+	require.Eventually(t, func() bool { return s.DoRequest(key).IsTrusted() }, 10*time.Second, 10*time.Millisecond)
 }
 
 func TestSignatureCheckNonExistentFile(t *testing.T) {
