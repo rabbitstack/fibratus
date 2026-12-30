@@ -121,7 +121,7 @@ foreach ($c in $caseList) {
 }
 if (-not ($caseList | Where-Object kind -eq 'baseline')) { Stop-Test 'at least one baseline case is needed' }
 
-$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) { Stop-Test 'the sensor needs an elevated prompt' }
 if (Get-Process fibratus -ErrorAction SilentlyContinue) {
     Stop-Test 'Fibratus is already running. Only one instance can run, stop it first'
