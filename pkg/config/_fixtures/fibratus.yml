@@ -244,6 +244,9 @@ yara:
   skip-registry: false
   excluded-files:
     - kernel32.dll
+  scanner:
+    memory-limit: 256mb
+    cpu-limit: 50
   excluded-procs:
     - system
     - spotify.exe

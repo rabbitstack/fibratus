@@ -19,8 +19,12 @@
 package config
 
 import (
-	"gopkg.in/yaml.v3"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestValidate(t *testing.T) {
@@ -88,5 +92,30 @@ func TestValidate(t *testing.T) {
 		} else if len(errs) != tt.errs {
 			t.Errorf("%d. error count mismatch: text=%q exp=%#v got=%#v errs=%#v", i, tt.text, tt.errs, len(errs), errs)
 		}
+	}
+}
+
+// TestValidateDefaults checks the defaults of the flags, which are validated
+// together with the config file.
+func TestValidateDefaults(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "fibratus.yml")
+	require.NoError(t, os.WriteFile(file, []byte("logging:\n  level: info\n"), 0o600))
+
+	var tests = []struct {
+		command string
+		option  Option
+	}{
+		{"sensor", WithSensor()},
+		{"run", WithRun()},
+		{"validate", WithValidate()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.command, func(t *testing.T) {
+			c := NewWithOpts(tt.option)
+			require.NoError(t, c.flags.Parse([]string{"--config-file=" + file}))
+			require.NoError(t, c.viper.BindPFlags(c.flags))
+			require.NoError(t, c.TryLoadFile(file))
+			require.NoError(t, c.Validate())
+		})
 	}
 }

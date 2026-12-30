@@ -65,3 +65,13 @@ func TestSeverityFromScore(t *testing.T) {
 		})
 	}
 }
+
+func TestLabels(t *testing.T) {
+	m := MatchRule{Metas: []Meta{
+		{Identifier: "author", Value: "me"},
+		{Identifier: "score", Value: 80},
+		{Identifier: "ratio", Value: 1.5},
+		{Identifier: "shared", Value: true},
+	}}
+	assert.Equal(t, map[string]string{"author": "me", "score": "80", "ratio": "1.5", "shared": "true"}, m.Labels())
+}

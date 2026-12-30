@@ -36,6 +36,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/filter"
 	"github.com/rabbitstack/fibratus/pkg/fs"
 	"github.com/rabbitstack/fibratus/pkg/handle"
+	"github.com/rabbitstack/fibratus/pkg/health"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	"github.com/rabbitstack/fibratus/pkg/ruleengine"
 	"github.com/rabbitstack/fibratus/pkg/rulemodel"
@@ -89,6 +90,7 @@ type Sensor struct {
 	*App
 	symbolizer *symbolize.Symbolizer
 	engine     *ruleengine.RuleEngine
+	scanner    *yara.Scanner
 	hsnap      handle.Snapshotter
 	evtlog     debug.Log
 }
@@ -119,9 +121,12 @@ func NewSensor(cfg *config.Config, options ...Option) (*Sensor, error) {
 		return nil, err
 	}
 
+	if cfg.Rules.Enabled || cfg.Yara.Enabled {
+		app.alerts = alertsender.NewClient()
+	}
+
 	var engine *ruleengine.RuleEngine
 	if cfg.Rules.Enabled {
-		app.alerts = alertsender.NewClient()
 		engine = ruleengine.NewRuleEngine(
 			cfg.Rules,
 			app.probe,
@@ -166,13 +171,17 @@ func (s *Sensor) Run() error {
 		s.probe.AddEventHandler(s.engine)
 	}
 	if s.config.Yara.Enabled {
-		scanner, err := yara.NewScanner(s.psnap, s.config.Yara)
+		scanner, err := yara.NewScanner(s.psnap, s.alerts, s.config.Yara)
 		if err != nil {
 			return err
 		}
 		if err := s.probe.AddEventConsumer(scanner); err != nil {
 			return err
 		}
+		if err := s.supervisor.Register(scanner.Watchdog(), health.Options{}); err != nil {
+			return err
+		}
+		s.scanner = scanner
 	}
 	// rule actions emit alerts through the alert senders
 	if err := alertsender.LoadAll(s.config.Alertsenders); err != nil {
@@ -180,6 +189,9 @@ func (s *Sensor) Run() error {
 	}
 	if s.alerts != nil {
 		s.alerts.Start()
+	}
+	if s.scanner != nil {
+		s.scanner.Start()
 	}
 
 	s.server.Start()
@@ -256,7 +268,8 @@ func (s *Sensor) Shutdown() error {
 	if s.symbolizer != nil {
 		s.symbolizer.Close()
 	}
-	errs := s.close()
+	errs := s.closeScanner()
+	errs = append(errs, s.close()...)
 	if err := fs.GetDevMapper().Unwatch(); err != nil {
 		errs = append(errs, err)
 	}
@@ -273,6 +286,17 @@ func (s *Sensor) Shutdown() error {
 	fs.GetMetadataStore().Close()
 
 	return multierror.Wrap(errs...)
+}
+
+// closeScanner ends the YARA scanner. The scans that are left are dropped.
+func (s *Sensor) closeScanner() []error {
+	if s.scanner == nil {
+		return nil
+	}
+	if err := s.scanner.Close(); err != nil {
+		return []error{err}
+	}
+	return nil
 }
 
 // CLI is the interactive application. It streams the event flow to the output

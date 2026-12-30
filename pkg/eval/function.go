@@ -495,7 +495,6 @@ func (e *SymlinkEvaluator) Eval(ctx *Context) any {
 //   - cidr.go: the CIDR function
 //   - path.go: the file path functions, e.g. base, dir or ext
 //   - sys.go: the functions that query the system, e.g. get_reg_value
-//   - yara.go: the YARA function
 //   - collection.go: the foreach function
 //
 // A function that can't compute its value returns the undefined value of the
@@ -602,8 +601,6 @@ func newFunction(fn functions.Fn, args []OperandEvaluator) (FunctionEvaluator, e
 		return &VolumeEvaluator{Path: FunctionArgEvaluator{args[0]}}, nil
 	case functions.SymlinkFn:
 		return &SymlinkEvaluator{Path: FunctionArgEvaluator{args[0]}}, nil
-	case functions.YaraFn:
-		return newYaraEvaluator(args), nil
 	}
 	return nil, fmt.Errorf("unsupported function: %s", fn)
 }

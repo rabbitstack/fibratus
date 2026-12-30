@@ -271,6 +271,19 @@ func TestClientScansInOrder(t *testing.T) {
 	})
 }
 
+func TestClientSkipsScannerProcess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t, &scanner{})
+		h.Load(signatures("rules.yar"))
+		h.Start()
+		synctest.Wait()
+
+		o := <-h.submit(t, Target{PID: h.PID()})
+		require.NoError(t, o.err)
+		assert.Empty(t, o.result.Matches, "its memory contains the rules")
+	})
+}
+
 func TestClientSubmit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t, &scanner{})

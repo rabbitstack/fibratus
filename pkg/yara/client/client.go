@@ -53,7 +53,8 @@ var (
 	droppedSignals  = expvar.NewInt("yara.scanner.signals.dropped")
 	queuedSignals   = expvar.NewInt("yara.scanner.queue")
 	failedRules     = expvar.NewInt("yara.scanner.rules.failed")
-	loadedRules     = expvar.NewInt("yara.scanner.rules.loaded")
+	loadedRules     = expvar.NewInt("yara.rules.in.compiler")
+	failedScans     = expvar.NewInt("yara.scanner.scan.errors")
 	scanDuration    = expvar.NewInt("yara.scanner.scan.duration")
 	scannerVersion  = expvar.NewString("yara.scanner.version")
 	scannerPID      = expvar.NewInt("yara.scanner.pid")
@@ -361,7 +362,8 @@ func (c *Client) runWorker(ctx context.Context) error {
 }
 
 func (c *Client) scan(ctx context.Context, s *session, scan *Scan) error {
-	if s.rules == 0 {
+	// the memory of the scanner contains all the strings it looks for
+	if s.rules == 0 || scan.Target.PID == s.worker.PID() {
 		scan.Done(Result{}, nil)
 		return nil
 	}
@@ -372,6 +374,9 @@ func (c *Client) scan(ctx context.Context, s *session, scan *Scan) error {
 			scan.Done(Result{}, err)
 		}
 		return err
+	}
+	if err != nil {
+		failedScans.Add(1)
 	}
 	scanDuration.Add(result.Duration.Milliseconds())
 	if result.TimedOut {

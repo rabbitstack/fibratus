@@ -102,6 +102,8 @@ func TestNewFromYamlFile(t *testing.T) {
 
 	assert.Equal(t, "C:\\yara-rules", c.Yara.Rule.Paths[0].Path)
 	assert.Equal(t, "default", c.Yara.Rule.Paths[0].Namespace)
+	assert.EqualValues(t, 256<<20, c.Yara.Scanner.MemoryLimit)
+	assert.EqualValues(t, 50, c.Yara.Scanner.CPULimit)
 }
 
 func TestNewFromJsonFile(t *testing.T) {

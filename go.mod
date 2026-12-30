@@ -13,7 +13,6 @@ require (
 	github.com/google/uuid v1.1.1
 	github.com/hashicorp/go-version v1.2.1
 	github.com/hashicorp/golang-lru/v2 v2.0.7
-	github.com/hillu/go-yara/v4 v4.2.4
 	github.com/jedib0t/go-pretty/v6 v6.2.1
 	github.com/lithammer/fuzzysearch v1.1.2
 	github.com/magiconair/properties v1.8.1

@@ -77,7 +77,7 @@ func startWorker(config Config) (worker, error) {
 	if err != nil {
 		closeFiles(stdin.w, stdout.r, stderr.r)
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("%w: %s is missing", ErrUnavailable, config.Path)
+			return nil, fmt.Errorf("%w: %s is missing. Slim packages don't contain it", ErrUnavailable, config.Path)
 		}
 		return nil, fmt.Errorf("couldn't start %s: %w", config.Path, err)
 	}

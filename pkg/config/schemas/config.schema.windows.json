@@ -1080,6 +1080,21 @@
           "minLength": 2,
           "pattern": "[0-9]+s"
         },
+        "scanner": {
+          "type": "object",
+          "properties": {
+            "memory-limit": {
+              "type": "string",
+              "pattern": "^[0-9]+ ?([mM]|[gG])[bB]$"
+            },
+            "cpu-limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          "additionalProperties": false
+        },
         "excluded-files": {
           "type": "array",
           "items": [

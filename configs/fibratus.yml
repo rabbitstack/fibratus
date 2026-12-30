@@ -650,3 +650,11 @@ yara:
   # Contains the list of the comma-separated process image paths that shouldn't be scanned. Wildcard matching is possible.
   #excluded-procs:
   #  - System
+
+  # The rules run in a separate process, so a crash can't stop the sensor. These are the limits of this process
+  #scanner:
+    # Specifies the maximum memory. The process is restarted if it needs more, for example, for a very large rule set
+    #memory-limit: 512mb
+
+    # Specifies the maximum share of the CPU time of the host in percent. Scans take longer with a lower limit
+    #cpu-limit: 20

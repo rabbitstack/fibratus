@@ -208,11 +208,6 @@ func TestEveryFunctionOfTheCatalogHasAnEvaluator(t *testing.T) {
 		if fn == functions.ForeachFn {
 			continue // compiled from the expression
 		}
-		if fn == functions.YaraFn {
-			// the signature rejects the call when built without yara,
-			// so the evaluator is never asked for
-			continue
-		}
 
 		args := make([]Evaluator, desc.RequiredArgs())
 		for i := range args {

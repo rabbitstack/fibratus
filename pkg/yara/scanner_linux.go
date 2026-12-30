@@ -1,7 +1,5 @@
-//go:build !yara
-
 /*
- * Copyright 2026 by Nedim Sabic Sabic
+ * Copyright 2021-present by Nedim Sabic Sabic
  * https://www.fibratus.io
  * All Rights Reserved.
  *
@@ -18,15 +16,17 @@
  * limitations under the License.
  */
 
-package eval
+package yara
 
-type YaraEvaluator struct {
-}
+import "github.com/rabbitstack/fibratus/pkg/event"
 
-func (e *YaraEvaluator) Eval(ctx *Context) any {
-	return false
-}
+const programName = "fibratus-scanner"
 
-func newYaraEvaluator([]OperandEvaluator) FunctionEvaluator {
-	return &YaraEvaluator{}
-}
+// EventTypes returns no events, since the scanner doesn't support Linux yet.
+func (*Scanner) EventTypes() []event.Type { return nil }
+
+func (*Scanner) signal(*event.Event) (signal, bool) { return signal{}, false }
+
+func (*Scanner) resolveProcess(*signal) bool { return false }
+
+func (*Scanner) isAlive(uint32) bool { return false }

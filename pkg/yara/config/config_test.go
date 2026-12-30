@@ -204,3 +204,29 @@ func TestAlertText(t *testing.T) {
 		})
 	}
 }
+
+func TestScannerValidate(t *testing.T) {
+	var tests = []struct {
+		name    string
+		scanner Scanner
+		err     string
+	}{
+		{"defaults", Scanner{MemoryLimit: 512 << 20, CPULimit: 20}, ""},
+		{"lowest limits", Scanner{MemoryLimit: 64 << 20, CPULimit: 1}, ""},
+		{"whole host", Scanner{MemoryLimit: 512 << 20, CPULimit: 100}, ""},
+		{"too little memory", Scanner{MemoryLimit: 64<<20 - 1, CPULimit: 20}, "yara.scanner.memory-limit has to be at least 64mb"},
+		{"no memory limit", Scanner{CPULimit: 20}, "yara.scanner.memory-limit has to be at least 64mb"},
+		{"no CPU limit", Scanner{MemoryLimit: 512 << 20}, "yara.scanner.cpu-limit has to be between 1 and 100 percent"},
+		{"more than the host has", Scanner{MemoryLimit: 512 << 20, CPULimit: 101}, "yara.scanner.cpu-limit has to be between 1 and 100 percent"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.scanner.Validate()
+			if tt.err == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.EqualError(t, err, tt.err)
+		})
+	}
+}

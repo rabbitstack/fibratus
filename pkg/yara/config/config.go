@@ -44,6 +44,8 @@ const (
 	skipRegistry      = "yara.skip-registry"
 	excludedProcesses = "yara.excluded-procs"
 	excludedFiles     = "yara.excluded-files"
+	memoryLimit       = "yara.scanner.memory-limit"
+	cpuLimit          = "yara.scanner.cpu-limit"
 )
 
 const (
@@ -71,6 +73,29 @@ type Rule struct {
 	Strings []RuleString `json:"yara.rule.strings" yaml:"yara.rule.strings" mapstructure:"strings"`
 }
 
+// minMemoryLimit is the least memory the scanner can do anything useful with.
+const minMemoryLimit = 64 << 20
+
+// Scanner contains the limits of the scanner process.
+type Scanner struct {
+	// MemoryLimit is the maximum memory of the scanner in bytes. The scanner is
+	// ended and started again if it needs more.
+	MemoryLimit uint64 `json:"yara.scanner.memory-limit" yaml:"yara.scanner.memory-limit"`
+	// CPULimit is the maximum share of the CPU time of the host in percent.
+	CPULimit uint32 `json:"yara.scanner.cpu-limit" yaml:"yara.scanner.cpu-limit"`
+}
+
+// Validate checks if the scanner can run with the limits.
+func (s Scanner) Validate() error {
+	if s.MemoryLimit < minMemoryLimit {
+		return fmt.Errorf("%s has to be at least %dmb", memoryLimit, minMemoryLimit>>20)
+	}
+	if s.CPULimit < 1 || s.CPULimit > 100 {
+		return fmt.Errorf("%s has to be between 1 and 100 percent", cpuLimit)
+	}
+	return nil
+}
+
 // Config stores YARA scanner specific configuration.
 type Config struct {
 	// Enabled indicates if YARA watcher is enabled.
@@ -94,9 +119,11 @@ type Config struct {
 	// ExcludedProcesses contains the list of the comma-separated process image paths that shouldn't be scanned.
 	// Wildcard matching is possible.
 	ExcludedProcesses []string `json:"yara.excluded-procs" yaml:"yara.excluded-procs"`
-	// ExcludedProcesses contains the list of the comma-separated file paths that shouldn't be scanned.
+	// ExcludedFiles contains the list of the comma-separated file paths that shouldn't be scanned.
 	// Wildcard matching is possible.
 	ExcludedFiles []string `json:"yara.excluded-files" yaml:"yara.excluded-files"`
+	// Scanner contains the limits of the scanner process.
+	Scanner Scanner `json:"yara.scanner" yaml:"yara.scanner"`
 }
 
 // InitFromViper initializes Yara config from Viper.
@@ -111,6 +138,8 @@ func (c *Config) InitFromViper(v *viper.Viper) {
 	c.SkipRegistry = v.GetBool(skipRegistry)
 	c.ExcludedFiles = v.GetStringSlice(excludedFiles)
 	c.ExcludedProcesses = v.GetStringSlice(excludedProcesses)
+	c.Scanner.MemoryLimit = uint64(v.GetSizeInBytes(memoryLimit))
+	c.Scanner.CPULimit = v.GetUint32(cpuLimit)
 
 	all := v.AllSettings()
 	if _, ok := all["yara"]; !ok {
@@ -137,6 +166,9 @@ func AddFlags(flags *pflag.FlagSet) {
 	flags.Bool(skipRegistry, false, "Indicates whether registry value scanning is disabled")
 	flags.StringSlice(excludedFiles, []string{}, "Contains the list of the comma-separated file paths that shouldn't be scanned. Wildcard matching is possible")
 	flags.StringSlice(excludedProcesses, []string{}, "Contains the list of the comma-separated process image paths that shouldn't be scanned. Wildcard matching is possible")
+	flags.String(memoryLimit, "512mb", "Specifies the maximum memory of the scanner process. The process is restarted if it needs more")
+	// Viper returns the default of an unsigned flag as string, which the schema rejects.
+	flags.Int(cpuLimit, 20, "Specifies the maximum share of the CPU time of the host for the scanner process, in percent")
 }
 
 // ShouldSkipProcess determines whether the specified full process image path is rejected by the scanner.

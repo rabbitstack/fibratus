@@ -39,9 +39,6 @@ func TestRegistryDescribesEveryFunction(t *testing.T) {
 		assert.Equal(t, fn, desc.Name, "the name of the signature of %s", fn)
 		assert.NotEqual(t, "UNDEFINED", fn.String())
 	}
-	// the yara function is registered whether the scanner is compiled in or not
-	_, ok := Lookup("yara")
-	assert.True(t, ok)
 }
 
 func TestRegisterFunctionRejectsDuplicates(t *testing.T) {

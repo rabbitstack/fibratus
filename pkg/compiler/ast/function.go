@@ -19,6 +19,7 @@
 package ast
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -39,6 +40,9 @@ var (
 	ErrUndefinedFunction = func(name string) error {
 		return fmt.Errorf("%s function is undefined. Did you mean one of %s%s", name, strings.Join(functions.Names(), "|"), "?")
 	}
+	// ErrYaraFunction is thrown when a rule still uses the yara function
+	ErrYaraFunction = errors.New("yara function was removed. Put the rules into the YARA scanner instead, " +
+		"which is enabled with the yara.enabled option")
 	// ErrFunctionSignature is thrown when the function signature is not satisfied
 	ErrFunctionSignature = func(desc functions.FunctionDesc, givenArguments int) error {
 		return fmt.Errorf("%s function requires %d argument(s) but %d argument(s) given", desc.Name, desc.RequiredArgs(), givenArguments)
@@ -84,6 +88,9 @@ func (f *Function) String() string {
 func (f *Function) Validate() error {
 	desc, ok := functions.Lookup(f.Name)
 	if !ok {
+		if strings.EqualFold(f.Name, "yara") {
+			return ErrYaraFunction
+		}
 		return ErrUndefinedFunction(f.Name)
 	}
 

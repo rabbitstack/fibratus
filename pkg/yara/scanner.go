@@ -1,8 +1,5 @@
-//go:build yara
-// +build yara
-
 /*
- * Copyright 2019-2020 by Nedim Sabic Sabic
+ * Copyright 2021-present by Nedim Sabic Sabic
  * https://www.fibratus.io
  * All Rights Reserved.
  *
@@ -22,27 +19,22 @@
 package yara
 
 import (
+	"context"
+	"errors"
 	"expvar"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/rabbitstack/fibratus/pkg/alertsender"
-	"github.com/rabbitstack/fibratus/pkg/event/params"
-	"github.com/rabbitstack/fibratus/pkg/sys"
-	"github.com/rabbitstack/fibratus/pkg/util/signature"
-	"github.com/rabbitstack/fibratus/pkg/util/va"
-	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
-
-	"github.com/hillu/go-yara/v4"
 	"github.com/rabbitstack/fibratus/pkg/event"
+	"github.com/rabbitstack/fibratus/pkg/health"
+	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
-	"github.com/rabbitstack/fibratus/pkg/util/multierror"
+	"github.com/rabbitstack/fibratus/pkg/yara/client"
 	"github.com/rabbitstack/fibratus/pkg/yara/config"
 	ytypes "github.com/rabbitstack/fibratus/pkg/yara/types"
 	log "github.com/sirupsen/logrus"
@@ -51,8 +43,6 @@ import (
 var (
 	// ruleMatches computes all the rule matches
 	ruleMatches = expvar.NewInt("yara.rule.matches")
-	// rulesInCompiler keeps the counter of the number of rules in the compiler
-	rulesInCompiler = expvar.NewInt("yara.rules.in.compiler")
 	// totalScans computes the number of process/file scans
 	totalScans = expvar.NewInt("yara.total.scans")
 
@@ -68,379 +58,286 @@ var (
 // consumerChannelSize is the channel size of the scanner event consumer
 const consumerChannelSize = 250
 
-type scanner struct {
-	c      *yara.Compiler
-	rules  *yara.Rules
-	config config.Config
+// ScannerUnstableTitle is the title of the alerts about the scanner itself.
+const ScannerUnstableTitle = "YARA Scanner Ended Unexpectedly"
 
-	psnap ps.Snapshotter
-
-	rwxs  map[uint32]va.Address // contains scanned and matched RWX process allocations
-	mmaps map[uint32]va.Address // contains scanned and matched suspicious memory mappings
+// AlertSender delivers the alerts.
+type AlertSender interface {
+	SendAlert(alertsender.Alert)
 }
 
-// NewScanner creates a new YARA scanner.
-func NewScanner(psnap ps.Snapshotter, config config.Config) (Scanner, error) {
-	c, err := yara.NewCompiler()
+// submitter queues the scans. It is implemented by the client of the scanner.
+type submitter interface {
+	Submit(*client.Scan) bool
+}
+
+// signal is an event that calls for a scan.
+type signal struct {
+	target client.Target
+	// pid is the process that caused the scan or is scanned
+	pid uint32
+	// scans counts the signals of this kind
+	scans *expvar.Int
+	// once is set if a process isn't scanned again after such a signal led to
+	// a match. It remembers the matched processes.
+	once matchedProcesses
+}
+
+// matchedProcesses contains the processes with a match.
+type matchedProcesses map[uint32]struct{}
+
+// Scanner looks for suspicious events, such as process creation or image
+// loading, and has the scanner process scan the memory of the process or the
+// file on disk. It sends an alert for each rule that matches.
+type Scanner struct {
+	config config.Config
+	psnap  ps.Snapshotter
+	alerts AlertSender
+	self   uint32
+
+	loader *policy.Loader
+	client *client.Client
+	scans  submitter
+
+	mu    sync.Mutex
+	rwxs  matchedProcesses // processes with a match after a RWX allocation
+	mmaps matchedProcesses // processes with a match after a suspicious memory mapping
+
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+// NewScanner creates a new YARA scanner. Call Start to run it.
+func NewScanner(psnap ps.Snapshotter, alerts AlertSender, config config.Config) (*Scanner, error) {
+	path, err := programPath()
 	if err != nil {
-		return nil, fmt.Errorf("unable to create yara compiler: %v", err)
+		return nil, err
 	}
-	// add yara rules from file system paths by walking the dirs recursively
-	for _, dir := range config.Rule.Paths {
-		f, err := os.Stat(dir.Path)
-		if err != nil {
-			log.Warnf("cannot access %q rule path: %v", dir.Path, err)
-			continue
-		}
-		if !f.IsDir() {
-			continue
-		}
-		err = filepath.Walk(dir.Path, func(path string, fi os.FileInfo, err error) error {
-			if filepath.Ext(path) != ".yar" {
-				return nil
-			}
-			f, err := os.Open(path)
-			if err != nil {
-				log.Warnf("cannot open the rule %q: %v", path, err)
-				return nil
-			}
-			err = c.AddFile(f, dir.Namespace)
-			_ = f.Close()
-			if err != nil {
-				log.Warnf("couldn't add %s rule: %v", fi.Name(), err)
-				return nil
-			}
-			rulesInCompiler.Add(1)
-			log.Infof("loading yara rule(s) from %s", path)
+	return newScanner(path, psnap, alerts, config)
+}
 
-			return nil
-		})
-		if err != nil {
-			log.Warnf("couldn't walk %s path: %v", dir.Path, err)
-		}
+func newScanner(path string, psnap ps.Snapshotter, alerts AlertSender, config config.Config) (*Scanner, error) {
+	if err := config.Scanner.Validate(); err != nil {
+		return nil, err
 	}
-
-	// add yara rules from config strings
-	for _, s := range config.Rule.Strings {
-		err := c.AddString(s.String, s.Namespace)
-		if err != nil {
-			log.Warnf("couldn't add %s rule string: %v", s.String, err)
-			continue
-		}
-		rulesInCompiler.Add(1)
-	}
-
-	if len(c.Errors) > 0 {
-		return nil, parseCompilerErrors(c.Errors)
-	}
-
-	rules, err := c.GetRules()
-	if err != nil {
-		return nil, fmt.Errorf("couldn't compile yara rules: %v", err)
-	}
-
-	return &scanner{
-		c:      c,
-		rules:  rules,
+	s := &Scanner{
 		config: config,
 		psnap:  psnap,
-		rwxs:   make(map[uint32]va.Address),
-		mmaps:  make(map[uint32]va.Address),
-	}, nil
-}
-
-func (scanner) ID() probehandlers.ID { return probehandlers.Yara }
-
-func (scanner) ChanSize() int { return consumerChannelSize }
-
-func (s *scanner) HandleEvent(evt *event.Event) error {
-	if evt.IsTerminateProcess() {
-		// cleanup
-		pid := evt.Params.GetPid()
-		delete(s.rwxs, pid)
-		delete(s.mmaps, pid)
+		alerts: alerts,
+		self:   uint32(os.Getpid()),
+		loader: policy.NewLoader(signatureProvider(config.Rule)),
+		rwxs:   make(matchedProcesses),
+		mmaps:  make(matchedProcesses),
 	}
-	return s.Scan(evt)
+	s.client = client.New(client.Config{
+		Path:        path,
+		MemoryLimit: config.Scanner.MemoryLimit,
+		CPULimit:    config.Scanner.CPULimit,
+		ScanTimeout: config.ScanTimeout,
+		FastScan:    config.FastScanMode,
+		OnUnstable:  s.onUnstable,
+	})
+	s.scans = s.client
+	return s, nil
 }
 
-func (scanner) EventTypes() []event.Type {
-	return []event.Type{event.CreateProcess, event.LoadModule, event.CreateFile, event.MapViewOfSection, event.VirtualAlloc, event.RegSetValue}
-}
-
-// newInternalScanner creates a new instance of the go-yara scanner.
-func (s scanner) newInternalScanner() (*yara.Scanner, error) {
-	sn, err := yara.NewScanner(s.rules)
+// programPath returns the location of the scanner, which is installed next to
+// the sensor.
+func programPath() (string, error) {
+	exe, err := os.Executable()
 	if err != nil {
-		return nil, fmt.Errorf("fail to create yara scanner: %v", err)
+		return "", err
 	}
-	// set scan flags
-	var flags yara.ScanFlags
-	if s.config.FastScanMode {
-		flags |= yara.ScanFlagsFastMode
-	}
-	sn.SetFlags(flags)
-	sn.SetTimeout(s.config.ScanTimeout)
-	return sn, nil
+	return filepath.Join(filepath.Dir(exe), programName), nil
 }
 
-func parseCompilerErrors(errors []yara.CompilerMessage) error {
-	errs := make([]error, len(errors))
-	for i, err := range errors {
-		errs[i] = fmt.Errorf("%s, filename: %s line: %d", err.Text, err.Filename, err.Line)
+func signatureProvider(rule config.Rule) *policy.SignatureDirProvider {
+	var dirs []policy.SignatureDir
+	for _, p := range rule.Paths {
+		if p.Path != "" {
+			dirs = append(dirs, policy.SignatureDir{Path: p.Path, Namespace: p.Namespace})
+		}
 	}
-	return multierror.Wrap(errs...)
+	var inline []policy.InlineSignature
+	for _, s := range rule.Strings {
+		if s.String != "" {
+			inline = append(inline, policy.InlineSignature{Content: s.String, Namespace: s.Namespace})
+		}
+	}
+	return policy.NewSignatureDirProvider(dirs, inline)
 }
 
-func (s scanner) Scan(e *event.Event) error {
-	var matches yara.MatchRules
-	var err error
+// ID returns the identifier of the event consumer.
+func (*Scanner) ID() probehandlers.ID { return probehandlers.Yara }
 
-	switch e.Type {
-	case event.CreateProcess:
-		// scan the created child process
-		pid := e.Params.GetPid()
-		log.Debugf("scanning child process. pid: %d, exe: %s", pid, e.GetParamAsString(params.Exe))
-		matches, err = s.scan(pid)
-		procScans.Add(1)
-	case event.LoadModule:
-		// scan the process loading unsigned/untrusted module
-		// or loading the module from unbacked memory region
-		pid := e.PID
-		filename := e.GetParamAsString(params.ModulePath)
-		if s.config.ShouldSkipFile(filename) {
-			return nil
-		}
-		// get module signature
-		sign := signature.GetSignatures().GetSignature(e.SignatureKey())
-		if (sign != nil && (!sign.Exists() || !sign.IsTrusted())) || (!e.Callstack.IsEmpty() && e.Callstack.ContainsUnbacked()) {
-			log.Debugf("scanning suspicious module loading. pid: %d, module: %s", pid, filename)
-			matches, err = s.scan(pid)
-			moduleScans.Add(1)
-		}
-	case event.CreateFile:
-		if s.config.SkipFiles {
-			return nil
-		}
-		if e.IsOpenDisposition() {
-			return nil
-		}
+// ChanSize returns the number of events that can wait for the scanner.
+func (*Scanner) ChanSize() int { return consumerChannelSize }
 
-		filename := e.GetParamAsString(params.FilePath)
-		if s.config.ShouldSkipFile(filename) || (e.PS != nil && s.config.ShouldSkipProcess(e.PS.ExePath())) {
-			return nil
-		}
+// Watchdog reports whether the scanner process runs.
+func (s *Scanner) Watchdog() health.Watchdog { return s.client }
 
-		// scan dropped PE files
-		isDLL := strings.ToLower(filepath.Ext(filename)) == ".dll" || e.Params.GetBoolByName(params.FileIsDLL)
-		isDriver := strings.ToLower(filepath.Ext(filename)) == ".sys" || e.Params.GetBoolByName(params.FileIsDriver)
-		isExe := strings.ToLower(filepath.Ext(filename)) == ".exe" || e.Params.GetBoolByName(params.FileIsExecutable)
+// Start loads the rules and starts the scanner process. The rules are loaded
+// again when their files change.
+func (s *Scanner) Start() {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
 
-		if isExe || isDLL || isDriver {
-			log.Debugf("scanning PE file %s. pid: %d", filename, e.PID)
-			matches, err = s.scan(filename)
-			fileScans.Add(1)
-			break
-		}
-
-		// scan dropped ADS (Alternate Data Stream)
-		n := strings.LastIndex(filename, ":")
-		ads := n > 2 && n+1 <= len(filename)
-		if !ads {
-			return nil
-		}
-		// read ADS data
-		data, err := sys.ReadFile(filename, 1024*1024, time.Second)
-		if err != nil {
-			return nil
-		}
-		if len(data) > 0 {
-			log.Debugf("scanning ADS %s. pid: %d", filename, e.PID)
-			matches, err = s.scan(data)
-			streamScans.Add(1)
-		}
-	case event.VirtualAlloc:
-		if s.config.SkipAllocs {
-			return nil
-		}
-		// scan process allocating RWX memory region
-		pid := e.Params.GetPid()
-		addr := e.Params.GetAddressByName(params.MemBaseAddress)
-		if e.PID != 4 && e.Params.GetUint32ByName(params.MemProtect) == windows.PAGE_EXECUTE_READWRITE && !s.isRwxMatched(pid) {
-			log.Debugf("scanning RWX allocation. pid: %d, exe: %s, addr: %s", pid, e.GetParamAsString(params.Exe),
-				e.GetParamAsString(params.MemBaseAddress))
-			matches, err = s.scan(pid)
-			allocScans.Add(1)
-			if len(matches) > 0 {
-				s.rwxs[pid] = addr
+	s.loadRules()
+	s.client.Start()
+	s.wg.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.loader.NewPolicyReady():
+				s.loadRules()
 			}
 		}
-	case event.MapViewOfSection:
-		if s.config.SkipMmaps {
-			return nil
-		}
-		// scan process mapping a suspicious RX/RWX section view
-		pid := e.Params.GetPid()
-		prot := e.Params.GetUint32ByName(params.MemProtect)
-		size := e.Params.GetUint64ByName(params.FileViewSize)
-		if pid != 4 && size >= 4096 && ((prot&sys.SectionRX) != 0 && (prot&sys.SectionRWX) != 0) && !s.isMmapMatched(pid) {
-			filename := e.GetParamAsString(params.FilePath)
-			addr := e.Params.GetUint64ByName(params.FileViewBase)
-			// data/module file was mapped?
-			if filename != "" {
-				if s.config.ShouldSkipFile(filename) {
-					return nil
-				}
-				log.Debugf("scanning %s section view mapping. filename: %s pid: %d, addr: %s", e.GetParamAsString(params.MemProtect),
-					filename, pid, e.GetParamAsString(params.FileViewBase))
-				matches, err = s.scan(filename)
-			} else {
-				// otherwise, scan the process
-				log.Debugf("scanning %s section view mapping. pid: %d, addr: %s", e.GetParamAsString(params.MemProtect), pid,
-					e.GetParamAsString(params.FileViewBase))
-				matches, err = s.scan(pid)
-			}
-			if len(matches) > 0 {
-				s.mmaps[pid] = va.Address(addr)
-			}
-			mmapScans.Add(1)
-		}
-	case event.RegSetValue:
-		if s.config.SkipRegistry {
-			return nil
-		}
-		if e.PS != nil && s.config.ShouldSkipProcess(e.PS.ExePath()) {
-			return nil
-		}
-		// scan registry binary values
-		if typ := e.Params.GetUint32ByName(params.RegValueType); typ != registry.BINARY {
-			return nil
-		}
-		var b []byte
-		p := e.Params.GetByName(params.RegData)
-		if !p.IsNull() && p.Value.Kind() == params.KindBytes {
-			b = p.Value.Bytes()
-		}
-		if len(b) > 0 {
-			log.Debugf("scanning registry binary value %s. pid: %d", e.GetParamAsString(params.RegPath), e.PID)
-			matches, err = s.scan(b)
-			registryScans.Add(1)
+	})
+	for _, provider := range s.loader.Providers() {
+		if err := provider.Start(); err != nil {
+			log.Errorf("changes of the YARA rules are only noticed after a restart: %v", err)
 		}
 	}
+}
 
+// Close ends the scanner process.
+func (s *Scanner) Close() error {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.wg.Wait()
+	return errors.Join(s.loader.Close(), s.client.Close())
+}
+
+func (s *Scanner) loadRules() {
+	policies, err := s.loader.LoadPolicies(policy.LoadOptions{})
 	if err != nil {
-		return err
+		log.Warnf("some YARA rules couldn't be read: %v", err)
 	}
-	if len(matches) == 0 {
+	var signatures []*policy.SignatureDef
+	for _, p := range policies {
+		for _, sig := range p.Signatures {
+			if sig.Kind == policy.YARASignature {
+				signatures = append(signatures, sig)
+			}
+		}
+	}
+	// the current rules stay if the new ones can't be read
+	if err != nil && len(signatures) == 0 {
+		return
+	}
+	s.client.Load(signatures)
+}
+
+// HandleEvent submits a scan if the event calls for one. The event is a copy
+// for this consumer, so it can be kept until the scan is done.
+func (s *Scanner) HandleEvent(e *event.Event) error {
+	if e.IsTerminateProcess() {
+		s.forget(e.Params.GetPid())
 		return nil
 	}
-
-	totalScans.Add(1)
-	ruleMatches.Add(int64(len(matches)))
-
-	return s.emit(matches, e)
-}
-
-func (s scanner) scan(target any) (yara.MatchRules, error) {
-	var matches yara.MatchRules
-	sn, err := s.newInternalScanner()
-	if err != nil {
-		return nil, err
+	sig, ok := s.signal(e)
+	if !ok {
+		return nil
 	}
-
-	switch n := target.(type) {
-	case uint32: // pid
-		// skip the scan for this process?
-		proc, ok := s.psnap.Find(n)
-		if ok && s.config.ShouldSkipProcess(proc.ExePath()) {
-			return matches, nil
-		}
-		err = sn.SetCallback(&matches).ScanProc(int(n))
-	case string: // file
-		err = sn.SetCallback(&matches).ScanFile(n)
-	case []byte: // mem
-		err = sn.SetCallback(&matches).ScanMem(n)
+	if sig.target.PID != 0 && !s.resolveProcess(&sig) {
+		return nil
 	}
-
-	if err != nil {
-		return nil, err
+	submitted := s.scans.Submit(&client.Scan{
+		Target: sig.target,
+		Done:   func(result client.Result, err error) { s.onResult(e, sig, result, err) },
+	})
+	if submitted {
+		sig.scans.Add(1)
+		log.Debugf("scanning %s after %s", sig.target, e.Name())
 	}
-
-	return matches, nil
-}
-
-func (s scanner) emit(matches yara.MatchRules, e *event.Event) error {
-	senders := alertsender.FindAll()
-	if len(senders) == 0 {
-		return fmt.Errorf("no alertsenders registered. Alert won't be sent")
-	}
-
-	for _, match := range matches {
-		m := ytypes.MatchRule{
-			Rule:      match.Rule,
-			Namespace: match.Namespace,
-			Tags:      match.Tags,
-			Metas:     make([]ytypes.Meta, 0),
-			Strings:   make([]ytypes.MatchString, 0),
-		}
-		for _, meta := range match.Metas {
-			m.Metas = append(m.Metas, ytypes.Meta{Value: meta.Value, Identifier: meta.Identifier})
-		}
-		for _, s := range match.Strings {
-			m.Strings = append(m.Strings, ytypes.MatchString{Name: s.Name, Base: s.Base, Data: s.Data, Offset: s.Offset})
-		}
-
-		// render alert title and text
-		title := s.config.AlertTitle(e)
-		text, err := s.config.AlertText(e, m)
-		if err != nil {
-			return err
-		}
-
-		// send alert via all registered alert senders
-		for _, sender := range senders {
-			log.Infof("sending alert: [%s]. Text: %s Event: %s", title, text, e.LogString())
-
-			alert := alertsender.NewAlert(
-				title,
-				text,
-				m.Tags,
-				m.SeverityFromScore(),
-			)
-
-			id := m.ID()
-			// generate id if it doesn't exist in meta fields
-			if id == "" {
-				id = uuid.New().String()
-			}
-			alert.ID = id
-			alert.Events = []*event.Event{e}
-			alert.Labels = m.Labels()
-			alert.Description = m.Description()
-
-			err := sender.Send(alert)
-			if err != nil {
-				return fmt.Errorf("unable to emit YARA alert via [%s] sender: %v", sender.Type(), err)
-			}
-		}
-	}
-
 	return nil
 }
 
-func (s scanner) Close() {
-	if s.c != nil {
-		s.c.Destroy()
+// onResult is called on the goroutine of the client.
+func (s *Scanner) onResult(e *event.Event, sig signal, result client.Result, err error) {
+	if err != nil {
+		if errors.Is(err, client.ErrScannerEnded) {
+			s.onCrash(e, sig.target, err)
+			return
+		}
+		// processes that ended and files that were removed are common
+		log.Debugf("YARA scan failed: %v", err)
+		return
+	}
+	totalScans.Add(1)
+	if len(result.Matches) == 0 {
+		return
+	}
+	ruleMatches.Add(int64(len(result.Matches)))
+	s.remember(sig)
+	for _, match := range result.Matches {
+		if err := s.emit(match, e); err != nil {
+			log.Errorf("unable to send the alert for YARA rule %s: %v", match.Rule, err)
+		}
 	}
 }
 
-// isRwxMatched returns true if the process already triggered RWX allocation rule match.
-func (s *scanner) isRwxMatched(pid uint32) (ok bool) {
-	_, ok = s.rwxs[pid]
+func (s *Scanner) isMatched(matched matchedProcesses, pid uint32) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := matched[pid]
 	return ok
 }
 
-// isMmapMatched returns true if the process already triggered suspicious mmap rule match.
-func (s *scanner) isMmapMatched(pid uint32) (ok bool) {
-	_, ok = s.mmaps[pid]
-	return ok
+// remember keeps the process of the signal from being scanned again. The
+// process can end during the scan. It is removed from the snapshot before the
+// consumer gets that event, so checking it under the lock leaves none behind.
+func (s *Scanner) remember(sig signal) {
+	if sig.once == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.isAlive(sig.pid) {
+		sig.once[sig.pid] = struct{}{}
+	}
+}
+
+func (s *Scanner) forget(pid uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.rwxs, pid)
+	delete(s.mmaps, pid)
+}
+
+// onCrash reports the content the scanner ended with. It can be made for that.
+func (s *Scanner) onCrash(e *event.Event, target client.Target, err error) {
+	text := fmt.Sprintf("The scan of %s was not completed: %v", target, err)
+	alert := alertsender.NewAlertWithEvents(ScannerUnstableTitle, text, nil, alertsender.Medium, []*event.Event{e})
+	alert.ID = uuid.New().String()
+	s.alerts.SendAlert(alert)
+}
+
+// onUnstable reports that nothing is scanned for longer periods.
+func (s *Scanner) onUnstable(err error) {
+	text := fmt.Sprintf("The YARA scanner ends repeatedly, so scans are missing: %v", err)
+	alert := alertsender.NewAlert(ScannerUnstableTitle, text, nil, alertsender.Medium)
+	alert.ID = uuid.New().String()
+	s.alerts.SendAlert(alert)
+}
+
+func (s *Scanner) emit(match ytypes.MatchRule, e *event.Event) error {
+	title := s.config.AlertTitle(e)
+	text, err := s.config.AlertText(e, match)
+	if err != nil {
+		return err
+	}
+	log.Infof("sending alert: [%s]. Text: %s Event: %s", title, text, e.LogString())
+
+	alert := alertsender.NewAlertWithEvents(title, text, match.Tags, match.SeverityFromScore(), []*event.Event{e})
+	alert.ID = match.ID()
+	if alert.ID == "" {
+		alert.ID = uuid.New().String()
+	}
+	alert.Labels = match.Labels()
+	alert.Description = match.Description()
+	s.alerts.SendAlert(alert)
+	return nil
 }

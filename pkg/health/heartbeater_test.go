@@ -35,6 +35,7 @@ func TestWatchdogIDString(t *testing.T) {
 		{Pipeline, "pipeline"},
 		{UserTrace, "user-trace"},
 		{KernelTrace, "kernel-trace"},
+		{YARAScanner, "yara-scanner"},
 		{WatchdogUser, "watchdog(64)"},
 	}
 	for _, tt := range tests {

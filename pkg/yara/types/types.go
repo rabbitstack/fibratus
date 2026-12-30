@@ -91,7 +91,7 @@ func (m MatchRule) Labels() map[string]string {
 		case bool:
 			labels[meta.Identifier] = strconv.FormatBool(v)
 		default:
-			labels[meta.Identifier] = fmt.Sprintf("%s", v)
+			labels[meta.Identifier] = fmt.Sprint(v)
 		}
 	}
 	return labels
@@ -128,7 +128,7 @@ type MatchString struct {
 }
 
 // Meta represents a rule meta variable. Value can be of type string,
-// int, boolean, or nil.
+// int, float64, boolean, or nil.
 type Meta struct {
 	Identifier string      `json:"identifier"`
 	Value      interface{} `json:"value"`

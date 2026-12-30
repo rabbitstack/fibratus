@@ -74,8 +74,6 @@ const (
 	VolumeFn
 	// GetRegValueFn represents the GET_REG_VALUE function
 	GetRegValueFn
-	// YaraFn represents the YARA function
-	YaraFn
 	// ForeachFn represents the FOREACH function
 	ForeachFn
 	// CountFn reprsents the COUNT function
@@ -203,8 +201,6 @@ func (f Fn) String() string {
 		return "VOLUME"
 	case GetRegValueFn:
 		return "GET_REG_VALUE"
-	case YaraFn:
-		return "YARA"
 	case ForeachFn:
 		return "FOREACH"
 	case CountFn:
