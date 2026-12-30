@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/google/uuid"
@@ -34,6 +35,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/policy"
 	"github.com/rabbitstack/fibratus/pkg/probehandlers"
 	"github.com/rabbitstack/fibratus/pkg/ps"
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/yara/client"
 	"github.com/rabbitstack/fibratus/pkg/yara/config"
 	ytypes "github.com/rabbitstack/fibratus/pkg/yara/types"
@@ -61,9 +63,18 @@ const consumerChannelSize = 250
 // ScannerUnstableTitle is the title of the alerts about the scanner itself.
 const ScannerUnstableTitle = "YARA Scanner Ended Unexpectedly"
 
+// remediationLabel is the alert label that tells what happened to the process.
+const remediationLabel = "remediation"
+
 // AlertSender delivers the alerts.
 type AlertSender interface {
 	SendAlert(alertsender.Alert)
+}
+
+// ProcessKiller ends processes and spares the ones the host needs. It is
+// implemented by the probe, which shares the limit with the behaviour rules.
+type ProcessKiller interface {
+	KillProcess(rule string, proc *pstypes.PS) error
 }
 
 // submitter queues the scans. It is implemented by the client of the scanner.
@@ -93,6 +104,7 @@ type Scanner struct {
 	config config.Config
 	psnap  ps.Snapshotter
 	alerts AlertSender
+	killer ProcessKiller
 	self   uint32
 
 	loader *policy.Loader
@@ -108,15 +120,15 @@ type Scanner struct {
 }
 
 // NewScanner creates a new YARA scanner. Call Start to run it.
-func NewScanner(psnap ps.Snapshotter, alerts AlertSender, config config.Config) (*Scanner, error) {
+func NewScanner(psnap ps.Snapshotter, alerts AlertSender, killer ProcessKiller, config config.Config) (*Scanner, error) {
 	path, err := programPath()
 	if err != nil {
 		return nil, err
 	}
-	return newScanner(path, psnap, alerts, config)
+	return newScanner(path, psnap, alerts, killer, config)
 }
 
-func newScanner(path string, psnap ps.Snapshotter, alerts AlertSender, config config.Config) (*Scanner, error) {
+func newScanner(path string, psnap ps.Snapshotter, alerts AlertSender, killer ProcessKiller, config config.Config) (*Scanner, error) {
 	if err := config.Scanner.Validate(); err != nil {
 		return nil, err
 	}
@@ -124,6 +136,7 @@ func newScanner(path string, psnap ps.Snapshotter, alerts AlertSender, config co
 		config: config,
 		psnap:  psnap,
 		alerts: alerts,
+		killer: killer,
 		self:   uint32(os.Getpid()),
 		loader: policy.NewLoader(signatureProvider(config.Rule)),
 		rwxs:   make(matchedProcesses),
@@ -272,11 +285,42 @@ func (s *Scanner) onResult(e *event.Event, sig signal, result client.Result, err
 	}
 	ruleMatches.Add(int64(len(result.Matches)))
 	s.remember(sig)
+	// the damage goes on until the process ends, so the alerts have to wait
+	outcome := s.remediate(sig.target, result.Matches)
 	for _, match := range result.Matches {
-		if err := s.emit(match, e); err != nil {
+		if err := s.emit(match, e, outcome); err != nil {
 			log.Errorf("unable to send the alert for YARA rule %s: %v", match.Rule, err)
 		}
 	}
+}
+
+// remediate ends the scanned process if a critical rule matched in its memory.
+// It returns what happened, or nothing if there was no reason to act. A file or
+// a registry value says little about the process that wrote it.
+func (s *Scanner) remediate(target client.Target, matches []ytypes.MatchRule) string {
+	if !s.config.Remediation.Enabled || target.PID == 0 {
+		return ""
+	}
+	i := slices.IndexFunc(matches, isCritical)
+	if i < 0 {
+		return ""
+	}
+	// the scan didn't check which process it is either
+	if target.StartTime.IsZero() {
+		return fmt.Sprintf("Process %d was not ended: its start time is unknown", target.PID)
+	}
+	proc, ok := s.psnap.Find(target.PID)
+	if !ok || !proc.StartTime.Equal(target.StartTime) {
+		return fmt.Sprintf("Process %d had already ended", target.PID)
+	}
+	if err := s.killer.KillProcess(matches[i].Rule, proc); err != nil {
+		return fmt.Sprintf("Process %s (%d) was not ended: %v", proc.Name, proc.PID, err)
+	}
+	return fmt.Sprintf("Process %s (%d) was ended", proc.Name, proc.PID)
+}
+
+func isCritical(match ytypes.MatchRule) bool {
+	return match.SeverityFromScore() == alertsender.Critical
 }
 
 func (s *Scanner) isMatched(matched matchedProcesses, pid uint32) bool {
@@ -323,11 +367,19 @@ func (s *Scanner) onUnstable(err error) {
 	s.alerts.SendAlert(alert)
 }
 
-func (s *Scanner) emit(match ytypes.MatchRule, e *event.Event) error {
+func (s *Scanner) emit(match ytypes.MatchRule, e *event.Event, outcome string) error {
 	title := s.config.AlertTitle(e)
 	text, err := s.config.AlertText(e, match)
 	if err != nil {
 		return err
+	}
+	labels := match.Labels()
+	if outcome != "" && isCritical(match) {
+		labels[remediationLabel] = outcome
+		// the text of a template can have any format
+		if s.config.AlertTemplate == "" {
+			text += ". " + outcome
+		}
 	}
 	log.Infof("sending alert: [%s]. Text: %s Event: %s", title, text, e.LogString())
 
@@ -336,7 +388,7 @@ func (s *Scanner) emit(match ytypes.MatchRule, e *event.Event) error {
 	if alert.ID == "" {
 		alert.ID = uuid.New().String()
 	}
-	alert.Labels = match.Labels()
+	alert.Labels = labels
 	alert.Description = match.Description()
 	s.alerts.SendAlert(alert)
 	return nil

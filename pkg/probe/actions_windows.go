@@ -80,17 +80,7 @@ func (p *Probe) HandleActions(rule *rules.Rule, events []*event.Event) {
 			if p.processKiller == nil {
 				continue
 			}
-			report := p.processKiller.KillAndReport(rule, events)
-			if report == nil {
-				continue
-			}
-			actionStats.Add("kill."+string(report.Status), 1)
-			switch report.Status {
-			case KillActionStatusPerformed:
-				log.Infof("kill action performed: %s", report)
-			default:
-				log.Warnf("kill action not fully performed: %s", report)
-			}
+			recordKill(p.processKiller.KillAndReport(rule, events))
 		case action.Isolate != nil:
 			if p.firewall == nil {
 				continue

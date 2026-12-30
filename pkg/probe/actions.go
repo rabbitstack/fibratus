@@ -26,6 +26,7 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/policy"
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/rules"
 	log "github.com/sirupsen/logrus"
 )
@@ -67,6 +68,32 @@ type KillActionReport struct {
 // String returns the summary of the report.
 func (r *KillActionReport) String() string {
 	return fmt.Sprintf("rule=%s status=%s killed=%v failed=%v", r.Rule, r.Status, r.KilledPids, r.FailedPids)
+}
+
+// recordKill logs and counts the outcome. There is no report if no process
+// had to be killed.
+func recordKill(report *KillActionReport) {
+	if report == nil {
+		return
+	}
+	actionStats.Add("kill."+string(report.Status), 1)
+	switch report.Status {
+	case KillActionStatusPerformed:
+		log.Infof("kill action performed: %s", report)
+	default:
+		log.Warnf("kill action not fully performed: %s", report)
+	}
+}
+
+// KillProcess kills the process because of the given rule, which isn't one of
+// the rule engine. It returns nil if the process doesn't run anymore.
+func (p *Probe) KillProcess(rule string, proc *pstypes.PS) error {
+	if p.processKiller == nil {
+		return ErrKillUnavailable
+	}
+	report, err := p.processKiller.KillProcess(rule, proc)
+	recordKill(report)
+	return err
 }
 
 // handleLogAction writes the match at the level of the action.

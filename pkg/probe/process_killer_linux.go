@@ -28,6 +28,7 @@ import (
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 )
@@ -137,6 +138,11 @@ func (k *processKiller) getProcesses(events []*event.Event) []killContext {
 		kcs = append(kcs, kc)
 	}
 	return kcs
+}
+
+// newKillContext identifies the process by its state.
+func newKillContext(proc *pstypes.PS) killContext {
+	return killContext{pid: proc.PID, name: proc.Name, createdAt: proc.StartBootTime}
 }
 
 func openPidfd(pid uint32) (int, error) {

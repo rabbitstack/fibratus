@@ -21,7 +21,6 @@ package probe
 import (
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/rules"
-	log "github.com/sirupsen/logrus"
 )
 
 // HandleActions runs the actions the rule declares when it matches. It is
@@ -35,17 +34,7 @@ func (p *Probe) HandleActions(rule *rules.Rule, events []*event.Event) {
 			if p.processKiller == nil {
 				continue
 			}
-			report := p.processKiller.KillAndReport(rule, events)
-			if report == nil {
-				continue
-			}
-			actionStats.Add("kill."+string(report.Status), 1)
-			switch report.Status {
-			case KillActionStatusPerformed:
-				log.Infof("kill action performed: %s", report)
-			default:
-				log.Warnf("kill action not fully performed: %s", report)
-			}
+			recordKill(p.processKiller.KillAndReport(rule, events))
 		case action.Log != nil && p.config.Rules.Log:
 			handleLogAction(rule, action.Log, events)
 		}

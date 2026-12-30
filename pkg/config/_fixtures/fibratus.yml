@@ -247,6 +247,8 @@ yara:
   scanner:
     memory-limit: 256mb
     cpu-limit: 50
+  remediation:
+    enabled: true
   excluded-procs:
     - system
     - spotify.exe

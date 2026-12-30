@@ -24,6 +24,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,6 +34,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/callstack"
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	"github.com/rabbitstack/fibratus/pkg/probe"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/sys"
@@ -51,6 +54,21 @@ type recorder struct {
 	mu     sync.Mutex
 	scans  []*client.Scan
 	alerts []alertsender.Alert
+	// kills are the ended processes, and killErr is what KillProcess returns
+	kills   []kill
+	killErr error
+}
+
+type kill struct {
+	rule string
+	pid  uint32
+	// alerts is the number of alerts that were sent before
+	alerts int
+}
+
+func (r *recorder) KillProcess(rule string, proc *pstypes.PS) error {
+	r.kills = append(r.kills, kill{rule, proc.PID, len(r.alerts)})
+	return r.killErr
 }
 
 func (r *recorder) Submit(scan *client.Scan) bool {
@@ -97,7 +115,7 @@ func newTestScanner(t *testing.T, cfg config.Config) (*Scanner, *recorder) {
 	signature.InitStore()
 	cfg.Scanner = limits
 	rec := new(recorder)
-	s, err := NewScanner(newSnapshotter(), rec, cfg)
+	s, err := NewScanner(newSnapshotter(), rec, rec, cfg)
 	require.NoError(t, err)
 	s.scans = rec
 	return s, rec
@@ -299,6 +317,84 @@ func TestScannerAlerts(t *testing.T) {
 	assert.Empty(t, rec.takeAlerts())
 }
 
+func TestScannerRemediation(t *testing.T) {
+	enabled := config.Config{Remediation: config.Remediation{Enabled: true}}
+	critical := match(ytypes.Meta{Identifier: "score", Value: 80})
+	mixed := client.Result{Matches: []ytypes.MatchRule{
+		{Rule: "harmless", Metas: []ytypes.Meta{{Identifier: "score", Value: 79}}},
+		{Rule: "evil", Metas: []ytypes.Meta{{Identifier: "score", Value: 95}}},
+	}}
+	unknown := newEvent(event.CreateProcess, actor, pid(900))
+
+	var tests = []struct {
+		name   string
+		cfg    config.Config
+		evt    *event.Event
+		result client.Result
+		err    error
+		kills  []kill
+		// texts are the texts of the alerts
+		texts []string
+	}{
+		{"off by default", config.Config{}, alloc(windows.PAGE_EXECUTE_READWRITE), critical, nil, nil, []string{"Threat detected evil"}},
+		// the actor allocates in the target
+		{"ends the scanned process", enabled, alloc(windows.PAGE_EXECUTE_READWRITE), critical, nil,
+			[]kill{{"evil", target.PID, 0}}, []string{"Threat detected evil. Process target.exe (700) was ended"}},
+		{"only critical rules count", enabled, alloc(windows.PAGE_EXECUTE_READWRITE), match(ytypes.Meta{Identifier: "score", Value: 79}), nil,
+			nil, []string{"Threat detected evil"}},
+		{"rules without a score don't count", enabled, alloc(windows.PAGE_EXECUTE_READWRITE), match(), nil,
+			nil, []string{"Threat detected evil"}},
+		{"one of the rules is critical", enabled, alloc(windows.PAGE_EXECUTE_READWRITE), mixed, nil,
+			[]kill{{"evil", target.PID, 0}}, []string{"Threat detected harmless", "Threat detected evil. Process target.exe (700) was ended"}},
+		{"file", enabled, file(`C:\Temp\a.exe`), critical, nil, nil, []string{"Threat detected evil"}},
+		{"file of a view", enabled, view(sys.SectionRWX, 8192, `C:\Temp\a.dll`), critical, nil, nil, []string{"Threat detected evil"}},
+		{"registry value", enabled, regValue(registry.BINARY, []byte("x")), critical, nil, nil, []string{"Threat detected evil"}},
+		{"process that can't be told apart", enabled, unknown, critical, nil,
+			nil, []string{"Threat detected evil. Process 900 was not ended: its start time is unknown"}},
+		{"protected process", enabled, alloc(windows.PAGE_EXECUTE_READWRITE), critical, errors.New("the process is protected"),
+			[]kill{{"evil", target.PID, 0}}, []string{"Threat detected evil. Process target.exe (700) was not ended: the process is protected"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, rec := newTestScanner(t, tt.cfg)
+			rec.killErr = tt.err
+			require.NoError(t, s.HandleEvent(tt.evt))
+			rec.scans[0].Done(tt.result, nil)
+
+			assert.Equal(t, tt.kills, rec.kills)
+			var texts []string
+			for _, alert := range rec.takeAlerts() {
+				texts = append(texts, alert.Text)
+			}
+			assert.Equal(t, tt.texts, texts)
+		})
+	}
+
+	t.Run("process that was replaced during the scan", func(t *testing.T) {
+		s, rec := newTestScanner(t, enabled)
+		require.NoError(t, s.HandleEvent(alloc(windows.PAGE_EXECUTE_READWRITE)))
+		replaced := &pstypes.PS{PID: target.PID, StartTime: target.StartTime.Add(time.Second)}
+		psnap := new(ps.SnapshotterMock)
+		psnap.On("Contains", target.PID).Return(replaced, true)
+		psnap.On("Find", target.PID).Return(replaced, true)
+		s.psnap = psnap
+		rec.scans[0].Done(critical, nil)
+		assert.Empty(t, rec.kills)
+		assert.Equal(t, "Threat detected evil. Process 700 had already ended", rec.takeAlerts()[0].Text)
+	})
+
+	t.Run("alert template", func(t *testing.T) {
+		cfg := enabled
+		cfg.AlertTemplate = "{{ .Match.Rule }}"
+		s, rec := newTestScanner(t, cfg)
+		require.NoError(t, s.HandleEvent(alloc(windows.PAGE_EXECUTE_READWRITE)))
+		rec.scans[0].Done(critical, nil)
+		alert := rec.takeAlerts()[0]
+		assert.Equal(t, "evil", alert.Text)
+		assert.Equal(t, "Process target.exe (700) was ended", alert.Labels[remediationLabel])
+	})
+}
+
 func TestScannerReportsCrashes(t *testing.T) {
 	s, rec := newTestScanner(t, config.Config{})
 	require.NoError(t, s.HandleEvent(file(`C:\Temp\a.exe`)))
@@ -320,7 +416,7 @@ func TestScannerReportsCrashes(t *testing.T) {
 }
 
 func TestNewScannerValidatesLimits(t *testing.T) {
-	_, err := NewScanner(newSnapshotter(), new(recorder), config.Config{Scanner: config.Scanner{MemoryLimit: 1 << 20, CPULimit: 20}})
+	_, err := NewScanner(newSnapshotter(), new(recorder), new(recorder), config.Config{Scanner: config.Scanner{MemoryLimit: 1 << 20, CPULimit: 20}})
 	require.ErrorContains(t, err, "yara.scanner.memory-limit")
 }
 
@@ -339,11 +435,11 @@ func TestScannerEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	rules := filepath.Join(dir, "rules")
 	require.NoError(t, os.Mkdir(rules, 0o700))
-	const ping = `rule ping { meta: threat_name = "Ping" strings: $a = "ping.pdb" condition: $a }`
+	const ping = `rule ping { meta: threat_name = "Ping" score = 90 strings: $a = "ping.pdb" condition: $a }`
 	require.NoError(t, os.WriteFile(filepath.Join(rules, "ping.yar"), []byte(ping), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(rules, "broken.yar"), []byte("rule {"), 0o600))
 
-	cmd := exec.Command(`C:\Windows\System32\PING.EXE`, "-n", "60", "127.0.0.1")
+	cmd := exec.Command(`C:\Windows\System32\PING.EXE`, "-n", "120", "127.0.0.1")
 	started := time.Now()
 	require.NoError(t, cmd.Start())
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
@@ -352,7 +448,7 @@ func TestScannerEndToEnd(t *testing.T) {
 	psnap.On("Find", proc.PID).Return(proc, true)
 
 	rec := new(recorder)
-	s, err := newScanner(path, psnap, rec, config.Config{
+	s, err := newScanner(path, psnap, rec, rec, config.Config{
 		ScanTimeout:  10 * time.Second,
 		FastScanMode: true,
 		Scanner:      limits,
@@ -400,4 +496,27 @@ func TestScannerEndToEnd(t *testing.T) {
 			assert.NotEmpty(c, rec.takeAlerts())
 		}, 15*time.Second, 100*time.Millisecond)
 	})
+
+	t.Run("remediation", func(t *testing.T) {
+		s.config.Remediation.Enabled = true
+		s.killer = osKiller{probe.NewProcessKiller(probe.NewProcessKillerOS(psnap))}
+		require.NoError(t, s.HandleEvent(tests[0].evt))
+		require.Eventually(t, func() bool {
+			return slices.ContainsFunc(rec.takeAlerts(), func(alert alertsender.Alert) bool {
+				return strings.HasSuffix(alert.Text, "was ended")
+			})
+		}, 15*time.Second, 50*time.Millisecond)
+		// ping would end with another code
+		err := cmd.Wait()
+		require.Error(t, err)
+		assert.Equal(t, 1, cmd.ProcessState.ExitCode())
+	})
+}
+
+// osKiller is the process killer of the probe without the probe.
+type osKiller struct{ *probe.ProcessKiller }
+
+func (k osKiller) KillProcess(rule string, proc *pstypes.PS) error {
+	_, err := k.ProcessKiller.KillProcess(rule, proc)
+	return err
 }

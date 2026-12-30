@@ -46,6 +46,7 @@ const (
 	excludedFiles     = "yara.excluded-files"
 	memoryLimit       = "yara.scanner.memory-limit"
 	cpuLimit          = "yara.scanner.cpu-limit"
+	remediation       = "yara.remediation.enabled"
 )
 
 const (
@@ -96,6 +97,13 @@ func (s Scanner) Validate() error {
 	return nil
 }
 
+// Remediation controls what follows from a match besides the alert.
+type Remediation struct {
+	// Enabled indicates if a process is ended when a critical rule matches in
+	// its memory.
+	Enabled bool `json:"yara.remediation.enabled" yaml:"yara.remediation.enabled"`
+}
+
 // Config stores YARA scanner specific configuration.
 type Config struct {
 	// Enabled indicates if YARA watcher is enabled.
@@ -124,6 +132,8 @@ type Config struct {
 	ExcludedFiles []string `json:"yara.excluded-files" yaml:"yara.excluded-files"`
 	// Scanner contains the limits of the scanner process.
 	Scanner Scanner `json:"yara.scanner" yaml:"yara.scanner"`
+	// Remediation controls if processes with a match are ended.
+	Remediation Remediation `json:"yara.remediation" yaml:"yara.remediation"`
 }
 
 // InitFromViper initializes Yara config from Viper.
@@ -140,6 +150,7 @@ func (c *Config) InitFromViper(v *viper.Viper) {
 	c.ExcludedProcesses = v.GetStringSlice(excludedProcesses)
 	c.Scanner.MemoryLimit = uint64(v.GetSizeInBytes(memoryLimit))
 	c.Scanner.CPULimit = v.GetUint32(cpuLimit)
+	c.Remediation.Enabled = v.GetBool(remediation)
 
 	all := v.AllSettings()
 	if _, ok := all["yara"]; !ok {
@@ -169,6 +180,7 @@ func AddFlags(flags *pflag.FlagSet) {
 	flags.String(memoryLimit, "512mb", "Specifies the maximum memory of the scanner process. The process is restarted if it needs more")
 	// Viper returns the default of an unsigned flag as string, which the schema rejects.
 	flags.Int(cpuLimit, 20, "Specifies the maximum share of the CPU time of the host for the scanner process, in percent")
+	flags.Bool(remediation, false, "Ends the process if a rule with a score of 80 or more matches in its memory")
 }
 
 // ShouldSkipProcess determines whether the specified full process image path is rejected by the scanner.

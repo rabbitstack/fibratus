@@ -279,3 +279,7 @@ func TestKillTerminatesLiveProcess(t *testing.T) {
 		assert.Equal(t, (kc.createdAt-uint64(time.Second))/nsecPerTick, ticks, "process should still be alive")
 	})
 }
+
+func maliciousProcess(pid uint32) *pstypes.PS {
+	return &pstypes.PS{PID: pid, Name: "evil", StartBootTime: testStartNs}
+}

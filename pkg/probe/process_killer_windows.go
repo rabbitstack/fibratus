@@ -27,6 +27,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/ps"
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/sys"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/windows"
@@ -148,7 +149,16 @@ func (p *processKiller) unmappedProcess(e *event.Event) (killContext, bool) {
 	if !ok || proc.StartTime.IsZero() || proc.StartTime.After(e.Time()) {
 		return killContext{}, false
 	}
-	return killContext{pid: pid, name: proc.Name, exe: proc.Exe, createdAt: uint64(proc.StartTime.UnixNano())}, true
+	return newKillContext(proc), true
+}
+
+// newKillContext identifies the process by its state.
+func newKillContext(proc *pstypes.PS) killContext {
+	kc := killContext{pid: proc.PID, name: proc.Name, exe: proc.Exe}
+	if !proc.StartTime.IsZero() {
+		kc.createdAt = uint64(proc.StartTime.UnixNano())
+	}
+	return kc
 }
 
 // terminateProcess terminates the process, provided that the creation time of the

@@ -658,3 +658,9 @@ yara:
 
     # Specifies the maximum share of the CPU time of the host in percent. Scans take longer with a lower limit
     #cpu-limit: 20
+
+  # Remediation ends the scanned process if a rule matches in its memory. Only rules with a score of 80 or more
+  # in the metadata do so. Critical system processes are spared
+  #remediation:
+    # Enables/disables the remediation. Public YARA rules can have false positives, so test the rules first
+    #enabled: false

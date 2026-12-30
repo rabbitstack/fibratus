@@ -204,3 +204,19 @@ func TestTerminateProcess(t *testing.T) {
 		require.NoError(t, terminateProcess(1<<30, 0))
 	})
 }
+
+func maliciousProcess(pid uint32) *pstypes.PS {
+	return &pstypes.PS{PID: pid, Name: "evil", StartTime: time.Unix(1600000000, 0)}
+}
+
+func TestKillProcessSparesProtected(t *testing.T) {
+	k, pkos, _ := newTestKiller()
+	sys, err := windows.GetSystemDirectory()
+	require.NoError(t, err)
+
+	lsass := maliciousProcess(500)
+	lsass.Exe = sys + `\lsass.exe`
+	_, err = k.KillProcess("yara", lsass)
+	require.ErrorIs(t, err, ErrKillProtected)
+	assert.Empty(t, pkos.killed)
+}

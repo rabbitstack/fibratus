@@ -26,6 +26,7 @@ import (
 	"errors"
 	"expvar"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -393,6 +394,9 @@ func (c *Client) rules() *ruleSet {
 	return c.wanted
 }
 
+// sourceName leaves out the separator that follows an empty namespace.
+func sourceName(id string) string { return strings.TrimPrefix(id, ":") }
+
 // loadRules gives the latest rules to the scanner. If they are of no use, it
 // goes back to the last ones that worked.
 func (c *Client) loadRules(s *session) error {
@@ -404,7 +408,7 @@ func (c *Client) loadRules(s *session) error {
 			return fmt.Errorf("couldn't load the YARA rules: %w", err)
 		}
 		for _, e := range loaded.Errors {
-			log.Errorf("couldn't load a YARA rule from %s, line %d: %s", e.GetSourceId(), e.GetLine(), e.GetMessage())
+			log.Errorf("couldn't load a YARA rule from %s, line %d: %s", sourceName(e.GetSourceId()), e.GetLine(), e.GetMessage())
 		}
 		failedRules.Set(int64(len(loaded.Errors)))
 		loadedRules.Set(int64(loaded.Rules))

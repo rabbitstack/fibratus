@@ -171,7 +171,7 @@ func (s *Sensor) Run() error {
 		s.probe.AddEventHandler(s.engine)
 	}
 	if s.config.Yara.Enabled {
-		scanner, err := yara.NewScanner(s.psnap, s.alerts, s.config.Yara)
+		scanner, err := yara.NewScanner(s.psnap, s.alerts, s.probe, s.config.Yara)
 		if err != nil {
 			return err
 		}

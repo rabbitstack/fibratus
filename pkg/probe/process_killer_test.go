@@ -160,6 +160,52 @@ func TestProcessKillerDisarms(t *testing.T) {
 	assert.Equal(t, 3, pkos.numKilled())
 }
 
+func TestProcessKillerKillProcess(t *testing.T) {
+	k, pkos, _ := newTestKiller(WithKillLimit(2, time.Minute))
+
+	report, err := k.KillProcess("yara", maliciousProcess(100))
+	require.NoError(t, err)
+	assert.Equal(t, "yara", report.Rule)
+	assert.Equal(t, KillActionStatusPerformed, report.Status)
+	require.Len(t, pkos.killed, 1)
+	assert.Equal(t, []killContext{newKillContext(maliciousProcess(100))}, pkos.killed[0])
+
+	report, err = k.KillProcess("yara", maliciousProcess(100))
+	require.NoError(t, err)
+	assert.Nil(t, report, "the process is already gone")
+
+	for _, pid := range []uint32{0, 1, k.self} {
+		_, err = k.KillProcess("yara", maliciousProcess(pid))
+		require.ErrorIs(t, err, ErrKillProtected)
+	}
+	_, err = k.KillProcess("yara", &pstypes.PS{PID: 101})
+	require.ErrorIs(t, err, ErrKillUnidentified)
+
+	pkos.fail[101] = true
+	report, err = k.KillProcess("yara", maliciousProcess(101))
+	require.ErrorContains(t, err, "process evil (pid 101) couldn't be killed")
+	assert.Equal(t, KillActionStatusError, report.Status)
+	assert.Equal(t, 2, len(pkos.killed))
+
+	// the matches of the behaviour rules count too
+	k.KillAndReport(testRule(), []*event.Event{psEvent(102, "a")})
+	report, err = k.KillProcess("yara", maliciousProcess(103))
+	require.ErrorIs(t, err, ErrKillDisarmed)
+	assert.Equal(t, KillActionStatusRuleDisarmed, report.Status)
+	assert.Equal(t, 3, len(pkos.killed))
+}
+
+func TestProbeKillProcess(t *testing.T) {
+	proc := maliciousProcess(100)
+	require.ErrorIs(t, new(Probe).KillProcess("yara", proc), ErrKillUnavailable)
+
+	k, pkos, _ := newTestKiller()
+	p := &Probe{PlatformProbe: PlatformProbe{processKiller: k}}
+	require.NoError(t, p.KillProcess("yara", proc))
+	require.NoError(t, p.KillProcess("yara", proc))
+	assert.Equal(t, 1, pkos.numKilled())
+}
+
 func TestProcessKillerFailures(t *testing.T) {
 	k, pkos, _ := newTestKiller()
 	pkos.fail[100] = true

@@ -19,11 +19,14 @@
 package probe
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/rules"
 	log "github.com/sirupsen/logrus"
 )
@@ -36,6 +39,18 @@ const (
 	defaultMaxKills = 30
 	// defaultKillWindow is the time window the kill limit is applied to
 	defaultKillWindow = time.Minute
+)
+
+var (
+	// ErrKillUnavailable signals that the probe doesn't kill processes.
+	ErrKillUnavailable = errors.New("the process killer is unavailable")
+	// ErrKillProtected signals that the process must not be killed.
+	ErrKillProtected = errors.New("the process is protected")
+	// ErrKillUnidentified signals that the start time of the process is unknown,
+	// so another process could be killed by mistake.
+	ErrKillUnidentified = errors.New("the start time of the process is unknown")
+	// ErrKillDisarmed signals that too many processes were killed recently.
+	ErrKillDisarmed = errors.New("too many processes were killed in a short period")
 )
 
 // killContext identifies the process instance selected for termination.
@@ -120,8 +135,36 @@ func NewProcessKiller(pkos ProcessKillerOS, opts ...ProcessKillerOption) *Proces
 // kills are serialized, so the same process is never killed twice by the
 // concurrent matches, and the kill limit is exact.
 func (k *ProcessKiller) KillAndReport(rule *rules.Rule, events []*event.Event) *KillActionReport {
-	kcs := k.os.getProcesses(events)
+	return k.kill(rule.Name, k.os.getProcesses(events))
+}
 
+// KillProcess kills the process that is known to be malicious. It is meant for
+// detections that don't stem from the events of the process. The safeguards and
+// the kill limit are shared with the rule matches. The report is nil if the
+// process was killed recently.
+func (k *ProcessKiller) KillProcess(rule string, proc *pstypes.PS) (*KillActionReport, error) {
+	kc := newKillContext(proc)
+	switch {
+	case kc.createdAt == 0:
+		return nil, ErrKillUnidentified
+	case !k.isKillAllowed(kc):
+		return nil, ErrKillProtected
+	}
+	report := k.kill(rule, []killContext{kc})
+	if report == nil {
+		return nil, nil
+	}
+	switch report.Status {
+	case KillActionStatusPerformed:
+		return report, nil
+	case KillActionStatusRuleDisarmed:
+		return report, ErrKillDisarmed
+	default:
+		return report, fmt.Errorf("process %s (pid %d) couldn't be killed", kc.name, kc.pid)
+	}
+}
+
+func (k *ProcessKiller) kill(rule string, kcs []killContext) *KillActionReport {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
@@ -131,11 +174,11 @@ func (k *ProcessKiller) KillAndReport(rule *rules.Rule, events []*event.Event) *
 	targets := kcs[:0]
 	for _, kc := range kcs {
 		if !k.isKillAllowed(kc) {
-			log.Warnf("[%s] refusing to kill protected process %s (pid %d)", rule.Name, kc.name, kc.pid)
+			log.Warnf("[%s] refusing to kill protected process %s (pid %d)", rule, kc.name, kc.pid)
 			continue
 		}
 		if _, ok := k.recent[killKey{kc.pid, kc.createdAt}]; ok {
-			log.Debugf("[%s] process %s (pid %d) was already killed", rule.Name, kc.name, kc.pid)
+			log.Debugf("[%s] process %s (pid %d) was already killed", rule, kc.name, kc.pid)
 			continue
 		}
 		targets = append(targets, kc)
@@ -144,7 +187,7 @@ func (k *ProcessKiller) KillAndReport(rule *rules.Rule, events []*event.Event) *
 		return nil
 	}
 
-	report := &KillActionReport{Rule: rule.Name, CreatedAt: now}
+	report := &KillActionReport{Rule: rule, CreatedAt: now}
 	// the processes of a single match are killed together, so the limit
 	// can be exceeded by the number of the events in the match
 	if len(k.killTimes) >= k.maxKills {
