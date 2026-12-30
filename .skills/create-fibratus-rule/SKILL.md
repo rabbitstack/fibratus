@@ -1,6 +1,6 @@
 ---
 name: create-fibratus-rule
-description: Scaffold a new Fibratus detection rule on its own branch. Takes a rule name and a MITRE tactic id (e.g. TA0005), optionally a reference link (Elastic Defend rule, Sigma rule, blog, attack retrospective) to inspire the rule. Use when the user wants to create, add, or start a new Fibratus rule.
+description: Scaffold a new Fibratus detection rule on its own branch. Takes a rule name and a MITRE tactic id (e.g. TA0005), optionally a reference link (Elastic Defend rule, Sigma rule, blog, attack retrospective) to inspire the rule. Builds a harmless test binary that proves the rule fires and withstands adversary evasions. Use when the user wants to create, add, or start a new Fibratus rule, or to validate one with a test binary.
 argument-hint: <rule name> <MITRE tactic id> [reference link or extra context]
 ---
 
@@ -57,15 +57,61 @@ Inputs:
 
 5. **Validate.** Run `fibratus.exe rules validate` against the new file when a condition was drafted. Check `rules validate --help` for how to point it at a file or directory. Report errors as-is and fix them if the fix is obvious.
 
-6. **Offer a way to trigger and test the rule.** Once the rule is drafted, propose how to make it fire, so the user can confirm it works:
-   - A **command, script, or minimal program** that produces the exact behavior the condition matches (PowerShell, cmd, a small C/Go/C# snippet, a LOLBin invocation, and so on). Prefer the simplest thing that triggers every predicate in the condition, tied to the specific events and fields used.
-   - The **environment needed**: Windows version or build, elevated privileges, required services, tools to install, test files or registry keys to create, and whether a VM or sandbox is advisable. Say so if the technique is risky or noisy (credential dumping, injection, anything that could destabilize the host) and recommend an isolated VM.
-   - How to **run Fibratus against the rule**: the exact command to load only this rule (check `fibratus run --help` and the config for the rules directory and filter options, rather than guessing flags) and what alert or output to expect.
-   - If useful, a **negative test** that should not fire the rule, to check for false positives.
-   - If the condition is empty or the behavior can't be reproduced safely, say so instead of inventing a test.
-   - Check any script against the condition's fields before offering it. Don't run attack-like commands yourself. Present them and let the user run them.
+6. **Prove the rule with a test binary.** A rule that validates only parses. Build a small harmless program that performs the behavior, run it against the sensor, and show that the rule fires, survives evasions and stays quiet on legitimate use. If the condition is empty or the behavior can't be reproduced safely, say so and skip this step instead of inventing a test.
 
-7. **Report.** Give the branch name (or say none was created outside the repo), the rule file path, what was filled in, what was left for the user (condition, severity, and so on), any translation gaps from the source rule, and the test proposal from step 6. Don't commit or push unless the user asks.
+   **6.1 List the evasions first.** Go through the condition predicate by predicate and ask what an attacker would change to make it false while the technique still works. Write the answers down before writing code, otherwise the cases end up testing what the rule already catches. Take the ones that apply:
+
+   | The rule relies on | Evasion to try |
+   |---|---|
+   | Process name or path | Copy or rename the binary, run it from another directory, run it from a directory the rule excludes that an ordinary user can write to |
+   | Command line | Reordered or abbreviated flags, extra quotes, `/` instead of `-`, or the API call with no command line at all |
+   | Parent process | Another parent, an intermediate process, parent spoofing between the test's own processes |
+   | An API in the callstack | The `Nt*` counterpart, another API with the same effect, a direct or an indirect syscall (see `pkg/probe/_fixtures/direct-syscall` and `indirect-syscall`) |
+   | Access mask, protection or region type | The smallest mask that still works, `RW` then `RX` instead of `RWX`, mapped or image memory instead of private |
+   | File, registry or pipe path | Other letter case, 8.3 names, `\\?\` prefix, junctions, hard links, write to another name and rename |
+   | Sequence | Pause longer than `maxspan`, steps split over threads or processes, unrelated events in between |
+   | Signature or trusted directory exclusions | The behavior driven from a signed interpreter or host process |
+
+   Aim for the two to five evasions that a real attacker would try first. Drop those that no longer perform the technique, and say which ones you left out and why.
+
+   **6.2 Write the binary.** Work in `%TEMP%\fibratus-rule-tests\<rule file name without .yml>`, not in the repo, so nothing is committed or loaded by accident.
+   - Check which toolchains exist (`go version`, `gcc --version`, `where.exe cl`, `dotnet --list-sdks`, `python --version`) and don't install any. Go is the default. Use C or C++ when the callstack, syscalls or memory layout matter, because the Go runtime adds its own frames and memory events. Use Python or PowerShell only if a signed or interpreted host is the point of the case.
+   - One program with the case name as its argument is enough, unless a case needs another image name or language.
+   - Every case **verifies its own effect** and exits with 0 only if the behavior happened, for example the key was written or the thread ran. On any error it prints the failing call and its error code and exits with another code. A case that failed quietly looks just like a missed detection.
+   - Add at least one **benign** case: the closest legitimate behavior, which must not fire.
+   - Don't shape the binary after the rule. It performs the technique the way an attacker would. If a predicate only holds because of an artificial detail of the binary, the rule is wrong.
+
+   **6.3 Keep it harmless.** All of these apply to every case:
+   - It only touches what it created: its own child processes, a fresh temp directory, a key such as `HKCU\Software\FibratusRuleTest`, loopback connections. If the technique needs a fixed system location, use a unique name there, restore what was changed, and tell the user first.
+   - Injected or executed code does nothing. A function that returns, or a shellcode of a single `ret`, is enough.
+   - It doesn't read or keep real credentials, dump the memory of processes it doesn't own, turn off or modify security products, leave persistence behind, destroy data, download anything or contact other hosts.
+   - It cleans up on every exit path and has a time limit.
+   - It isn't packed or obfuscated, and the evasions are aimed at the predicates of this rule only, never at getting past antivirus or another product. If antivirus blocks it, report that. Don't add exclusions.
+   - If only a sensitive target such as LSASS can satisfy the condition, don't build that case. Test the parts that a decoy process can cover, state what is left unproven, and recommend an isolated VM.
+
+   **6.4 Run it.** Building needs no permission. **Running does:** tell the user what each case does, where it would run and whether you advise a VM, then wait for approval. Describe the cases in `cases.json` and use the runner next to this file, whose header documents the format:
+
+   ```
+   powershell -ExecutionPolicy Bypass -File <skill dir>\scripts\test-rule.ps1 `
+     -Fibratus <fibratus.exe> -Rule <rule file> -Macros "<root>\rules\macros\*.yml" `
+     -Cases <work dir>\cases.json -OutDir <work dir>\out
+   ```
+
+   - It starts its own sensor with only this rule, so no other rule can fire or kill the test. It needs an elevated prompt. If this session isn't elevated, give the user the filled-in command and read `out\results.json` when they are done.
+   - Only one sensor can run at a time. If the runner reports a running one, ask the user. Never stop their sensor yourself.
+   - The binary runs elevated and as a child of PowerShell. If the condition looks at the integrity level or the parent process, account for that, for example with a case that starts its own helper.
+   - The runner is Windows only. For a Linux rule follow the same steps by hand.
+
+   **6.5 Judge the result.**
+   - `BROKEN`: the case didn't perform the behavior. Fix the binary, it says nothing about the rule.
+   - `UNATTRIBUTED`: the rule fired, but for a process outside the tree of the binary. Read the alert in `results.json`. It is either a false positive or an event that Fibratus attributes to another process.
+   - A **baseline** that doesn't fire: find the predicate that fails. Start `fibratus.exe run` with a part of the condition as the filter and add predicates until the event disappears. If the event never shows up, the telemetry is missing, which is a gap to report.
+   - An **evasion** that doesn't fire is a weakness of the rule. Anchor the condition on what the technique can't avoid and run **all** cases again. Never fix it by matching the name, path or strings of the test binary, and never drop the case or change its kind to get a pass.
+   - A **benign** case that fires is a false positive. Narrow the condition, then run all cases again.
+   - Stop after three rounds, or earlier if a fix would cost too many false positives or needs telemetry Fibratus lacks. Keep the case as failed and report it as a known gap.
+   - After any change to the condition, repeat step 5.
+
+7. **Report.** Give the branch name (or say none was created outside the repo), the rule file path, what was filled in, what was left for the user (condition, severity, and so on), any translation gaps from the source rule, and the test results: a table with every case, what it does, and whether the rule fired. List the evasions that still get through and those not tested. If the binary wasn't run, say plainly that the rule is **unproven** and give the command to run it. Never call a rule proven or evasion resistant beyond the cases that ran. Give the path of the test sources, and offer to delete them or keep them. Don't commit or push unless the user asks.
 
 ## Notes
 
