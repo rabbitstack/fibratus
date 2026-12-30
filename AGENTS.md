@@ -115,6 +115,8 @@ Rules live in `rules/`, shared macros in `rules/macros/macros.yml`, and Linux ru
 **Writing the rule**
 
 - Scope the event type first, using a macro (`open_process`, `load_dll`, `create_file`, `spawn_process`). A rule without an event scope is discarded by the engine.
+- The event predicate is the first condition of the rule and of every sequence step, even if its macro reads an expensive field. Don't swap the macro for another one to move a condition ahead of it.
+- Exceptions, such as `not (...)` and `not imatches`, go at the end.
 - Prefer macros over raw expressions. If the same expression shows up in a second rule, add a macro instead of copying it.
 - Order cheap, selective predicates first and expensive ones (`thread.callstack.*`, `get_reg_value`, YARA, PE fields) last, so lazy evaluation skips them.
 - Match Windows paths case-insensitively with `imatches` / `iin` and the `?:\\` drive wildcard, as the existing rules do. Don't mix Windows and Linux fields, events or macros in one rule.
