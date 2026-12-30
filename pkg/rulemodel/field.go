@@ -111,10 +111,13 @@ func IsExpensive(f fields.Field) bool {
 	s := string(f)
 	return f.IsPeField() ||
 		strings.Contains(s, ".signature.") ||
-		strings.Contains(s, ".callstack.") ||
+		isCallstack(f) ||
 		f.IsImageCert() ||
 		isModuleFileMeta(f)
 }
+
+// isCallstack reports if the field reads the resolved call stack.
+func isCallstack(f fields.Field) bool { return strings.Contains(string(f), ".callstack.") }
 
 // isModuleFileMeta reports if the module field reads the file metadata store.
 func isModuleFileMeta(f fields.Field) bool {
@@ -138,7 +141,11 @@ type OrderWarning struct {
 
 // ExpensiveBeforeCheap lists the places where an operand that reads an
 // expensive field precedes an operand that reads only cheap fields, in a
-// chain of AND or OR operators.
+// chain of AND or OR operators. Pseudo fields are not taken into account,
+// and the event predicate that opens a chain is never asked to move. A macro
+// counts as one condition. Exceptions belong at the end, so a negated operand
+// is never asked to move ahead either. The call stack condition follows the
+// event predicate, so nothing is asked to move ahead of it.
 func ExpensiveBeforeCheap(p *eval.Program) []OrderWarning {
 	var ws []OrderWarning
 	lintOrder(p.GetExpr(), IsExpensive, func(w OrderWarning) { ws = append(ws, w) })
@@ -161,16 +168,23 @@ func lintOrder(expr ast.Expr, expensive func(fields.Field) bool, report func(Ord
 		if expr.Op != lexer.And && expr.Op != lexer.Or {
 			return
 		}
-		operands := chain(expr, expr.Op, nil)
+		operands := chain(expr.RHS, expr.Op, chain(expr.LHS, expr.Op, nil))
 		for _, op := range operands {
 			lintOrder(op, expensive, report)
 		}
 		for i, op := range operands {
+			// the event predicate stays first, whatever its macro reads
+			if i == 0 && slices.Contains(operandFields(op), fields.EvtName) {
+				continue
+			}
 			ef, ok := firstExpensive(op, expensive)
 			if !ok {
 				continue
 			}
 			for _, later := range operands[i+1:] {
+				if isNegated(later) {
+					continue
+				}
 				if cf, ok := onlyCheap(later, expensive); ok {
 					report(OrderWarning{Expensive: ef, Cheap: cf})
 					break
@@ -180,9 +194,25 @@ func lintOrder(expr ast.Expr, expensive func(fields.Field) bool, report func(Ord
 	}
 }
 
-// chain flattens the nested expressions of the same operator in written order.
+// isNegated reports if the operand is an exception, such as not (...)
+// or a negated operator.
+func isNegated(expr ast.Expr) bool {
+	for {
+		switch e := expr.(type) {
+		case *ast.ParenExpr:
+			expr = e.Expr
+		case *ast.NotExpr:
+			return true
+		default:
+			return false
+		}
+	}
+}
+
+// chain flattens the nested expressions of the same operator in written order,
+// stopping at the macro bodies.
 func chain(expr ast.Expr, op lexer.Token, operands []ast.Expr) []ast.Expr {
-	if b, ok := expr.(*ast.BinaryExpr); ok && b.Op == op {
+	if b, ok := expr.(*ast.BinaryExpr); ok && b.Op == op && !b.Macro {
 		return chain(b.RHS, op, chain(b.LHS, op, operands))
 	}
 	return append(operands, expr)
@@ -200,7 +230,7 @@ func operandFields(expr ast.Expr) []fields.Field {
 
 func firstExpensive(expr ast.Expr, expensive func(fields.Field) bool) (fields.Field, bool) {
 	for _, f := range operandFields(expr) {
-		if expensive(f) {
+		if !fields.IsPseudoField(f) && !isCallstack(f) && expensive(f) {
 			return f, true
 		}
 	}
@@ -209,12 +239,14 @@ func firstExpensive(expr ast.Expr, expensive func(fields.Field) bool) (fields.Fi
 
 // onlyCheap reports if the operand reads at least one field, and
 // none of them is expensive. It returns the first field of the operand.
+// An operand that iterates a pseudo field is never cheap, since it walks
+// a collection whatever fields its predicate reads.
 func onlyCheap(expr ast.Expr, expensive func(fields.Field) bool) (fields.Field, bool) {
 	flds := operandFields(expr)
 	if len(flds) == 0 {
 		return "", false
 	}
-	if slices.ContainsFunc(flds, expensive) {
+	if slices.ContainsFunc(flds, expensive) || slices.ContainsFunc(flds, fields.IsPseudoField) {
 		return "", false
 	}
 	return flds[0], true

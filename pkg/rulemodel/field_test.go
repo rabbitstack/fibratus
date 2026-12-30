@@ -129,6 +129,101 @@ func TestLintOrder(t *testing.T) {
 	}
 }
 
+func TestLintOrderIgnoresPseudoFields(t *testing.T) {
+	// ps._modules stands in for both kinds, since it must be neither
+	expensive := func(f fields.Field) bool { return f == fields.EvtDesc || f == fields.PsModules }
+
+	tests := []struct {
+		expr string
+		want []OrderWarning
+	}{
+		{`evt.desc = 'b' and foreach(ps._modules, $m, $m.name = 'a')`, nil},
+		{`evt.desc = 'b' and foreach(ps._modules, $m, $m.name = ps.name, ps.name)`, nil},
+		{`foreach(ps._modules, $m, $m.name = 'a') and evt.name = 'a'`, nil},
+		{`evt.desc = 'b' and foreach(ps._modules, $m, $m.name = 'a') and evt.name = 'a'`, []OrderWarning{{fields.EvtDesc, fields.EvtName}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.expr, func(t *testing.T) {
+			expr, err := parser.Parse(tt.expr)
+			require.NoError(t, err)
+			var got []OrderWarning
+			lintOrder(expr, expensive, func(w OrderWarning) { got = append(got, w) })
+			assert.ElementsMatch(t, tt.want, got)
+		})
+	}
+}
+
+func TestLintOrderKeepsEventPredicateFirst(t *testing.T) {
+	expensive := func(f fields.Field) bool { return f == fields.EvtDesc }
+
+	tests := []struct {
+		expr string
+		want []OrderWarning
+	}{
+		{`(evt.name = 'a' and evt.desc = 'b') and evt.pid = 1`, nil},
+		{`((evt.name = 'a' and evt.desc = 'b') or evt.name = 'c') and evt.pid = 1`, nil},
+		{`evt.name = 'a' and evt.desc = 'b' and evt.pid = 1`, []OrderWarning{{fields.EvtDesc, fields.EvtPID}}},
+		{`(evt.name = 'a' and evt.desc = 'b' and evt.pid = 1) and evt.tid = 1`, []OrderWarning{{fields.EvtDesc, fields.EvtPID}}},
+		{`evt.pid = 1 and (evt.name = 'a' and evt.desc = 'b') and evt.tid = 1`, []OrderWarning{{fields.EvtDesc, fields.EvtTID}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.expr, func(t *testing.T) {
+			expr, err := parser.Parse(tt.expr)
+			require.NoError(t, err)
+			var got []OrderWarning
+			lintOrder(expr, expensive, func(w OrderWarning) { got = append(got, w) })
+			assert.ElementsMatch(t, tt.want, got)
+		})
+	}
+}
+
+func TestLintOrderKeepsExceptionsLast(t *testing.T) {
+	expensive := func(f fields.Field) bool { return f == fields.EvtDesc }
+
+	tests := []struct {
+		expr string
+		want []OrderWarning
+	}{
+		{`evt.desc = 'b' and evt.name not in ('a')`, nil},
+		{`evt.desc = 'b' and evt.name not imatches 'a*'`, nil},
+		{`evt.desc = 'b' and not (evt.name = 'a' and evt.pid = 1)`, nil},
+		{`evt.desc = 'b' and (not (evt.name = 'a'))`, nil},
+		{`evt.desc = 'b' and evt.name not in ('a') and evt.pid = 1`, []OrderWarning{{fields.EvtDesc, fields.EvtPID}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.expr, func(t *testing.T) {
+			expr, err := parser.Parse(tt.expr)
+			require.NoError(t, err)
+			var got []OrderWarning
+			lintOrder(expr, expensive, func(w OrderWarning) { got = append(got, w) })
+			assert.ElementsMatch(t, tt.want, got)
+		})
+	}
+}
+
+func TestLintOrderKeepsCallstackAhead(t *testing.T) {
+	expensive := func(f fields.Field) bool { return f == fields.EvtDesc || f == fields.ThreadCallstackSymbols }
+
+	tests := []struct {
+		expr string
+		want []OrderWarning
+	}{
+		{`thread.callstack.symbols imatches 'a' and evt.pid = 1`, nil},
+		// the call stack isn't offered as the cheap condition either
+		{`evt.desc = 'b' and thread.callstack.symbols imatches 'a'`, nil},
+		{`(thread.callstack.symbols imatches 'a' and evt.desc = 'b') and evt.pid = 1`, []OrderWarning{{fields.EvtDesc, fields.EvtPID}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.expr, func(t *testing.T) {
+			expr, err := parser.Parse(tt.expr)
+			require.NoError(t, err)
+			var got []OrderWarning
+			lintOrder(expr, expensive, func(w OrderWarning) { got = append(got, w) })
+			assert.ElementsMatch(t, tt.want, got)
+		})
+	}
+}
+
 func TestLintOrderSequenceSteps(t *testing.T) {
 	expensive := func(f fields.Field) bool { return f == fields.EvtDesc }
 	expr, err := parser.Parse(`sequence
