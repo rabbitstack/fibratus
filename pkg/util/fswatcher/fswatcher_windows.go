@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -68,8 +69,8 @@ type dirWatch struct {
 	closed bool
 }
 
-// openDirWatch opens the directory and issues the first read, so the changes made
-// after it returns are not missed. The reader goroutine takes over from there.
+// openDirWatch opens the directory and creates the events. The reader goroutine
+// takes over from there.
 func openDirWatch(dir string) (*dirWatch, error) {
 	p, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
@@ -99,10 +100,6 @@ func openDirWatch(dir string) (*dirWatch, error) {
 		return nil, fmt.Errorf("fswatcher: unable to create the I/O event for %s: %w", dir, err)
 	}
 	dw.ov.HEvent = dw.ioEv
-	if err := dw.issue(); err != nil {
-		dw.release()
-		return nil, err
-	}
 	return dw, nil
 }
 
@@ -116,7 +113,7 @@ func (dw *dirWatch) issue() error {
 }
 
 // release closes the directory handle and the events. It is only called once the
-// reader is done with them, or if the reader never started.
+// reader is done with them.
 func (dw *dirWatch) release() {
 	_ = windows.CloseHandle(dw.ioEv)
 	_ = windows.CloseHandle(dw.handle)
@@ -198,9 +195,15 @@ func (w *Watcher) Add(name string) error {
 	if err != nil {
 		return err
 	}
-	w.watches[name] = dw
+	// the first read is pending once the reader has started, so the changes
+	// made after this call are not missed
+	started := make(chan error, 1)
 	w.wg.Add(1)
-	go w.read(dw)
+	go w.read(dw, started)
+	if err := <-started; err != nil {
+		return err
+	}
+	w.watches[name] = dw
 	return nil
 }
 
@@ -279,14 +282,22 @@ func (w *Watcher) sendError(err error) bool {
 	}
 }
 
-// read waits for the pending directory read to complete and issues the next one,
-// until it is told to stop. It cancels its own pending read on exit, so it never
-// returns before the kernel is done with the buffer.
-func (w *Watcher) read(dw *dirWatch) {
+// read issues the directory reads until it is told to stop, and reports on started
+// how the first one went. It keeps its thread because Windows ties a pending read to
+// the thread that issued it. The read is lost if that thread exits, and canceling it
+// hangs while the thread is blocked elsewhere.
+func (w *Watcher) read(dw *dirWatch, started chan<- error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	defer w.wg.Done()
 	defer close(dw.done)
 	defer dw.release()
 
+	err := dw.issue()
+	started <- err
+	if err != nil {
+		return
+	}
 	evs := []windows.Handle{dw.ioEv, dw.stopEv}
 	for {
 		ev, err := windows.WaitForMultipleObjects(evs, false, windows.INFINITE)
