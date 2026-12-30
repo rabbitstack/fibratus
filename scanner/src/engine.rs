@@ -16,6 +16,8 @@
 
 //! Compiles the rules and runs the scans with YARA-X.
 
+use std::io;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use yara_x::errors::CompileError;
@@ -98,7 +100,28 @@ impl Engine {
 
     /// Scans the memory of a process. Matches never cross a gap between regions,
     /// and `filesize`, `uint16()` and most modules are undefined.
-    pub fn scan_memory(&self, memory: &impl Memory, options: &Options) -> ScanResponse {
+    ///
+    /// The modules of YARA-X cache results per thread, such as the hashes. Only
+    /// the scans of files clear them, so the next process would get the hashes of
+    /// the last file. Each scan has its own thread, which starts without any.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the thread can't be started.
+    pub fn scan_memory(
+        &self,
+        memory: &(impl Memory + Sync),
+        options: &Options,
+    ) -> io::Result<ScanResponse> {
+        thread::scope(|scope| {
+            let scan =
+                thread::Builder::new().spawn_scoped(scope, || self.scan_blocks(memory, options))?;
+            scan.join()
+                .map_err(|_| io::Error::other("the scan panicked"))
+        })
+    }
+
+    fn scan_blocks(&self, memory: &impl Memory, options: &Options) -> ScanResponse {
         let mut scanner = blocks::Scanner::new(&self.rules);
         scanner.fast_scan(options.fast).set_timeout(options.timeout);
 
@@ -279,7 +302,7 @@ mod tests {
         let at = memory::BLOCK_SIZE - 3;
         data[at..at + 6].copy_from_slice(b"needle");
         let memory = FakeMemory::new(&[(0x1000_0000, &data)]);
-        let response = engine.scan_memory(&memory, &options());
+        let response = engine.scan_memory(&memory, &options()).unwrap();
         assert_eq!(names(&response), ["once", "offset"]);
         assert_eq!(
             response.matches[0].strings[0].offset,
@@ -290,11 +313,64 @@ mod tests {
 
         // at the edge of two neighbouring regions
         let memory = FakeMemory::new(&[(0x1000, b"xxxnee"), (0x1006, b"dlexxx")]);
-        assert_eq!(names(&engine.scan_memory(&memory, &options())), ["once"]);
+        assert_eq!(
+            names(&engine.scan_memory(&memory, &options()).unwrap()),
+            ["once"]
+        );
 
         // not across a gap
         let memory = FakeMemory::new(&[(0x1000, b"xxxnee"), (0x2000, b"dlexxx")]);
-        assert!(names(&engine.scan_memory(&memory, &options())).is_empty());
+        assert!(names(&engine.scan_memory(&memory, &options()).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn leaves_modules_and_size_undefined_for_memory() {
+        let (engine, errors) = Engine::compile(
+            1,
+            &[source(
+                "a.yar",
+                "",
+                r#"import "pe"
+                   import "hash"
+                   rule no_pe { condition: not defined pe.is_pe }
+                   rule only_pe { condition: defined pe.is_pe }
+                   rule only_hash { condition: defined hash.md5(0, 2) }
+                   rule only_size { condition: defined filesize }
+                   rule only_header { condition: defined uint16(0) }
+                   rule both { strings: $a = "MZ" condition: $a and (filesize < 1MB or not defined filesize) }"#,
+            )],
+        );
+        assert_eq!(errors, []);
+        let data = b"MZ and more";
+        assert_eq!(
+            names(&engine.scan(data, &options())),
+            ["only_pe", "only_hash", "only_size", "only_header", "both"]
+        );
+        let memory = FakeMemory::new(&[(0x1000, data)]);
+        assert_eq!(
+            names(&engine.scan_memory(&memory, &options()).unwrap()),
+            ["no_pe", "both"]
+        );
+    }
+
+    #[test]
+    fn forgets_the_hashes_of_the_previous_scan() {
+        let (engine, errors) = Engine::compile(
+            1,
+            &[source(
+                "a.yar",
+                "",
+                r#"import "hash"
+                   import "math"
+                   rule md5 { condition: hash.md5(0, 4) == "4034a346ccee15292d823416f7510a2f" }
+                   rule entropy { condition: math.entropy(0, 4) == 2.0 }"#,
+            )],
+        );
+        assert_eq!(errors, []);
+        assert_eq!(names(&engine.scan(b"evil", &options())), ["md5", "entropy"]);
+        let memory = FakeMemory::new(&[(0x1000, b"good")]);
+        let response = engine.scan_memory(&memory, &options()).unwrap();
+        assert!(names(&response).is_empty(), "{:?}", names(&response));
     }
 
     #[test]
@@ -303,7 +379,7 @@ mod tests {
         let memory = FakeMemory::new(&[(0x1000, b"x")]);
         let mut options = options();
         options.timeout = Duration::ZERO;
-        let response = engine.scan_memory(&memory, &options);
+        let response = engine.scan_memory(&memory, &options).unwrap();
         assert_eq!(response.status(), ScanStatus::TimedOut);
         assert!(response.matches.is_empty());
     }

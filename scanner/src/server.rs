@@ -123,7 +123,7 @@ impl Server {
             max_response_size: self.limits.max_response_size as usize,
         };
         Ok(match target {
-            Input::Process(process) => engine.scan_memory(&process, &options),
+            Input::Process(process) => engine.scan_memory(&process, &options)?,
             Input::File(mut file) => {
                 let data = read_file(&mut file, self.limits.max_file_size)?;
                 engine.scan(&data, &options)
