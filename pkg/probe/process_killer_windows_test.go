@@ -33,6 +33,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/ps"
 	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
+	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/util/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -158,7 +159,7 @@ func TestProcessKillerWindowsKill(t *testing.T) {
 		case 100:
 			return errors.New("access denied")
 		case 200:
-			return errPIDReused
+			return sys.ErrProcessReplaced
 		}
 		return nil
 	}}
@@ -195,7 +196,7 @@ func TestTerminateProcess(t *testing.T) {
 	t.Run("reused pid is spared", func(t *testing.T) {
 		cmd, createdAt := start(t)
 		err := terminateProcess(uint32(cmd.Process.Pid), createdAt-uint64(time.Minute))
-		require.ErrorIs(t, err, errPIDReused)
+		require.ErrorIs(t, err, sys.ErrProcessReplaced)
 		assert.Nil(t, cmd.ProcessState)
 	})
 

@@ -27,16 +27,10 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/ps"
+	"github.com/rabbitstack/fibratus/pkg/sys"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/windows"
 )
-
-// startTimeTolerance is the tolerance when comparing the process start time
-// from the event with the creation time of the live process.
-const startTimeTolerance = 2 * time.Second
-
-// errPIDReused indicates the pid now belongs to a different process.
-var errPIDReused = errors.New("pid was reused by another process")
 
 // protectedProcesses are the critical system processes that are never
 // terminated, since killing them takes down the whole machine. They are
@@ -81,7 +75,7 @@ func (kc killContext) isProtected() bool {
 type processKiller struct {
 	// psnap provides the state of the processes the events refer to
 	psnap ps.Snapshotter
-	// terminate terminates the process. It returns errPIDReused if the
+	// terminate terminates the process. It returns sys.ErrProcessReplaced if the
 	// start time doesn't match, and nil if the process doesn't exist anymore
 	terminate func(pid uint32, createdAt uint64) error
 }
@@ -161,7 +155,11 @@ func (p *processKiller) unmappedProcess(e *event.Event) (killContext, bool) {
 // live process matches the expected start time. The unknown start time is not verified.
 // Terminating the process that doesn't exist is not considered an error.
 func terminateProcess(pid uint32, createdAt uint64) error {
-	proc, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	var startTime time.Time
+	if createdAt != 0 {
+		startTime = time.Unix(0, int64(createdAt))
+	}
+	proc, err := sys.OpenProcess(pid, windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION, startTime)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
 			return nil
@@ -169,19 +167,6 @@ func terminateProcess(pid uint32, createdAt uint64) error {
 		return fmt.Errorf("couldn't open pid %d for termination: %w", pid, err)
 	}
 	defer func() { _ = windows.CloseHandle(proc) }()
-
-	if createdAt != 0 {
-		var creation, exit, kernel, user windows.Filetime
-		if err := windows.GetProcessTimes(proc, &creation, &exit, &kernel, &user); err == nil {
-			diff := creation.Nanoseconds() - int64(createdAt)
-			if diff < 0 {
-				diff = -diff
-			}
-			if time.Duration(diff) > startTimeTolerance {
-				return errPIDReused
-			}
-		}
-	}
 
 	if err := windows.TerminateProcess(proc, 1); err != nil {
 		return fmt.Errorf("failed to kill pid %d: %w", pid, err)

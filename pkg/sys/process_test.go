@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/stretchr/testify/assert"
@@ -129,5 +130,39 @@ func BenchmarkEnumProcessModules(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		EnumProcessModules(windows.GetCurrentProcessId())
+	}
+}
+
+func TestOpenProcess(t *testing.T) {
+	const access = windows.PROCESS_QUERY_LIMITED_INFORMATION
+	pid := uint32(os.Getpid())
+	var creation, exit, kernel, user windows.Filetime
+	require.NoError(t, windows.GetProcessTimes(windows.CurrentProcess(), &creation, &exit, &kernel, &user))
+	started := time.Unix(0, creation.Nanoseconds())
+
+	var tests = []struct {
+		name  string
+		pid   uint32
+		start time.Time
+		err   error
+	}{
+		{"exact start time", pid, started, nil},
+		{"start time of the event", pid, started.Add(time.Second), nil},
+		{"unknown start time", pid, time.Time{}, nil},
+		{"started later", pid, started.Add(-time.Minute), ErrProcessReplaced},
+		{"started earlier", pid, started.Add(time.Minute), ErrProcessReplaced},
+		{"no such process", InvalidProcessID, started, windows.ERROR_INVALID_PARAMETER},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			proc, err := OpenProcess(tt.pid, access, tt.start)
+			if tt.err != nil {
+				require.ErrorIs(t, err, tt.err)
+				assert.Zero(t, proc)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, windows.CloseHandle(proc))
+		})
 	}
 }

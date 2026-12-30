@@ -21,6 +21,8 @@
 package sys
 
 import (
+	"errors"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -93,6 +95,33 @@ func ReadProcessMemory[S any](proc windows.Handle, addr uintptr) (*S, error) {
 		return nil, err
 	}
 	return (*S)(unsafe.Pointer(&b[0])), nil
+}
+
+// startTimeTolerance is the tolerance when comparing the expected start time
+// with the one of the live process. The start time from an event is less exact.
+const startTimeTolerance = 2 * time.Second
+
+// ErrProcessReplaced signals that the process identifier now belongs to a
+// different process.
+var ErrProcessReplaced = errors.New("pid was reused by another process")
+
+// OpenProcess opens the process that started at the given time. The access has
+// to contain PROCESS_QUERY_LIMITED_INFORMATION. The zero start time isn't checked.
+func OpenProcess(pid uint32, access uint32, startTime time.Time) (windows.Handle, error) {
+	proc, err := windows.OpenProcess(access, false, pid)
+	if err != nil || startTime.IsZero() {
+		return proc, err
+	}
+	var creation, exit, kernel, user windows.Filetime
+	err = windows.GetProcessTimes(proc, &creation, &exit, &kernel, &user)
+	if err == nil && time.Unix(0, creation.Nanoseconds()).Sub(startTime).Abs() > startTimeTolerance {
+		err = ErrProcessReplaced
+	}
+	if err != nil {
+		_ = windows.CloseHandle(proc)
+		return 0, err
+	}
+	return proc, nil
 }
 
 // IsProcessRunning determines whether the process is in a running state.

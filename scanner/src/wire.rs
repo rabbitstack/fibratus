@@ -97,6 +97,32 @@ mod tests {
         assert_eq!(read_request(&mut r).unwrap(), None);
     }
 
+    // The client of the sensor writes these files and tests them as well.
+    #[test]
+    fn reads_and_writes_the_samples() {
+        let samples = include_bytes!("../../api/scanner/v1/testdata/requests.bin");
+        let mut r = samples.as_slice();
+        let mut copy = Vec::new();
+        while let Some(request) = read_request(&mut r).unwrap() {
+            assert!(request.kind.is_some());
+            copy.extend(frame(&request.encode_to_vec()));
+        }
+        assert_eq!(copy, samples);
+
+        let samples = include_bytes!("../../api/scanner/v1/testdata/responses.bin");
+        let mut r = samples.as_slice();
+        let mut copy = Vec::new();
+        while !r.is_empty() {
+            let (header, rest) = r.split_at(4);
+            let size = u32::from_le_bytes(header.try_into().unwrap()) as usize;
+            let response = Response::decode(&rest[..size]).unwrap();
+            assert!(response.kind.is_some());
+            write_response(&mut copy, &response).unwrap();
+            r = &rest[size..];
+        }
+        assert_eq!(copy, samples);
+    }
+
     #[test]
     fn rejects_malformed_frames() {
         let cases: [(&str, Vec<u8>, io::ErrorKind); 4] = [
