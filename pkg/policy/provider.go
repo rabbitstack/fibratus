@@ -17,9 +17,10 @@
  */
 package policy
 
-// Provider supplies policies to the rule engine. Providers are pluggable.
-// Rules currently come from YAML files in local directories (DirProvider),
-// but other providers, such as a gRPC service that streams the policies to
+// Provider supplies policies to the rule engine and the YARA scanner.
+// Providers are pluggable. Rules currently come from YAML files in local
+// directories (DirProvider), and signatures from YARA files
+// (SignatureDirProvider), but other providers, such as a gRPC service that streams the policies to
 // bidirectional channels, can implement the same contract.
 type Provider interface {
 	// Type returns the provider type used in logs and error messages.

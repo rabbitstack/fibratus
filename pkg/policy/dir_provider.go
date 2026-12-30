@@ -25,21 +25,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
-	"github.com/rabbitstack/fibratus/pkg/util/fswatcher"
 	"github.com/rabbitstack/fibratus/pkg/util/multierror"
 	log "github.com/sirupsen/logrus"
 )
 
 // DirProviderType is the type of the directory provider.
 const DirProviderType = "dir"
-
-// defaultDebounce is the quiet period that has to elapse after the last
-// file system notification before the provider reports the change. Editors
-// and copy operations usually emit several notifications per file.
-const defaultDebounce = 500 * time.Millisecond
 
 // DirProvider loads policies from YAML files that reside in the local
 // file system. Rule and macro paths are glob expressions. All the files
@@ -50,14 +42,7 @@ type DirProvider struct {
 	ruleGlobs  []string
 	macroGlobs []string
 
-	debounce time.Duration
-
-	mu     sync.Mutex
-	cb     func()
-	w      *fswatcher.Watcher
-	done   chan struct{} // closed when the watch goroutine exits
-	timer  *time.Timer
-	closed bool
+	dirWatcher
 }
 
 // NewDirProvider creates the provider that loads rules and macros from
@@ -66,19 +51,12 @@ func NewDirProvider(ruleGlobs, macroGlobs []string) *DirProvider {
 	return &DirProvider{
 		ruleGlobs:  ruleGlobs,
 		macroGlobs: macroGlobs,
-		debounce:   defaultDebounce,
+		dirWatcher: dirWatcher{debounce: defaultDebounce},
 	}
 }
 
 // Type returns the provider type.
 func (p *DirProvider) Type() string { return DirProviderType }
-
-// SetOnPoliciesChanged registers the callback invoked when policy files change.
-func (p *DirProvider) SetOnPoliciesChanged(cb func()) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.cb = cb
-}
 
 // LoadPolicies decodes the policy from all rule and macro files. A file that
 // can't be read, decoded or validated is reported in the returned error, but
@@ -258,110 +236,5 @@ func watchDirs(globs ...[]string) []string {
 // Start starts watching the rule and macro directories. The platforms
 // without the watcher load the policies once and never reload them.
 func (p *DirProvider) Start() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.w != nil || p.closed {
-		return nil
-	}
-
-	dirs := watchDirs(p.ruleGlobs, p.macroGlobs)
-	if len(dirs) == 0 {
-		return nil
-	}
-
-	w, err := fswatcher.NewWatcher()
-	if errors.Is(err, fswatcher.ErrUnsupported) {
-		log.Warn("policy changes can't be watched on this platform")
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("unable to watch policy directories: %w", err)
-	}
-	for _, dir := range dirs {
-		if err := w.Add(dir); err != nil {
-			_ = w.Close()
-			return fmt.Errorf("unable to watch policy directory %s: %w", dir, err)
-		}
-	}
-
-	p.w, p.done = w, make(chan struct{})
-	go p.watch(w, p.done)
-
-	return nil
-}
-
-// watch reports the changes of the YAML files until the watcher is closed.
-func (p *DirProvider) watch(w *fswatcher.Watcher, done chan struct{}) {
-	defer close(done)
-	events, errs := w.Events, w.Errors
-	for events != nil || errs != nil {
-		select {
-		case e, ok := <-events:
-			if !ok {
-				events = nil
-				continue
-			}
-			if isYAMLFile(e.Name) {
-				p.notify()
-			}
-		case err, ok := <-errs:
-			if !ok {
-				errs = nil
-				continue
-			}
-			// the notifications were dropped, so any file may have changed
-			if errors.Is(err, fswatcher.ErrEventOverflow) {
-				p.notify()
-				continue
-			}
-			log.Warnf("policy directory watch error: %v", err)
-		}
-	}
-}
-
-// notify schedules the change callback. A burst of notifications is
-// collapsed into a single callback invocation.
-func (p *DirProvider) notify() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return
-	}
-	if p.timer != nil {
-		p.timer.Stop()
-	}
-	p.timer = time.AfterFunc(p.debounce, p.fire)
-}
-
-func (p *DirProvider) fire() {
-	p.mu.Lock()
-	cb, closed := p.cb, p.closed
-	p.mu.Unlock()
-	if closed || cb == nil {
-		return
-	}
-	cb()
-}
-
-// Close stops watching directories and waits for the watch goroutine to exit.
-func (p *DirProvider) Close() error {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return nil
-	}
-	p.closed = true
-	if p.timer != nil {
-		p.timer.Stop()
-	}
-	w, done := p.w, p.done
-	p.mu.Unlock()
-
-	// the lock is released, since the watch goroutine takes it to notify
-	if w == nil {
-		return nil
-	}
-	err := w.Close()
-	<-done
-	return err
+	return p.start(func() []string { return watchDirs(p.ruleGlobs, p.macroGlobs) }, isYAMLFile)
 }

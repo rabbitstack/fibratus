@@ -166,6 +166,25 @@ func TestLoaderDuplicateAcrossProviders(t *testing.T) {
 	assert.Contains(t, err.Error(), "duplicate id")
 }
 
+func TestLoaderDuplicateSignatures(t *testing.T) {
+	sig := func(source string) *SignatureDef {
+		return NewSignatureDef(YARASignature, "ns", source, nil)
+	}
+	p1 := &fakeProvider{policies: []*Policy{{Source: "one", Type: Signature, Signatures: []*SignatureDef{sig("a.yar"), sig("b.yar")}}}}
+	p2 := &fakeProvider{typ: "grpc", policies: []*Policy{{Source: "two", Type: Signature, Signatures: []*SignatureDef{sig("a.yar"), sig("c.yar")}}}}
+
+	policies, err := NewLoader(p1, p2).LoadPolicies(LoadOptions{})
+	require.EqualError(t, err, "signature ns:a.yar in two is defined more than once")
+	require.Len(t, policies, 2)
+	assert.Len(t, policies[0].Signatures, 2)
+	require.Len(t, policies[1].Signatures, 1)
+	assert.Equal(t, "c.yar", policies[1].Signatures[0].Source)
+
+	// the provider-owned policy is not mutated
+	require.Len(t, p2.policies[0].Signatures, 2)
+	assert.Equal(t, "a.yar", p2.policies[0].Signatures[0].Source)
+}
+
 func TestLoaderProviderError(t *testing.T) {
 	p1 := &fakeProvider{typ: "dir", policies: []*Policy{rulePolicy("ok", rule(id1, "ok"))}, err: errors.New("bad.yml is broken")}
 	p2 := &fakeProvider{typ: "grpc", err: errors.New("connection refused")}

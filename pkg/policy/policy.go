@@ -40,10 +40,16 @@ const (
 // YAMLInternalType denotes the policies decoded from YAML files.
 const YAMLInternalType InternalType = "yaml"
 
+// YARAInternalType denotes the policies with YARA rules.
+const YARAInternalType InternalType = "yara"
+
 // YAMLFsPolicyID denotes the policy id for YAML file system policies.
 const YAMLFsPolicyID ID = "fs"
 
-// Policy is a named group of rules and macros. All rules and macros
+// YARAFsPolicyID denotes the policy id for YARA file system policies.
+const YARAFsPolicyID ID = "yara-fs"
+
+// Policy is a named group of rules, macros and signatures. All of them
 // are always bound to a policy.
 type Policy struct {
 	// ID is the unique policy identifier.
@@ -72,6 +78,8 @@ type Policy struct {
 	Macros []*MacroDef
 	// Rules contains rules defined by this policy.
 	Rules []*RuleDef
+	// Signatures contains signatures defined by this policy.
+	Signatures []*SignatureDef
 
 	// FilteredRules are the rules of the policy the loader filters rejected,
 	// e.g. the rules that need a newer engine version. They are kept for

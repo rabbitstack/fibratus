@@ -67,7 +67,7 @@ func NewLoader(providers ...Provider) *Loader {
 func (l *Loader) Providers() []Provider { return l.providers }
 
 // LoadPolicies reads the policies from every provider, applies the filters and
-// verifies that rule and macro identifiers are unique across all policies.
+// verifies that rule, macro and signature identifiers are unique across all policies.
 // The returned policies contain everything that could be loaded, and the
 // error aggregates all failures, so the caller decides whether the partial
 // result is usable. The rules the filters reject are kept in the
@@ -80,6 +80,7 @@ func (l *Loader) LoadPolicies(opts LoadOptions) ([]*Policy, error) {
 
 	ruleSrc := make(map[RuleID]string)
 	macroSrc := make(map[MacroID]string)
+	sigs := make(map[SignatureID]struct{})
 
 	for _, provider := range l.providers {
 		loaded, err := provider.LoadPolicies()
@@ -108,6 +109,14 @@ func (l *Loader) LoadPolicies(opts LoadOptions) ([]*Policy, error) {
 				ruleSrc[r.ID] = p.Source
 				return false
 			})
+			p.Signatures = slices.DeleteFunc(p.Signatures, func(s *SignatureDef) bool {
+				if _, ok := sigs[s.ID]; ok {
+					errs = append(errs, fmt.Errorf("signature %s in %s is defined more than once", s.ID, p.Source))
+					return true
+				}
+				sigs[s.ID] = struct{}{}
+				return false
+			})
 			policies = append(policies, p)
 		}
 	}
@@ -121,6 +130,7 @@ func filter(p *Policy, opts LoadOptions) (*Policy, []error) {
 	cp := *p
 	cp.Macros = make([]*MacroDef, 0, len(p.Macros))
 	cp.Rules = make([]*RuleDef, 0, len(p.Rules))
+	cp.Signatures = slices.Clone(p.Signatures)
 	cp.FilteredRules = nil
 
 	for _, m := range p.Macros {
