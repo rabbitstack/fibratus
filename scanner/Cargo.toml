@@ -1,0 +1,49 @@
+[package]
+name = "fibratus-scanner"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "YARA scanner process of Fibratus"
+authors = ["Nedim Sabic Sabic <hello@fibratus.io>"]
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "scanner"
+
+[[bin]]
+name = "fibratus-scanner"
+path = "src/main.rs"
+
+[dependencies]
+# The scan engine. pulley interprets the conditions instead of generating
+# machine code, which the sandbox forbids.
+yara-x = { version = "=1.25.0", default-features = false, features = [
+    "constant-folding",
+    "default-modules",
+    "exact-atoms",
+    "fast-regexp",
+    "pulley",
+] }
+
+# Protocol messages. The version has to fit the generator in api/buf.gen.yaml.
+prost = "0.14.6"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
+[build-dependencies]
+# Version resource of the executable.
+winresource = { version = "0.1.34", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

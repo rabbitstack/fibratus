@@ -1,0 +1,24 @@
+# Fuzz targets, built by cargo-fuzz with a nightly toolchain. A workspace of
+# its own, so the scanner builds on stable without libfuzzer.
+[package]
+name = "scanner-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+fibratus-scanner = { path = ".." }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "request"
+path = "fuzz_targets/request.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

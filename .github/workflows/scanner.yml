@@ -1,0 +1,65 @@
+name: scanner
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version in the properties of the program.
+        type: string
+        default: 0.0.0
+
+permissions:
+  contents: read
+
+env:
+  CARGO_DENY_VERSION: 0.22.3
+  CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: scanner
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Cache crates
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            scanner/target
+          key: scanner-${{ runner.os }}-${{ hashFiles('scanner/Cargo.lock') }}
+      - name: Check format
+        run: ./make.bat fmt-check
+      - name: Lint
+        run: ./make.bat clippy
+      - name: Test
+        run: ./make.bat test
+      - name: Build
+        run: ./make.bat release
+        env:
+          VERSION: ${{ inputs.version }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fibratus-scanner.exe
+          path: scanner/target/release/fibratus-scanner.exe
+          if-no-files-found: error
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install cargo-deny
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -sSfL -o "$RUNNER_TEMP/cargo-deny.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${name}.tar.gz"
+          echo "${CARGO_DENY_SHA256}  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 "${name}/cargo-deny"
+      - name: Check dependencies
+        working-directory: scanner
+        run: '"$RUNNER_TEMP/cargo-deny" check'

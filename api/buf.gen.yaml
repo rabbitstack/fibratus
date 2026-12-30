@@ -4,3 +4,6 @@ plugins:
   - local: ["go", "run", "google.golang.org/protobuf/cmd/protoc-gen-go"]
     out: .
     opt: paths=source_relative
+  # cargo install protoc-gen-prost --version 0.5.0 --locked
+  - local: protoc-gen-prost
+    out: ../scanner/src/messages

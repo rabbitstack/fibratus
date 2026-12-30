@@ -83,12 +83,14 @@ message RuleSource {
 
 message LoadRulesResponse {
   // Generation of the rules in use. The previous rules stay if none of the
-  // sources compile.
+  // new ones compile.
   uint64 generation = 1;
   // Number of rules in use.
   uint32 rules = 2;
-  // Sources with errors are left out as a whole.
+  // Rules with errors are left out. The other rules of the source are used.
   repeated RuleError errors = 3;
+  // Set if errors were left out to stay within the limits.
+  bool truncated = 4;
 }
 
 message RuleError {

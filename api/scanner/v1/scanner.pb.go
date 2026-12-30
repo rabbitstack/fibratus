@@ -586,12 +586,14 @@ func (x *RuleSource) GetContent() []byte {
 type LoadRulesResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Generation of the rules in use. The previous rules stay if none of the
-	// sources compile.
+	// new ones compile.
 	Generation uint64 `protobuf:"varint,1,opt,name=generation,proto3" json:"generation,omitempty"`
 	// Number of rules in use.
 	Rules uint32 `protobuf:"varint,2,opt,name=rules,proto3" json:"rules,omitempty"`
-	// Sources with errors are left out as a whole.
-	Errors        []*RuleError `protobuf:"bytes,3,rep,name=errors,proto3" json:"errors,omitempty"`
+	// Rules with errors are left out. The other rules of the source are used.
+	Errors []*RuleError `protobuf:"bytes,3,rep,name=errors,proto3" json:"errors,omitempty"`
+	// Set if errors were left out to stay within the limits.
+	Truncated     bool `protobuf:"varint,4,opt,name=truncated,proto3" json:"truncated,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -645,6 +647,13 @@ func (x *LoadRulesResponse) GetErrors() []*RuleError {
 		return x.Errors
 	}
 	return nil
+}
+
+func (x *LoadRulesResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
 }
 
 type RuleError struct {
@@ -1380,13 +1389,14 @@ const file_scanner_v1_scanner_proto_rawDesc = "" +
 	"RuleSource\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12\x18\n" +
-	"\acontent\x18\x03 \x01(\fR\acontent\"x\n" +
+	"\acontent\x18\x03 \x01(\fR\acontent\"\x96\x01\n" +
 	"\x11LoadRulesResponse\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x01 \x01(\x04R\n" +
 	"generation\x12\x14\n" +
 	"\x05rules\x18\x02 \x01(\rR\x05rules\x12-\n" +
-	"\x06errors\x18\x03 \x03(\v2\x15.scanner.v1.RuleErrorR\x06errors\"V\n" +
+	"\x06errors\x18\x03 \x03(\v2\x15.scanner.v1.RuleErrorR\x06errors\x12\x1c\n" +
+	"\ttruncated\x18\x04 \x01(\bR\ttruncated\"V\n" +
 	"\tRuleError\x12\x1b\n" +
 	"\tsource_id\x18\x01 \x01(\tR\bsourceId\x12\x12\n" +
 	"\x04line\x18\x02 \x01(\rR\x04line\x12\x18\n" +

@@ -21,6 +21,9 @@ env:
   SYSTEM_TEST_PYTHON_VERSION: 3.12
 
 jobs:
+  scanner:
+    uses: ./.github/workflows/scanner.yml
+
   build:
       runs-on: windows-latest
       steps:

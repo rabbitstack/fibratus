@@ -58,7 +58,8 @@ Example of the expected density, structure, and style can be observed in the sou
 - `cmd/fibratus`: entrypoint and CLI commands.
 - `pkg/`: main source. The core packages are `probe` (the platform event source), `pipeline` (event pool and reorderer), `probehandlers` (handler IDs), `event`, `filter`, `rules`, `ps`, `symbolize`, `yara`, `cap`, `aggregator`, `outputs` and `alertsender`.
 - `pkg/sys/etw` and `pkg/sys/ebpf` define the raw records and `pkg/sys` contains low-level OS API code
-- `api/` contains the Protocol Buffers schemas of the messages exchanged with other Fibratus programs, and the generated code. Run `go generate ./api` after changing a schema and commit the result. Only make changes that `buf breaking` accepts.
+- `api/` contains the Protocol Buffers schemas of the messages exchanged with other Fibratus programs, and the generated code. Run `go generate ./api` after changing a schema and commit the result, which includes the Rust code in `scanner/`. It needs `protoc-gen-prost` (see `api/buf.gen.yaml`). Only make changes that `buf breaking` accepts.
+- `scanner/` is the YARA scanner, a Rust program that the sensor runs as a sandboxed process. It has its own `AGENTS.md`.
 - `internal/etw` and `internal/ebpf` are thin layers over the trace sessions and the eBPF programs. None of them know about events or process state.
 - `internal/app` wires the probe, handlers and consumers together. `Sensor` is the detection service and `CLI` the interactive commands, so sensor-only behaviour goes in `Sensor.Run` and `Sensor.Shutdown`. `internal/evasion` is the evasion scanner handler.
 - `rules/`: detection rules (YAML files) and macros.

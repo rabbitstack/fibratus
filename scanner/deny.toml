@@ -1,0 +1,54 @@
+# Supply chain policy for the scanner, enforced by `./make.bat deny`.
+# See https://embarkstudios.github.io/cargo-deny/ for the format.
+
+[graph]
+# The scanner only ships for Windows x64.
+targets = ["x86_64-pc-windows-msvc"]
+all-features = true
+
+[advisories]
+# Fail on any RustSec advisory, including unmaintained and yanked crates.
+# Add an `ignore` entry with a reason only after reviewing the advisory.
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Licenses compatible with distributing the scanner under Apache 2.0.
+# Anything else, copyleft licenses in particular, needs a human decision.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "Unlicense",
+]
+confidence-threshold = 0.9
+# The list is policy, not an inventory of what the tree uses today.
+unused-allowed-license = "allow"
+
+[bans]
+# Duplicate versions bloat the binary. Warn so they get cleaned up, but
+# don't fail the build on transitive duplicates we can't control.
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+deny = [
+    # OpenSSL brings a C toolchain dependency. Use the Windows APIs instead.
+    { name = "openssl-sys" },
+    { name = "openssl" },
+    # serde_yml is unmaintained and has a history of unsound releases.
+    { name = "serde_yml" },
+]
+
+[sources]
+# Only crates.io. Git dependencies need a human decision.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
