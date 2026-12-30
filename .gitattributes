@@ -2,3 +2,4 @@ build/* linguist-detectable=false
 make.bat linguist-detectable=false
 
 *.go text eol=lf
+*.proto text eol=lf

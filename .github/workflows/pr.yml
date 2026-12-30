@@ -22,6 +22,8 @@ env:
   PYTHON_VERSION: 3.7.9
   SYSTEM_TEST_PYTHON_VERSION: 3.12
   PRE_COMMIT_VERSION: 4.7.0
+  # the same version as in api/generate.go
+  BUF_VERSION: v1.76.0
 
 jobs:
   pre-commit:
@@ -46,6 +48,32 @@ jobs:
           key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
       - name: Run pre-commit
         run: pre-commit run --all-files --show-diff-on-failure
+
+  protocol:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Lint and check generated code
+        run: |
+          go generate ./api
+          git diff --exit-code -- api
+          test -z "$(git status --porcelain -- api)"
+      - name: Check for breaking changes
+        run: |
+          # the base has no schema until this directory is merged
+          if git cat-file -e HEAD^1:api/buf.yaml; then
+            mkdir "$RUNNER_TEMP/base"
+            git archive HEAD^1 api | tar -x -C "$RUNNER_TEMP/base"
+            cd api
+            go run github.com/bufbuild/buf/cmd/buf@$BUF_VERSION breaking --against "$RUNNER_TEMP/base/api"
+          fi
 
   build:
       runs-on: windows-latest

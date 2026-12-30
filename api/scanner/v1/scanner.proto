@@ -1,0 +1,170 @@
+/*
+ * Copyright 2026 by Nedim Sabic Sabic
+ * https://www.fibratus.io
+ * All Rights Reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+syntax = "proto3";
+
+// Protocol between the sensor and the process that runs the YARA scans. The
+// sensor sends requests, and the scanner answers each of them with a response.
+// Every message is preceded by its length as a little-endian 32-bit integer.
+package scanner.v1;
+
+option go_package = "github.com/rabbitstack/fibratus/api/scanner/v1;scannerv1";
+
+// Request goes from the sensor to the scanner.
+message Request {
+  // The response carries the same id.
+  uint64 id = 1;
+  oneof kind {
+    HelloRequest hello = 2;
+    LoadRulesRequest load_rules = 3;
+    ScanRequest scan = 4;
+    PingRequest ping = 5;
+  }
+}
+
+// Response goes from the scanner to the sensor. The scanner parses hostile
+// content, so the sensor must not trust anything in it.
+message Response {
+  uint64 id = 1;
+  oneof kind {
+    HelloResponse hello = 2;
+    LoadRulesResponse load_rules = 3;
+    ScanResponse scan = 4;
+    PingResponse ping = 5;
+  }
+}
+
+// HelloRequest is the first message after the scanner was started.
+message HelloRequest {
+  // Changes when the meaning of a message does. Additional fields don't need
+  // a new version.
+  uint32 protocol_version = 1;
+  // Files with more bytes aren't scanned.
+  uint64 max_file_size = 2;
+  // Size limit of a response. The scanner leaves out matches to stay below it.
+  uint32 max_response_size = 3;
+  // Stops looking for a string once further matches can't change the result.
+  bool fast_scan = 4;
+}
+
+message HelloResponse {
+  uint32 protocol_version = 1;
+  // Version of YARA-X.
+  string engine_version = 2;
+}
+
+// LoadRulesRequest replaces all rules of the scanner.
+message LoadRulesRequest {
+  uint64 generation = 1;
+  repeated RuleSource sources = 2;
+}
+
+// RuleSource is a file with YARA rules, or rules given in the config.
+message RuleSource {
+  string id = 1;
+  string namespace = 2;
+  bytes content = 3;
+}
+
+message LoadRulesResponse {
+  // Generation of the rules in use. The previous rules stay if none of the
+  // sources compile.
+  uint64 generation = 1;
+  // Number of rules in use.
+  uint32 rules = 2;
+  // Sources with errors are left out as a whole.
+  repeated RuleError errors = 3;
+}
+
+message RuleError {
+  string source_id = 1;
+  uint32 line = 2;
+  string message = 3;
+}
+
+message ScanRequest {
+  uint32 timeout_ms = 1;
+  oneof target {
+    ProcessTarget process = 2;
+    FileTarget file = 3;
+    bytes data = 4;
+  }
+}
+
+// ProcessTarget is a process whose memory is scanned.
+message ProcessTarget {
+  // Process handle on Windows. It was duplicated into the scanner, which has
+  // to close it. Other platforms attach their descriptors to the message.
+  uint64 handle = 1;
+}
+
+// FileTarget is an open file.
+message FileTarget {
+  // File handle on Windows, with the same rules as for processes.
+  uint64 handle = 1;
+}
+
+message ScanResponse {
+  ScanStatus status = 1;
+  repeated RuleMatch matches = 2;
+  uint64 scanned_bytes = 3;
+  uint32 duration_ms = 4;
+  // Reason of a failed scan.
+  string error = 5;
+  // Set if matches or strings were left out to stay within the limits.
+  bool truncated = 6;
+}
+
+enum ScanStatus {
+  SCAN_STATUS_UNSPECIFIED = 0;
+  SCAN_STATUS_COMPLETED = 1;
+  SCAN_STATUS_TIMED_OUT = 2;
+  SCAN_STATUS_FAILED = 3;
+}
+
+message RuleMatch {
+  string rule = 1;
+  string namespace = 2;
+  repeated string tags = 3;
+  repeated Meta metas = 4;
+  repeated StringMatch strings = 5;
+}
+
+message Meta {
+  string identifier = 1;
+  oneof value {
+    int64 integer = 2;
+    double float = 3;
+    bool boolean = 4;
+    string text = 5;
+    // Text that isn't valid UTF-8.
+    bytes data = 6;
+  }
+}
+
+message StringMatch {
+  string identifier = 1;
+  // Address in a process, or offset in a file or buffer.
+  uint64 offset = 2;
+  // Matched bytes, which may be cut.
+  bytes data = 3;
+}
+
+message PingRequest {}
+
+message PingResponse {}

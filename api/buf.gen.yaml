@@ -1,0 +1,6 @@
+version: v2
+plugins:
+  # The version comes from go.mod, so the code always fits the runtime library.
+  - local: ["go", "run", "google.golang.org/protobuf/cmd/protoc-gen-go"]
+    out: .
+    opt: paths=source_relative
