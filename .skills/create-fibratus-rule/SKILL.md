@@ -89,39 +89,42 @@ Inputs:
    - It isn't packed or obfuscated, and the evasions are aimed at the predicates of this rule only, never at getting past antivirus or another product. If antivirus blocks it, report that. Don't add exclusions.
    - If only a sensitive target such as LSASS can satisfy the condition, don't build that case. Test the parts that a decoy process can cover, state what is left unproven, and recommend an isolated VM.
 
-   **6.4 Run it.** Building needs no permission. **Running does:** tell the user what each case does, where it would run and whether you advise a VM, then wait for approval. Describe the cases in `cases.json` and use the runner next to this file, whose header documents the format:
+   **6.4 Let the user run it.** Building needs no permission. Don't run the cases or start a sensor yourself. Tell the user what each case does, where it should run and whether you advise a VM, then give the commands to run by hand, with the real paths, rule name and case names filled in.
+
+   If no sensor is running, start one with only this rule, from an elevated prompt:
 
    ```
-   powershell -ExecutionPolicy Bypass -File <skill dir>\scripts\test-rule.ps1 `
-     -Fibratus <fibratus.exe> -Rule <rule file> -Macros "<root>\rules\macros\*.yml" `
-     -Cases <work dir>\cases.json -OutDir <work dir>\out
+   <fibratus.exe> sensor --rules.rule-paths="<rule file>" --rules.macro-paths="<root>\rules\macros\*.yml" --logging.log-stdout
    ```
 
-   - It starts its own sensor with only this rule, so no other rule can fire or kill the test. It needs an elevated prompt. If this session isn't elevated, give the user the filled-in command and read `out\results.json` when they are done.
-   - Only one sensor can run at a time. If the runner reports a running one, ask the user. Never stop their sensor yourself.
-   - The binary runs elevated and as a child of PowerShell. If the condition looks at the integrity level or the parent process, account for that, for example with a case that starts its own helper.
-   - The runner is Windows only. For a Linux rule follow the same steps by hand.
-
-   **Always give the manual commands too**, so the user can trigger the rule against a sensor that is already running, without the runner. Fill in the real paths and case names:
+   Watch for the alert. The log is `<binary dir>\..\Logs\fibratus.log` unless `logging.path` says otherwise:
 
    ```
-   # the log of the running sensor, <binary dir>\..\Logs\fibratus.log unless logging.path says otherwise
-   $log = "<sensor log>"
-   Get-Content $log -Tail 0 -Wait | Select-String -SimpleMatch "rule fired=[<rule name>]"
-
-   # in a second prompt
-   cd <work dir>
-   .\bin\<binary>.exe <case>; $LASTEXITCODE
+   Get-Content "<sensor log>" -Tail 0 -Wait | Select-String -SimpleMatch "rule fired=[<rule name>]"
    ```
 
-   - List one command for every case with whether it should fire, and tell the user to run them one at a time. The exit code must be 0, otherwise the case proves nothing.
-   - The rule has to be among the `rules.rule-paths` of the running sensor, with `rules.log` enabled. The sensor reloads changed rule files. Check the log for load errors after an edit.
-   - Other loaded rules see the cases too. Warn the user if one of them has a `kill` or `isolate` action that the cases could set off.
-   - Run the cases from the same kind of prompt as the runner would, elevated, if the condition depends on the integrity level.
+   Then run the cases in another prompt. Give them in exactly this form, a single block with the `cd` first, one line per case, `; $LASTEXITCODE` after each command and the aligned comment saying what you expect:
+
+   ```powershell
+   cd "$env:TEMP\fibratus-rule-tests\<rule file name without .yml>"
+   .\bin\case.exe baseline; $LASTEXITCODE        # should fire
+   .\bin\case.exe image-resource; $LASTEXITCODE  # unsure
+   .\bin\case.exe nt-map; $LASTEXITCODE          # should fire
+   .\bin\case.exe renamed-copy; $LASTEXITCODE    # expected to get through
+   python -I host.py; $LASTEXITCODE              # expected to get through
+   .\bin\case.exe version-query; $LASTEXITCODE   # should stay quiet
+   ```
+
+   - The comment is one of `should fire`, `unsure`, `expected to get through` or `should stay quiet`. Repeat this block in the report.
+   - Tell the user to run the lines one at a time, waiting a few seconds for the alert. The exit code must be 0, otherwise the case proves nothing.
+   - A sensor that is already running works too. The rule has to be among its `rules.rule-paths`, with `rules.log` enabled. It reloads changed rule files, so check the log for load errors after an edit. Only one sensor can run at a time, so never stop theirs yourself.
+   - Other loaded rules see the cases too. Warn the user if one of them, or the rule under test, has a `kill` or `isolate` action that the cases could set off.
+   - If the condition depends on the integrity level or the parent process, say which kind of prompt to use.
+   - For a Linux rule, give the matching shell commands.
 
    **6.5 Judge the result.**
-   - `BROKEN`: the case didn't perform the behavior. Fix the binary, it says nothing about the rule.
-   - `UNATTRIBUTED`: the rule fired, but for a process outside the tree of the binary. Read the alert in `results.json`. It is either a false positive or an event that Fibratus attributes to another process.
+   - A nonzero exit code: the case didn't perform the behavior. Fix the binary, it says nothing about the rule.
+   - An alert for a process outside the tree of the binary: read it in the sensor log. It is either a false positive or an event that Fibratus attributes to another process.
    - A **baseline** that doesn't fire: find the predicate that fails. Start `fibratus.exe run` with a part of the condition as the filter and add predicates until the event disappears. If the event never shows up, the telemetry is missing, which is a gap to report.
    - An **evasion** that doesn't fire is a weakness of the rule. Anchor the condition on what the technique can't avoid and run **all** cases again. Never fix it by matching the name, path or strings of the test binary, and never drop the case or change its kind to get a pass.
    - A **benign** case that fires is a false positive. Narrow the condition, then run all cases again.
