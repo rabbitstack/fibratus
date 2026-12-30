@@ -1,6 +1,6 @@
 name: Potential privilege escalation via elevated IFileOperation COM interface
 id: e2e09014-78ad-4a73-9178-ba33c74f7839
-version: 1.0.0
+version: 1.0.1
 description: |
   Identifies potential privilege escalation attempts through abuse of the elevated
   IFileOperation COM interface to bypass User Account Control (UAC) and gain unauthorized
@@ -24,16 +24,16 @@ references:
 condition: >
   sequence
   maxspan 2m
-    |ps.name ~= 'dllhost.exe' and
-     ((create_file) or (move_file)) and ps.sid imatches ('S-1-5-21-*') and
-     (file.is_dll or file.extension iin ('.dll', '.dl~')) and
+    |((create_file) or (move_file)) and
+     ps.name ~= 'dllhost.exe' and ps.sid imatches ('S-1-5-21-*') and
      file.path imatches
               (
                 '?:\\Windows\\System32\\*',
                 '?:\\Windows\\SysWoW64\\*',
                 '?:\\Program Files\\*',
                 '?:\\Program Files (x86)\\*'
-              )
+              ) and
+     (file.extension iin ('.dll', '.dl~') or file.is_dll)
     | by file.path.stem
     |load_dll and
      ps.exe imatches

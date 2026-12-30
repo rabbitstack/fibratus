@@ -1,6 +1,6 @@
 name: Untrusted DLL loaded from unusual directory
 id: 57372a7a-7f7a-4202-80a7-12888589414a
-version: 1.0.0
+version: 1.0.1
 description: |
   Identifies trusted, digitally signed executables loading unsigned or untrusted
   Dynamic Link Libraries (DLLs) from user-writable or otherwise uncommon filesystem
@@ -23,7 +23,6 @@ references:
 condition: >
   load_dll and
   ps.exe != '' and dir(dll.path) ~= dir(ps.exe) and
-  ps.signature.trusted = true and (dll.signature.exists = false or dll.signature.trusted = false) and
   dll.path imatches
           (
             '?:\\Windows\\Tasks\\*',
@@ -84,7 +83,8 @@ condition: >
             '?:\\Windows\\ServiceState\\*',
             '?:\\Windows\\SKB\\*',
             '?:\\Users\\*\\AppData\\Local\\Microsoft\\Windows\\INetCache\\IE\\*'
-          )
+          ) and
+  ps.signature.trusted = true and (dll.signature.exists = false or dll.signature.trusted = false)
 
 severity: high
 

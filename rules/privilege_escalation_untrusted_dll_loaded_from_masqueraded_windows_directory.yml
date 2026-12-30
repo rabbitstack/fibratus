@@ -1,6 +1,6 @@
 name: Untrusted DLL loaded from masqueraded Windows directory
 id: a3899290-dc2e-405b-a6ea-cb1eb40c4769
-version: 1.0.0
+version: 1.0.1
 description: |
   Identifies trusted process executables loading unsigned or untrusted
   Dynamic Link Libraries (DLLs) from filesystem paths that masquerade as
@@ -21,7 +21,6 @@ references:
 condition: >
   load_dll and
   ps.exe imatches ('?:\\Windows\\System32\\*.exe', '?:\\Windows\\SysWOW64\\*.exe', '?:\\Program Files*') and
-  (dll.signature.exists = false or dll.signature.trusted = false) and
   dll.path imatches
           (
             '?:\\*\\Windows\\System32\\*',
@@ -38,6 +37,7 @@ condition: >
             '*:\\ Windows*\\WinSxS\\*',
             '*:\\ Windows*\\assembly\\*'
           ) and
+  (dll.signature.exists = false or dll.signature.trusted = false) and
   dll.path not imatches
           (
             '?:\\Windows\\System32\\*',
