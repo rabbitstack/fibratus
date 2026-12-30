@@ -1,5 +1,5 @@
 /*
- * Copyright 2021-2022 by Nedim Sabic Sabic
+ * Copyright 2026 by Nedim Sabic Sabic
  * https://www.fibratus.io
  * All Rights Reserved.
  *
@@ -43,14 +43,14 @@ func initSensorConfig(cfg *config.Config) error {
 
 func initConfigAndLogger(cfg *config.Config, banner bool) error {
 	err := cfg.TryLoadFile(cfg.File())
-	notExists := os.IsNotExist(err)
-	if err != nil && !notExists {
+	loaded := err == nil
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if err := cfg.Init(); err != nil {
 		return err
 	}
-	if err == nil {
+	if loaded {
 		if err := cfg.Validate(); err != nil {
 			return err
 		}
@@ -62,10 +62,8 @@ func initConfigAndLogger(cfg *config.Config, banner bool) error {
 		logrus.Infof("bootstrapping with pid %d. Version: %s", os.Getpid(), version.Get())
 		logrus.Infof("configuration options: %s", cfg.Print())
 	}
-	if notExists {
-		logrus.Infof("configuration file "+
-			"%s not found. Continuing with default "+
-			"settings...", cfg.File())
+	if loaded {
+		logrus.Infof("configuration read from %s", cfg.File())
 	}
 	return nil
 }
