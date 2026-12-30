@@ -11,11 +11,6 @@
 @echo off
 SetLocal EnableDelayedExpansion
 
-set PYTHON_VER=3.7.9
-set PYTHON_URL=https://www.python.org/ftp/python/%PYTHON_VER%/python-%PYTHON_VER%-embed-amd64.zip
-
-set WIX_VERSION=5.0.0
-
 set GOLANGCI_LINT_VERSION=2.14.0
 
 set GOBIN=%USERPROFILE%\go\bin
@@ -112,94 +107,13 @@ if errorlevel 1 goto fail
 goto :EOF
 
 :pkg
-set RELEASE_DIR=.\build\msi\fibratus-%VERSION%
-
-:: Create the directory structure
-mkdir "%~dp0\%RELEASE_DIR%"
-mkdir "%~dp0\%RELEASE_DIR%\Bin"
-mkdir "%~dp0\%RELEASE_DIR%\Config"
-mkdir "%~dp0\%RELEASE_DIR%\Rules"
-mkdir "%~dp0\%RELEASE_DIR%\Python"
-mkdir "%~dp0\%RELEASE_DIR%\Filaments"
-
-echo Copying artifacts...
-:: Copy artifacts
-copy /y ".\cmd\fibratus\fibratus.exe" "%RELEASE_DIR%\Bin"
-copy /y ".\cmd\fibratus\fibratus.ico" "%RELEASE_DIR%\Bin"
-copy /y ".\configs\fibratus.yml" "%RELEASE_DIR%\Config\fibratus.yml"
-
-robocopy ".\filaments" "%RELEASE_DIR%\Filaments" /E /S /XF *.md /XD __pycache__ .idea
-robocopy ".\rules" "%RELEASE_DIR%\Rules" /E /S /XF *.md *.png /XD linux
-
-:: Download the embedded Python distribution
-echo Downloading Python %PYTHON_VER%...
-powershell -Command "Invoke-WebRequest %PYTHON_URL% -OutFile %RELEASE_DIR%\python.zip" || goto :fail
-
-echo Extracting Python distribution...
-powershell -Command "Expand-Archive %RELEASE_DIR%\python.zip -DestinationPath %RELEASE_DIR%\python"
-
-:: Bring in the pip
-:: https://stackoverflow.com/questions/42666121/pip-with-embedded-python
-powershell -Command "(Get-Content -path %RELEASE_DIR%\python\python*._pth -Raw) -replace '#import','import' | Set-Content -Path %RELEASE_DIR%\python\python*._pth"
-echo Downloading get-pip.py...
-powershell -Command "Invoke-WebRequest https://bootstrap.pypa.io/get-pip.py -OutFile %RELEASE_DIR%\get-pip.py"
-%RELEASE_DIR%\python\python.exe %RELEASE_DIR%\get-pip.py
-
-del %RELEASE_DIR%\get-pip.py
-del %RELEASE_DIR%\python.zip
-
-:: Move Python DLLs and other dependencies to the same directory
-:: where the fibratus binary is located to advise Windows on the
-:: DLL search path strategy.
-move %RELEASE_DIR%\python\*.dll %RELEASE_DIR%\bin
-
-:: Rename libcrypto-1_1.dll to libcrypto-3-x64.dll
-ren "%RELEASE_DIR%\bin\libcrypto-1_1.dll" "libcrypto-3-x64.dll"
-:: Copy Debug Help DLL
-copy %SystemRoot%\System32\dbghelp.dll "%RELEASE_DIR%\Bin"
-
-echo Building MSI package...
-pushd .
-cd build/msi
-wix extension add WixToolset.UI.wixext/%WIX_VERSION% || goto :fail
-wix extension add WixToolset.Util.wixext/%WIX_VERSION% || goto :fail
-wix build -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -b dir=fibratus-%VERSION% fibratus.wxs -arch x64 -d VERSION=%VERSION% -o fibratus-%VERSION%-amd64.msi || goto :fail
-popd
-echo fibratus-%VERSION%-amd64.msi MSI package built successfully
-
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\package\package.ps1" -Version %VERSION%
 if errorlevel 1 goto fail
-
 goto :EOF
 
 :pkg-slim
-set RELEASE_DIR=.\build\msi\fibratus-%VERSION%-slim
-
-:: Create the dir structure
-mkdir "%~dp0\%RELEASE_DIR%"
-mkdir "%~dp0\%RELEASE_DIR%\Bin"
-mkdir "%~dp0\%RELEASE_DIR%\Config"
-mkdir "%~dp0\%RELEASE_DIR%\Rules"
-
-echo Copying artifacts...
-:: Copy artifacts
-copy /y ".\cmd\fibratus\fibratus.exe" "%RELEASE_DIR%\Bin"
-copy /y ".\cmd\fibratus\fibratus.ico" "%RELEASE_DIR%\Bin"
-copy /y ".\configs\fibratus.yml" "%RELEASE_DIR%\Config\fibratus.yml"
-
-robocopy ".\rules" "%RELEASE_DIR%\Rules" /E /S /XF *.md *.png /XD linux
-
-:: Copy Debug Help DLL
-copy %SystemRoot%\System32\dbghelp.dll "%RELEASE_DIR%\Bin"
-
-echo Building MSI package...
-pushd .
-cd build/msi
-wix extension add WixToolset.UI.wixext/%WIX_VERSION% || goto :fail
-wix extension add WixToolset.Util.wixext/%WIX_VERSION% || goto :fail
-wix build -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -b dir=fibratus-%VERSION%-slim fibratus.wxs -arch x64 -d VERSION=%VERSION% -o fibratus-%VERSION%-slim-amd64.msi ||  goto :fail
-popd
-echo fibratus-%VERSION%-slim-amd64.msi MSI package built successfully
-
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\package\package.ps1" -Version %VERSION% -Slim
+if errorlevel 1 goto fail
 goto :EOF
 
 :clean

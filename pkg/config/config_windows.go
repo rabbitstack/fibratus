@@ -142,7 +142,7 @@ func (c *Config) addFlags() {
 		c.flags.Bool(serializeModules, false, "Indicates if modules are serialized as part of process state")
 		c.flags.Bool(serializeHandles, false, "Indicates if handles are serialized as part of process state")
 		c.flags.Bool(serializePE, false, "Indicates if PE metadata is serialized as part of process state")
-		c.flags.Bool(serializeEnvs, true, "Indicates if environment variables are serialized as part of process state")
+		c.flags.Bool(serializeEnvs, false, "Indicates if environment variables are serialized as part of process state")
 	}
 }
 

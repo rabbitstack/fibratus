@@ -121,3 +121,12 @@ func TestNewFromJsonFile(t *testing.T) {
 	assert.Equal(t, time.Millisecond*230, c.Aggregator.FlushPeriod)
 	assert.Equal(t, time.Second*8, c.Aggregator.FlushTimeout)
 }
+
+// Environment variables often hold secrets, so they are only serialized on demand.
+func TestSerializeEnvsDisabledByDefault(t *testing.T) {
+	c := NewWithOpts(WithSensor())
+	require.NoError(t, c.viper.BindPFlags(c.flags))
+	require.NoError(t, c.Init())
+
+	assert.False(t, c.viper.GetBool(serializeEnvs))
+}
