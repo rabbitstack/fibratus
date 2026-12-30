@@ -341,28 +341,32 @@ func (p *Parser) parseBinaryExpr() (ast.Expr, error) {
 func (p *Parser) parseUnaryExpr() (ast.Expr, error) {
 	// If the first token is a LPAREN then parse it as its own grouped expression.
 	if tok, _, _ := p.scanIgnoreWhitespace(); tok == lexer.Lparen {
-		// parse a comma-separated list if this looks like a list
-		tagKeys, err := p.parseList()
-		if err != nil {
-			p.unscan()
-			// if it fails, try to parse the grouped expression
-			expr, err := p.parseExpr()
+		// No expression starts with a literal followed by a comma, so the
+		// first token tells a list apart from a grouped expression.
+		tok, _, _ := p.scanIgnoreWhitespace()
+		p.unscan()
+
+		var expr ast.Expr
+		if isListItem(tok) {
+			values, err := p.parseList()
 			if err != nil {
 				return nil, err
 			}
-			// Expect an RPAREN at the end.
-			if tok, pos, lit := p.scanIgnoreWhitespace(); tok != lexer.Rparen {
-				return nil, newParseError(lexer.Tokstr(tok, lit), []string{"')'"}, pos, p.expr)
+			expr = &ast.ListLiteral{Values: values}
+		} else {
+			inner, err := p.parseExpr()
+			if err != nil {
+				return nil, err
 			}
-			return &ast.ParenExpr{Expr: expr}, nil
+			expr = &ast.ParenExpr{Expr: inner}
 		}
 
-		// Expect an RPAREN at the end of list
+		// Expect an RPAREN at the end.
 		if tok, pos, lit := p.scanIgnoreWhitespace(); tok != lexer.Rparen {
 			return nil, newParseError(lexer.Tokstr(tok, lit), []string{"')'"}, pos, p.expr)
 		}
 
-		return &ast.ListLiteral{Values: tagKeys}, nil
+		return expr, nil
 	}
 
 	// handle unary negation
@@ -511,12 +515,17 @@ func (p *Parser) parseField(name string) (*ast.FieldLiteral, error) {
 	}
 }
 
+// isListItem determines if the token can be a value of a list.
+func isListItem(tok lexer.Token) bool {
+	return tok == lexer.Str || tok == lexer.IP || tok == lexer.Integer
+}
+
 // parseList parses the list of strings. This method assumes the
 // LPAREN token has been consumed.
 func (p *Parser) parseList() ([]string, error) {
 	tok, pos, lit := p.scanIgnoreWhitespace()
-	if tok != lexer.Str && tok != lexer.IP && tok != lexer.Integer {
-		return []string{}, newParseError(lexer.Tokstr(tok, lit), []string{"identifier"}, pos, p.expr)
+	if !isListItem(tok) {
+		return nil, newParseError(lexer.Tokstr(tok, lit), []string{"identifier"}, pos, p.expr)
 	}
 	idents := []string{lit}
 
@@ -528,8 +537,8 @@ func (p *Parser) parseList() ([]string, error) {
 		}
 
 		tok, pos, lit := p.scanIgnoreWhitespace()
-		if tok != lexer.Str && tok != lexer.IP && tok != lexer.Integer {
-			return []string{}, newParseError(lexer.Tokstr(tok, lit), []string{"identifier"}, pos, p.expr)
+		if !isListItem(tok) {
+			return nil, newParseError(lexer.Tokstr(tok, lit), []string{"identifier"}, pos, p.expr)
 		}
 
 		idents = append(idents, lit)

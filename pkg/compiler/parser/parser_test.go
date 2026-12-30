@@ -570,6 +570,7 @@ func FuzzParse(f *testing.F) {
 		"foreach(ps._ancestors, $proc, $proc.name = 'svchost.exe')",
 		"sequence maxspan 2m by ps.uuid |evt.name = 'CreateProcess'| |evt.name = 'CreateFile'|",
 		"ps.name = 'cmd.exe') and ps.pid = 4",
+		"ps.name in ('a', ps.pid)",
 	} {
 		f.Add(expr)
 	}
@@ -583,4 +584,30 @@ func FuzzParse(f *testing.F) {
 			t.Errorf("trailing input ignored after %q", expr)
 		}
 	})
+}
+
+func TestParseParenthesizedList(t *testing.T) {
+	var tests = []struct {
+		expr string
+		err  string
+	}{
+		{"ps.name in ('a', 'b')", ""},
+		{"ps.pid in ( 4 )", ""},
+		{"ps.pid = 4 and ('junk', ps.name = 'cmd.exe')", "expected identifier"},
+		{"(1, ps.pid = 4)", "expected identifier"},
+		{"('a', 'b', ps.name) or ps.pid = 4", "expected identifier"},
+		{"ps.name in ('a', 'b', )", "expected identifier"},
+		{"ps.name in ('a' 'b')", "expected ')'"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.expr, func(t *testing.T) {
+			_, err := Parse(tt.expr)
+			if tt.err == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.err)
+		})
+	}
 }
