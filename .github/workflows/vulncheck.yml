@@ -51,8 +51,8 @@ jobs:
         shell: bash
         run: |
            sed -i 's/C:\/Python37/C:\/hostedtoolcache\/windows\/Python\/3.7.9\/x64/' pkg-config/python-37.pc
-      - name: Install YARA
-        uses: ./.github/actions/setup-yara
+      - name: Install MinGW
+        uses: ./.github/actions/setup-mingw
       - name: Install govulncheck
         shell: bash
         run: go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
@@ -61,4 +61,4 @@ jobs:
         run: |
            export PATH="/c/msys64/mingw64/bin:$PATH"
            export PKG_CONFIG_PATH=$(pwd)/pkg-config
-           govulncheck -tags cap,filament,yara,yara_static ./...
+           govulncheck -tags cap,filament ./...

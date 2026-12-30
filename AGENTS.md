@@ -51,7 +51,7 @@ Example of the expected density, structure, and style can be observed in the sou
 - Keep platform-neutral logic in unsuffixed files. Platform code goes in `_windows.go` / `_linux.go` files (or `//go:build` constraints), with a stub when the other platform needs the symbol. Embrace the current platform isolation principles with base types encapsulating the shared boundaries. For example, `BaseConfig`.
 - Check both platforms compile: `GOOS=windows go build ./...` and `GOOS=linux go build ./cmd/fibratus`. Some Windows-only packages have no Linux stubs, so `GOOS=linux go build ./...` fails.
 - Declare every Windows API the sensor calls in `pkg/sys` (ETW APIs in `pkg/sys/etw`) as a `//sys` directive in `syscall.go`, and regenerate `zsyscall_windows.go` with `go generate` (`mkwinsyscall`). Never hand-edit the generated file or call `windows.NewLazySystemDLL`/`NewProc` outside it in non-test code. Use `golang.org/x/sys/windows` directly when it already exports the API. Put the structs, constants and thin wrappers next to the directives in `pkg/sys`, so the higher packages never deal with raw handles or return codes.
-- Optional features sit behind build tags: `filament`, `cap`, `yara`. Default builds must not require cgo. Tagged files need a `!tag` counterpart (see `pkg/yara/scanner_unsupported.go`).
+- Optional features sit behind build tags: `filament`, `cap`. Default builds must not require cgo. Tagged files need a `!tag` counterpart (see `pkg/cap/reader_unsupported.go`).
 
 ## Layout
 
@@ -82,7 +82,7 @@ make test-integration # root, kernel 5.9+ with BTF
 make ebpf-drift       # committed BPF objects must match a clang 18 regeneration
 ```
 
-Windows (`make.bat`, from PowerShell; select features with `$env:TAGS="filament,cap,yara"`):
+Windows (`make.bat`, from PowerShell; select features with `$env:TAGS="filament,cap"`):
 
 ```
 ./make                   # build

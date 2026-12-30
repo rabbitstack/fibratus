@@ -73,24 +73,15 @@ To build Fibratus directly from source code you have to satisfy the following de
 
 - C compiler
 - Python headers
-- [libyara](https://github.com/VirusTotal/yara/tree/master/libyara)
 
 **Installing dependencies**
 
 1. [Download](https://www.msys2.org/#installation) the `msys2` installer and follow the instructions [here](https://www.msys2.org/).
   - open the `msys2` shell (by default located in `C:\msys2\msys2.exe`). You can also access it from the `MSYS2 64-bit` Start Menu item.
   - install the `MinGW` compiler toolchain along with other dependencies:
-    - `pacman -S base-devel mingw-w64-x86_64-openssl mingw-w64-x86_64-gcc mingw-w64-x86_64-pkg-config automake libtool autoconf`
+    - `pacman -S base-devel mingw-w64-x86_64-gcc mingw-w64-x86_64-pkg-config`
 2. [Download](https://www.python.org/ftp/python/3.7.9/python-3.7.9-amd64.exe) and install the `Python 3.7`. Assuming the Python distribution was installed in `C:\Python37`, set the `PKG_CONFIG_PATH` environment variable to the location of the `pkg-config` directory within the `fibratus` directory.
   - `$env:PKG_CONFIG_PATH="<pkg-config absolute path>"`
-3. Build `libyara`
-  - clone the `yara` repository into the path visible to the `msys2` environment. This is ideally done from the `MSYS2 64-bit` shell.
-    - `pacman -S git`
-    - `git clone https://github.com/VirusTotal/yara.git`
-    - go to the `yara` repository you previously cloned. Run the following commands:
-      - `autoreconf -fiv`
-      - `./configure --host=x86_64-w64-mingw32`
-      - `make install`
 
 **Build flags**
 
@@ -98,7 +89,6 @@ By default, when building Fibratus, the Go compiler is instructed to ignore all 
 
 - `filament`: compiles Fibratus with filaments support
 - `cap`: compiles Fibratus with support for capturing/replaying cap files
-- `yara`: builds Fibratus with support for [Yara](https://virustotal.github.io/yara/) pattern matching
 
 To produce the Fibratus binary with the filaments support, you would run the following commands from the Powershell terminal:
 
@@ -110,9 +100,19 @@ $ ./make
 To create the full-fledged Fibratus binary, activate all build flags:
 
 ```
-$ $env:TAGS="filament,cap,yara"
+$ $env:TAGS="filament,cap"
 $ ./make
 ```
+
+**YARA scanner**
+
+The YARA rules run in a separate program that is written in Rust. Install the [Rust toolchain](https://rustup.rs) and build the program from the `scanner` directory:
+
+```
+$ ./make release
+```
+
+Fibratus looks for `fibratus-scanner.exe` in the directory of its own binary. Copy it there from `scanner\target\release` to try the YARA scanner. The unit tests find the program in the build directory and skip the tests that need it if it is missing.
 
 ### Running For The First Time
 

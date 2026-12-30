@@ -33,7 +33,6 @@ set LDFLAGS="-s -w -X github.com/rabbitstack/fibratus/cmd/fibratus/app.version=%
 ::
 :: cap: enables capture support
 :: filament: enables running filaments and thus interacting with the CPython interpreter
-:: yara: enables YARA scanner via cgo bindings
 if NOT DEFINED TAGS (
     set TAGS=""
 )

@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: Version in the properties of the program.
+        description: Version in the properties of the program. It can start with a v like the tags.
         type: string
         default: 0.0.0
 
@@ -39,7 +39,7 @@ jobs:
       - name: Test
         run: ./make.bat test
       - name: Build
-        run: ./make.bat release
+        run: VERSION="${VERSION#v}" ./make.bat release
         env:
           VERSION: ${{ inputs.version }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

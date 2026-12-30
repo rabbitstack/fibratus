@@ -34,8 +34,8 @@ jobs:
         shell: bash
         run: |
            sed -i 's/C:\/Python37/C:\/hostedtoolcache\/windows\/Python\/3.7.9\/x64/' pkg-config/python-37.pc
-      - name: Install YARA
-        uses: ./.github/actions/setup-yara
+      - name: Install MinGW
+        uses: ./.github/actions/setup-mingw
       - name: Restore baseline
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -49,7 +49,7 @@ jobs:
            export PKG_CONFIG_PATH=$(pwd)/pkg-config
            ./make.bat bench | tee output.txt
         env:
-          TAGS: cap,yara,yara_static
+          TAGS: cap
       - name: Compare with baseline
         uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
         with:

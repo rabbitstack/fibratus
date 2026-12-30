@@ -5,6 +5,7 @@ Each subcommand maps to one CI step so failures are easy to attribute:
     python test/run.py install --msi fibratus-0.0.0-amd64.msi
     python test/run.py check-service
     python test/run.py check-rules
+    python test/run.py check-yara
     python test/run.py check-health
     python test/run.py collect-diagnostics
 """
@@ -15,7 +16,7 @@ import os
 import sys
 from pathlib import Path
 
-from systest import SystemTestError, diagnostics, health, installer, scenarios, service, summary
+from systest import SystemTestError, diagnostics, health, installer, scenarios, service, summary, yara
 from systest.config import (
     LOG_FILE,
     SERVICE_NAME,
@@ -48,6 +49,10 @@ def cmd_check_rules(args: argparse.Namespace) -> None:
         raise SystemTestError(f"{len(report.failed)} of {len(report.results)} rules didn't match: {names}")
 
 
+def cmd_check_yara(_: argparse.Namespace) -> None:
+    yara.check()
+
+
 def cmd_check_health(args: argparse.Namespace) -> None:
     selected = [health.SCENARIOS[key] for key in (args.only or health.SCENARIOS)]
     ctx = health.Context(client=health.HealthClient(), host=health.Host(), log=LogReader(LOG_FILE))
@@ -77,6 +82,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("check-rules", help="fire the rules, await their alerts and summarize which matched")
     p.add_argument("--only", nargs="+", choices=sorted(scenarios.SCENARIOS), help="run only the given scenarios")
     p.set_defaults(func=cmd_check_rules)
+
+    p = sub.add_parser("check-yara", help="enable the YARA scanner and verify that a match becomes an alert")
+    p.set_defaults(func=cmd_check_yara)
 
     p = sub.add_parser("check-health", help="tamper with the sensor and verify the health supervisor recovers it")
     p.add_argument("--only", nargs="+", choices=list(health.SCENARIOS), help="run only the given scenarios")

@@ -11,13 +11,13 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Builds the Fibratus MSI package from the already compiled binary.
+    Builds the Fibratus MSI package from the already compiled binaries.
 
 .PARAMETER Version
     Version of the package.
 
 .PARAMETER Slim
-    Leaves out the filaments and the embedded Python distribution.
+    Leaves out the YARA scanner, the filaments and the embedded Python distribution.
 #>
 
 [CmdletBinding()]
@@ -74,7 +74,11 @@ function Add-Python {
 
     # Windows searches for the DLLs in the directory of fibratus.exe.
     Move-Item (Join-Path $python '*.dll') $bin
-    Rename-Item (Join-Path $bin 'libcrypto-1_1.dll') 'libcrypto-3-x64.dll'
+}
+
+$scanner = Join-Path $root 'scanner\target\release\fibratus-scanner.exe'
+if (-not $Slim -and -not (Test-Path -LiteralPath $scanner)) {
+    throw "$scanner is missing. Run 'make.bat release' in the scanner directory first."
 }
 
 # Files left over from a previous build would end up in the package.
@@ -93,6 +97,7 @@ Copy-Item (Join-Path $root 'configs\fibratus.yml') (Join-Path $release 'Config\f
 Copy-Tree 'rules' 'Rules' '/XF', '*.md', '*.png', '/XD', 'linux'
 
 if (-not $Slim) {
+    Copy-Item $scanner $bin
     Copy-Tree 'filaments' 'Filaments' '/XF', '*.md', '/XD', '__pycache__', '.idea'
     Add-Python
 }

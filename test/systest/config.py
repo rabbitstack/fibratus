@@ -12,6 +12,9 @@ INSTALL_DIR = PureWindowsPath(os.environ.get("ProgramFiles", r"C:\Program Files"
 # The logger writes to <install dir>\Logs\fibratus.log by default
 LOG_FILE = INSTALL_DIR / "Logs" / "fibratus.log"
 
+# The MSI only installs a template, so this file doesn't exist by default
+CONFIG_FILE = INSTALL_DIR / "Config" / "fibratus.yml"
+
 # Exit codes msiexec uses to report success. The reboot ones are not
 # a failure, the installation did complete.
 MSI_SUCCESS_CODES = (0, 1641, 3010)
