@@ -20,7 +20,7 @@ condition: >
   spawn_process and
   direct_syscall and
   (thread.callstack.summary not imatches 'unbacked|embeddedbrowserwebview.dll|unbacked' and
-   thread.callstack.modules not imatches ('?:\\Program Files*\\Microsoft\\EdgeWebView\\*\\EmbeddedBrowserWebView.dll')))
+   thread.callstack.modules not imatches ('?:\\Program Files*\\Microsoft\\EdgeWebView\\*\\EmbeddedBrowserWebView.dll'))
 action:
   - name: kill
 

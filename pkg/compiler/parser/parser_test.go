@@ -528,3 +528,59 @@ func TestParseSequence(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTrailingInput(t *testing.T) {
+	macros := newTestMacros([]string{"load_dll"}, nil)
+
+	var tests = []struct {
+		name string
+		expr string
+		err  string
+	}{
+		{"surplus paren and garbage", "load_dll ) and this is not valid at all", "expected end of expression"},
+		{"surplus paren", "ps.name = 'cmd.exe')", "expected end of expression"},
+		{"surplus paren drops a branch", "(ps.name = 'cmd.exe')) or ps.name = 'pwsh.exe'", "expected end of expression"},
+		{"comma", "ps.name = 'cmd.exe', ps.pid = 4", "expected end of expression"},
+		{"pipe", "ps.name = 'cmd.exe' | ps.pid = 4", "expected end of expression"},
+		{"after function", "base(file.path) = 'a')", "expected end of expression"},
+		{"after list", "ps.name in ('a', 'b')) and ps.pid = 4", "expected end of expression"},
+		{"nul byte", "ps.name = 'cmd.exe'\x00 and ps.pid = 4", "NUL character"},
+		{"nul byte in sequence", "sequence |ps.pid = 1| |ps.pid = 2|\x00 |ps.pid = 3|", "NUL character"},
+		{"trailing whitespace", "ps.name = 'cmd.exe' \r\n\t ", ""},
+		{"parens and function args", "(base(file.path) = 'a' or (ps.pid = 4)) and concat(ps.name, 'a') = 'b'", ""},
+		{"sequence", "sequence |ps.pid = 1| |(ps.pid = 2)|\n", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse(tt.expr, WithMacroResolver(macros))
+			if tt.err == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.err)
+		})
+	}
+}
+
+func FuzzParse(f *testing.F) {
+	for _, expr := range []string{
+		"ps.name = 'cmd.exe'",
+		"(ps.pid = 4 or ps.name in ('a', 'b')) and not ps.is_protected",
+		"foreach(ps._ancestors, $proc, $proc.name = 'svchost.exe')",
+		"sequence maxspan 2m by ps.uuid |evt.name = 'CreateProcess'| |evt.name = 'CreateFile'|",
+		"ps.name = 'cmd.exe') and ps.pid = 4",
+	} {
+		f.Add(expr)
+	}
+
+	f.Fuzz(func(t *testing.T, expr string) {
+		if _, err := Parse(expr); err != nil {
+			return
+		}
+		// a complete expression can't absorb a surplus paren
+		if _, err := Parse(expr + " )"); err == nil {
+			t.Errorf("trailing input ignored after %q", expr)
+		}
+	})
+}

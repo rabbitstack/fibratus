@@ -85,7 +85,26 @@ func NewParser(expr string, opts ...Option) *Parser {
 	}
 }
 
+// ParseExpr parses the whole expression string. Input left over after
+// a complete expression is an error.
 func (p *Parser) ParseExpr() (ast.Expr, error) {
+	// the lexer takes NUL for the end of input
+	if i := strings.IndexByte(p.expr, 0); i >= 0 {
+		return nil, &ParseError{Message: "unexpected NUL character", Pos: i}
+	}
+	expr, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	if tok, pos, lit := p.scanIgnoreWhitespace(); tok != lexer.EOF {
+		return nil, newParseError(lexer.Tokstr(tok, lit), []string{"end of expression"}, pos, p.expr)
+	}
+	return expr, nil
+}
+
+// parseExpr parses a sequence or a binary expression and stops at the first
+// token that can't continue it, which the enclosing construct must consume.
+func (p *Parser) parseExpr() (ast.Expr, error) {
 	tok, _, _ := p.scanIgnoreWhitespace()
 	switch tok {
 	case lexer.Seq:
@@ -327,7 +346,7 @@ func (p *Parser) parseUnaryExpr() (ast.Expr, error) {
 		if err != nil {
 			p.unscan()
 			// if it fails, try to parse the grouped expression
-			expr, err := p.ParseExpr()
+			expr, err := p.parseExpr()
 			if err != nil {
 				return nil, err
 			}
@@ -534,7 +553,7 @@ func (p *Parser) parseFunction(name string) (*ast.Function, error) {
 	}
 	p.unscan()
 
-	arg, err := p.ParseExpr()
+	arg, err := p.parseExpr()
 	if err != nil {
 		return nil, err
 	}
@@ -549,7 +568,7 @@ func (p *Parser) parseFunction(name string) (*ast.Function, error) {
 		}
 
 		// Parse an expression argument.
-		arg, err := p.ParseExpr()
+		arg, err := p.parseExpr()
 		if err != nil {
 			return nil, err
 		}
