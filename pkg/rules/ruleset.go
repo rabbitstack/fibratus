@@ -122,6 +122,8 @@ type RuleSet struct {
 	swept atomic.Int64
 
 	discarded []DiscardedRule
+	// failed counts the policy rules left out because they couldn't be added
+	failed int
 
 	listenersLock sync.RWMutex
 	listeners     []RuleSetListener
@@ -199,6 +201,7 @@ func (rs *RuleSet) AddPolicies(policies []*policy.Policy) error {
 		}
 		for _, def := range p.Rules {
 			if err := rs.AddRule(def, p); err != nil {
+				rs.failed++
 				errs = append(errs, err)
 			}
 		}
@@ -562,6 +565,14 @@ func (rs *RuleSet) GetDiscarded() []DiscardedRule {
 	return rs.discarded
 }
 
+// NumFailed returns the number of the policy rules that couldn't be added.
+func (rs *RuleSet) NumFailed() int {
+	if rs == nil {
+		return 0
+	}
+	return rs.failed
+}
+
 // ListFields returns the unique fields referenced by all the rules.
 func (rs *RuleSet) ListFields() []string {
 	if rs == nil {
@@ -599,8 +610,8 @@ func (rs *RuleSet) String() string {
 		}
 	}
 	slices.Sort(names)
-	return fmt.Sprintf("rules=%d discarded=%d categories=%v events=[%s]",
-		rs.Len(), len(rs.GetDiscarded()), categories, strings.Join(names, ", "))
+	return fmt.Sprintf("rules=%d discarded=%d failed=%d categories=%v events=[%s]",
+		rs.Len(), len(rs.GetDiscarded()), rs.NumFailed(), categories, strings.Join(names, ", "))
 }
 
 // Len returns the number of rules.

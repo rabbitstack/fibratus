@@ -75,6 +75,9 @@ type Heartbeat struct {
 	Hostname string
 	// NumberRules is the number of the rules in the current rule set.
 	NumberRules int
+	// NumberFailedRules is the number of the rules that couldn't be added to
+	// the current rule set, such as those that don't compile.
+	NumberFailedRules int
 	// Policies describes the policies of the current rule set.
 	Policies []HeartbeatPolicy
 }
@@ -97,7 +100,8 @@ type HeartbeatSender interface {
 type logHeartbeatSender struct{}
 
 func (logHeartbeatSender) SendHeartbeat(h *Heartbeat) error {
-	log.Debugf("rule engine heartbeat: rules=%d policies=%d", h.NumberRules, len(h.Policies))
+	log.Debugf("rule engine heartbeat: rules=%d failed=%d policies=%d",
+		h.NumberRules, h.NumberFailedRules, len(h.Policies))
 	return nil
 }
 
@@ -427,7 +431,12 @@ func (e *RuleEngine) sendHeartbeat() {
 	}()
 	rs := e.GetRuleSet()
 
-	hb := &Heartbeat{Time: time.Now(), Hostname: e.hostname, NumberRules: rs.Len()}
+	hb := &Heartbeat{
+		Time:              time.Now(),
+		Hostname:          e.hostname,
+		NumberRules:       rs.Len(),
+		NumberFailedRules: rs.NumFailed(),
+	}
 	for _, p := range rs.GetPolicies() {
 		hp := HeartbeatPolicy{Name: p.Name, Source: p.Source, Version: p.Version}
 		for _, r := range rs.GetRules() {

@@ -273,9 +273,11 @@ func TestEngineReloadSendsHeartbeatImmediately(t *testing.T) {
 	waitFor(t, func() bool { return hb.count() == 1 })
 	assert.Equal(t, 1, hb.last().NumberRules)
 
-	p.update(nil, behaviour("p", def("a", "evt.name = 'CreateFile'"), def("b", "evt.name = 'WriteFile'")))
+	p.update(nil, behaviour("p", def("a", "evt.name = 'CreateFile'"), def("b", "evt.name = 'WriteFile'"),
+		def("bad", "evt.nnname = 'x'")))
 	waitFor(t, func() bool { return hb.count() == 2 })
 	assert.Equal(t, 2, hb.last().NumberRules)
+	assert.Equal(t, 1, hb.last().NumberFailedRules)
 }
 
 func TestEngineConcurrentHandleEventAndReload(t *testing.T) {

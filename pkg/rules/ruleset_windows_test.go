@@ -605,6 +605,7 @@ func TestRuleSetLoadPolicies(t *testing.T) {
 	require.Len(t, discarded, 1)
 	assert.Equal(t, "off", discarded[0].Name)
 	assert.Contains(t, discarded[0].Reason, "rule filters")
+	assert.Contains(t, rs.String(), "rules=1 discarded=1 failed=1 ")
 
 	// the provider failure
 	p.err = errors.New("unreachable")
