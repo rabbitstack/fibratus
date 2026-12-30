@@ -102,6 +102,23 @@ Inputs:
    - The binary runs elevated and as a child of PowerShell. If the condition looks at the integrity level or the parent process, account for that, for example with a case that starts its own helper.
    - The runner is Windows only. For a Linux rule follow the same steps by hand.
 
+   **Always give the manual commands too**, so the user can trigger the rule against a sensor that is already running, without the runner. Fill in the real paths and case names:
+
+   ```
+   # the log of the running sensor, <binary dir>\..\Logs\fibratus.log unless logging.path says otherwise
+   $log = "<sensor log>"
+   Get-Content $log -Tail 0 -Wait | Select-String -SimpleMatch "rule fired=[<rule name>]"
+
+   # in a second prompt
+   cd <work dir>
+   .\bin\<binary>.exe <case>; $LASTEXITCODE
+   ```
+
+   - List one command for every case with whether it should fire, and tell the user to run them one at a time. The exit code must be 0, otherwise the case proves nothing.
+   - The rule has to be among the `rules.rule-paths` of the running sensor, with `rules.log` enabled. The sensor reloads changed rule files. Check the log for load errors after an edit.
+   - Other loaded rules see the cases too. Warn the user if one of them has a `kill` or `isolate` action that the cases could set off.
+   - Run the cases from the same kind of prompt as the runner would, elevated, if the condition depends on the integrity level.
+
    **6.5 Judge the result.**
    - `BROKEN`: the case didn't perform the behavior. Fix the binary, it says nothing about the rule.
    - `UNATTRIBUTED`: the rule fired, but for a process outside the tree of the binary. Read the alert in `results.json`. It is either a false positive or an event that Fibratus attributes to another process.
