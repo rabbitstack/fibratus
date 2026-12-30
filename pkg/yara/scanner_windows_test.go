@@ -133,6 +133,10 @@ func u32(name string, value uint32) event.Param {
 
 func boolean(name string) event.Param { return event.NewParam(name, params.Bool, params.Boolean(true)) }
 
+func status(code windows.NTStatus) event.Param {
+	return event.NewParam(params.NTStatus, params.Status, params.U32(uint32(code)))
+}
+
 func newEvent(typ event.Type, proc *pstypes.PS, ps ...event.Param) *event.Event {
 	return testutil.MakeEvent(typ, testutil.WithPID(proc.PID), testutil.WithPS(proc), testutil.WithParams(ps...))
 }
@@ -201,6 +205,8 @@ func TestScannerSignals(t *testing.T) {
 		{"text file", config.Config{}, file(`C:\Temp\a.txt`), client.Target{}},
 		{"alternate data stream", config.Config{}, file(`C:\Temp\a.txt:b`), client.Target{Path: `C:\Temp\a.txt:b`}},
 		{"opened file", config.Config{}, file(dll, u32(params.FileOperation, windows.FILE_OPEN)), client.Target{}},
+		{"file that wasn't created", config.Config{}, file(dll, status(windows.STATUS_OBJECT_PATH_NOT_FOUND)), client.Target{}},
+		{"file that others still use", config.Config{}, file(dll, status(windows.STATUS_OPLOCK_BREAK_IN_PROGRESS)), client.Target{Path: dll}},
 		{"files are skipped", config.Config{SkipFiles: true}, file(dll), client.Target{}},
 		{"excluded file", config.Config{ExcludedFiles: []string{dll}}, file(dll), client.Target{}},
 		{"file of an excluded process", config.Config{ExcludedProcesses: []string{actor.Exe}}, file(dll), client.Target{}},

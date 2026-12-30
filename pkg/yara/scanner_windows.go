@@ -25,6 +25,7 @@ import (
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
 	"github.com/rabbitstack/fibratus/pkg/sys"
+	"github.com/rabbitstack/fibratus/pkg/util/ntstatus"
 	"github.com/rabbitstack/fibratus/pkg/util/signature"
 	"github.com/rabbitstack/fibratus/pkg/yara/client"
 	"golang.org/x/sys/windows"
@@ -89,6 +90,11 @@ func (s *Scanner) moduleSignal(e *event.Event) (signal, bool) {
 // fileSignal selects dropped programs, libraries, drivers and alternate data streams.
 func (s *Scanner) fileSignal(e *event.Event) (signal, bool) {
 	if s.config.SkipFiles || e.IsOpenDisposition() {
+		return signal{}, false
+	}
+	// Failed opens have no disposition, and programs that search for a library
+	// cause many of them. They would take the place of other signals.
+	if !ntstatus.IsSuccess(e.Params.GetUint32ByName(params.NTStatus)) {
 		return signal{}, false
 	}
 	path := e.GetParamAsString(params.FilePath)
