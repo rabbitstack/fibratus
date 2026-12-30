@@ -242,6 +242,9 @@ func (s *Store) expandMacro(id policy.MacroID, stack []policy.MacroID) (ast.Expr
 	if err != nil {
 		return nil, err
 	}
+	if b, ok := e.(*ast.BinaryExpr); ok {
+		b.Macro = true
+	}
 	s.expanded[id] = e
 	return e, nil
 }

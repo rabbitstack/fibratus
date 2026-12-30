@@ -630,6 +630,22 @@ func TestValidateFieldsLogsSingleWarning(t *testing.T) {
 	assert.Contains(t, warnings[0], "\n  - the expensive [module.is_dll] field is read before the cheap [dll.name] field")
 }
 
+func TestValidateFieldsKeepsEventMacroFirst(t *testing.T) {
+	hook := logtest.NewGlobal()
+	t.Cleanup(hook.Reset)
+
+	rs := NewRuleSet(nil)
+	require.NoError(t, rs.AddMacros([]*policy.MacroDef{
+		{ID: "load_module", Expression: `evt.name = 'LoadModule'`},
+		{ID: "load_dll", Expression: `load_module and (module.name iendswith '.dll' or module.is_dll)`},
+	}))
+	require.NoError(t, rs.AddRule(def("macro first", `load_dll and dll.name = 'a.dll'`), nil))
+
+	for _, e := range hook.AllEntries() {
+		assert.NotContains(t, e.Message, "is read before")
+	}
+}
+
 func TestRuleSetExpiresSequencesOnProcessExit(t *testing.T) {
 	rs := mustRuleSet(t, true, behaviour("p", def("seq", `
 		sequence

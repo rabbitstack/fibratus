@@ -55,6 +55,9 @@ type BinaryExpr struct {
 	Op  lexer.Token
 	LHS Expr
 	RHS Expr
+	// Macro marks the root of an expanded macro body, which reads as a single
+	// condition. It doesn't change how the expression is evaluated.
+	Macro bool
 }
 
 // String returns a string representation of the binary expression.
