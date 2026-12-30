@@ -34,6 +34,11 @@ package sys
 //sys NtOpenDirectoryObject(handle *windows.Handle, access uint32, attributes *windows.OBJECT_ATTRIBUTES) (ntstatus error) = ntdll.NtOpenDirectoryObject
 //sys NtQueryDirectoryObject(handle windows.Handle, buf *byte, size uint32, singleEntry bool, restartScan bool, context *uint32, retLen *uint32) (ntstatus error) = ntdll.NtQueryDirectoryObject
 
+// Security Functions
+//sys createRestrictedToken(token windows.Token, flags uint32, denyCount uint32, deny *windows.SIDAndAttributes, privilegeCount uint32, privileges *windows.LUIDAndAttributes, restrictCount uint32, restrict *windows.SIDAndAttributes, restricted *windows.Token) (err error) = advapi32.CreateRestrictedToken
+//sys deriveAppContainerSID(name *uint16, sid **windows.SID) (ret error) = userenv.DeriveAppContainerSidFromAppContainerName
+//sys ntCreateLowBoxToken(container *windows.Token, token windows.Token, access uint32, attributes *windows.OBJECT_ATTRIBUTES, sid *windows.SID, capabilityCount uint32, capabilities *windows.SIDAndAttributes, handleCount uint32, handles *windows.Handle) (ntstatus error) = ntdll.NtCreateLowBoxToken
+
 // Thread Functions
 //sys GetProcessIdOfThread(handle windows.Handle) (pid uint32) = kernel32.GetProcessIdOfThread
 //sys CreateThread(attributes *windows.SecurityAttributes, stackSize uint, startAddress uintptr, param uintptr, creationFlags uint32, threadID *uint32) (handle windows.Handle) = kernel32.CreateThread
