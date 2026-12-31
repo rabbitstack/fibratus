@@ -1232,11 +1232,6 @@ func (p *Probe) handleRegSetValue(evt *event.Event) error {
 		return nil
 	}
 
-	// Join registry path with the registry value
-	path := evt.GetParamAsString(params.RegPath)
-	value := evt.GetParamAsString(params.RegValue)
-	evt.SetParam(params.RegPath, params.Str(filepath.Join(path, value)))
-
 	// Returns and removes the matching parked internal event
 	// or fallbacks to registry API if there is nothing to grab.
 	// Previously stored event is popped from the LRU cache.
@@ -1253,8 +1248,10 @@ func (p *Probe) handleRegSetValue(evt *event.Event) error {
 		return nil
 	}
 
-	// Try to read captured data from userspace
-	path = evt.Params.GetStringByName(params.RegPath)
+	// Try to read captured data from userspace. The path already ends with the
+	// name of the value. If the name is empty, it ends with a separator, which
+	// has to stay because the rules detect hidden values by it.
+	path := evt.Params.GetStringByName(params.RegPath)
 	p.stats.RegistryDataReads.Add(1)
 	typ, val, err := key.ReadValue(path, evt.GetParamAsString(params.RegValue))
 	if err != nil {

@@ -1598,7 +1598,8 @@ func TestHandleRegSetValue(t *testing.T) {
 	nativeKey := `\REGISTRY\USER\` + user.User.Sid.String() + `\` + subkey
 
 	setValue := func(path, value string) *event.Event {
-		return newEvent(event.RegSetValue, 100, strParam(params.RegPath, path), strParam(params.RegValue, value))
+		// the name of the value is already a part of the path
+		return newEvent(event.RegSetValue, 100, strParam(params.RegPath, path+`\`+value), strParam(params.RegValue, value))
 	}
 
 	t.Run("merges the captured data of the internal event", func(t *testing.T) {
@@ -1632,10 +1633,27 @@ func TestHandleRegSetValue(t *testing.T) {
 		p, h, _ := newHandlerProbe(t, testConfig())
 		require.NoError(t, p.handleEvent(setValue(nativeKey, "Dword")))
 		require.NoError(t, p.handleEvent(setValue(nativeKey, "String")))
+		require.NoError(t, p.handleEvent(setValue(`HKEY_CURRENT_USER\`+subkey, "String")))
 
-		require.Len(t, h.events, 2)
+		require.Len(t, h.events, 3)
+		assert.Equal(t, "fibratus", h.events[2].GetParamAsString(params.RegData), "the path is formatted")
 		assert.Equal(t, uint32(42), h.events[0].Params.GetUint32ByName(params.RegData))
 		assert.Equal(t, "fibratus", h.events[1].GetParamAsString(params.RegData))
+	})
+
+	t.Run("the path of a value without a name ends with a separator", func(t *testing.T) {
+		k, _, err := registry.CreateKey(registry.CURRENT_USER, subkey, registry.ALL_ACCESS)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_ = k.Close()
+			_ = registry.DeleteKey(registry.CURRENT_USER, subkey)
+		})
+		require.NoError(t, k.SetStringValue("", "default"))
+
+		p, h, _ := newHandlerProbe(t, testConfig())
+		require.NoError(t, p.handleEvent(setValue(`HKEY_CURRENT_USER\`+subkey, "")))
+		assert.Equal(t, `HKEY_CURRENT_USER\`+subkey+`\`, h.events[0].GetParamAsString(params.RegPath))
+		assert.Equal(t, "default", h.events[0].GetParamAsString(params.RegData))
 	})
 
 	for _, tt := range []struct{ name, path string }{
