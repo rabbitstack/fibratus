@@ -1,0 +1,105 @@
+name: Suspicious Volume Shadow Copy DLL load
+id: d37d11ab-e4fb-49db-a6b6-3df2d1c1b0e0
+version: 1.0.0
+description: |
+  Identifies the loading of the Volume Shadow Copy Service DLLs (vssapi.dll, vsstrace.dll, or vss_ps.dll)
+  by a process that doesn't normally manage shadow copies. Adversaries, ransomware in particular, call the
+  VSS API directly to delete shadow copies and inhibit system recovery without spawning vssadmin, wmic or
+  PowerShell.
+labels:
+  tactic.id: TA0040
+  tactic.name: Impact
+  tactic.ref: https://attack.mitre.org/tactics/TA0040/
+  technique.id: T1490
+  technique.name: Inhibit System Recovery
+  technique.ref: https://attack.mitre.org/techniques/T1490/
+references:
+  - https://github.com/ORCx41/DeleteShadowCopies
+
+condition: >
+  load_dll and
+  dll.name iin ('vssapi.dll', 'vsstrace.dll', 'vss_ps.dll') and
+  ps.exe != '' and
+  (
+    (ps.exe not imatches
+        (
+          '?:\\Program Files\\*.exe',
+          '?:\\Program Files (x86)\\*.exe',
+          '?:\\Windows\\explorer.exe',
+          '?:\\Windows\\SysWOW64\\explorer.exe',
+          '?:\\Windows\\ImmersiveControlPanel\\SystemSettings.exe',
+          '?:\\Windows\\servicing\\TrustedInstaller.exe',
+          '?:\\Windows\\WinSxS\\*.exe',
+          '?:\\$WinREAgent\\Scratch\\*.exe',
+          '?:\\Windows\\Cluster\\clussvc.exe',
+          '?:\\Windows\\System32\\BitLockerWizard.exe',
+          '?:\\Windows\\System32\\BitLockerWizardElev.exe',
+          '?:\\Windows\\System32\\certsrv.exe',
+          '?:\\Windows\\System32\\cleanmgr.exe',
+          '?:\\Windows\\SysWOW64\\cleanmgr.exe',
+          '?:\\Windows\\System32\\dfsrs.exe',
+          '?:\\Windows\\System32\\diskshadow.exe',
+          '?:\\Windows\\System32\\Dism\\DismHost.exe',
+          '?:\\Windows\\System32\\dllhost.exe',
+          '?:\\Windows\\SysWOW64\\dllhost.exe',
+          '?:\\Windows\\System32\\inetsrv\\appcmd.exe',
+          '?:\\Windows\\System32\\inetsrv\\iissetup.exe',
+          '?:\\Windows\\SysWOW64\\inetsrv\\appcmd.exe',
+          '?:\\Windows\\System32\\lsass.exe',
+          '?:\\Windows\\System32\\MRT.exe',
+          '?:\\Windows\\System32\\msiexec.exe',
+          '?:\\Windows\\SysWOW64\\msiexec.exe',
+          '?:\\Windows\\System32\\RecoveryDrive.exe',
+          '?:\\Windows\\System32\\rstrui.exe',
+          '?:\\Windows\\System32\\sdclt.exe',
+          '?:\\Windows\\System32\\SearchIndexer.exe',
+          '?:\\Windows\\System32\\SrTasks.exe',
+          '?:\\Windows\\System32\\svchost.exe',
+          '?:\\Windows\\SysWOW64\\svchost.exe',
+          '?:\\Windows\\System32\\SystemPropertiesAdvanced.exe',
+          '?:\\Windows\\SysWOW64\\SystemPropertiesAdvanced.exe',
+          '?:\\Windows\\System32\\SystemPropertiesProtection.exe',
+          '?:\\Windows\\System32\\SystemReset.exe',
+          '?:\\Windows\\System32\\taskhostw.exe',
+          '?:\\Windows\\System32\\vmms.exe',
+          '?:\\Windows\\System32\\vssadmin.exe',
+          '?:\\Windows\\SysWOW64\\vssadmin.exe',
+          '?:\\Windows\\System32\\VSSVC.exe',
+          '?:\\Windows\\System32\\wbadmin.exe',
+          '?:\\Windows\\System32\\wbengine.exe',
+          '?:\\Windows\\System32\\wbem\\WmiPrvSE.exe',
+          '?:\\Windows\\SysWOW64\\wbem\\WmiPrvSE.exe',
+          '?:\\Windows\\System32\\wsmprovhost.exe',
+          '?:\\Windows\\SysWOW64\\wsmprovhost.exe'
+        ) and
+      not (ps.exe imatches
+             (
+               '?:\\Windows\\Temp\\{*}\\*.exe',
+               '?:\\ProgramData\\Package Cache\\{*}\\*.exe',
+               '?:\\Users\\*\\AppData\\Local\\Temp\\is-*.tmp\\avira_system_speedup.tmp'
+             ) and ps.signature.trusted = true) and
+      not (ps.exe imatches
+             (
+               '?:\\Windows\\System32\\rundll32.exe',
+               '?:\\Windows\\SysWOW64\\rundll32.exe'
+             ) and 
+            ps.parent.exe imatches '?:\\Windows\\System32\\svchost.exe' and ps.cmdline imatches '*rundll32.exe* /d srrstr.dll,ExecuteScheduledSPPCreation') and
+      not (ps.name iin ('thor.exe', 'thor64.exe') and ps.signature.subject imatches '*Nextron Systems*' and ps.signature.trusted = true)
+    ) or
+    (
+      ps.exe imatches
+            (
+              '?:\\Windows\\explorer.exe',
+              '?:\\Windows\\System32\\lsass.exe',
+              '?:\\Windows\\System32\\SearchIndexer.exe',
+              '?:\\Windows\\System32\\svchost.exe',
+              '?:\\Windows\\System32\\taskhostw.exe'
+            ) and thread.callstack.is_unbacked = true
+      )
+  )
+
+output: >
+  Volume Shadow Copy library %dll.path loaded by suspicious process %ps.exe
+severity: high
+
+min-engine-version: 3.0.0
