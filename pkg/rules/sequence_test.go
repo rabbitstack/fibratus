@@ -643,6 +643,42 @@ func TestSequenceExpireTerminateProcessNoParentLink(t *testing.T) {
 	assert.Equal(t, 0, pendingSeq(rule))
 }
 
+func TestSequenceExpireByJoinKey(t *testing.T) {
+	file := event.NewParam(params.FilePath, params.Path, params.Str(`C:\Temp\evil.sys`))
+
+	var tests = []struct {
+		name    string
+		by      string
+		expired bool
+	}{
+		{"process unique id", "ps.uuid", true},
+		{"process id", "ps.pid", true},
+		{"thread process id", "evt.pid", true},
+		{"file path", "file.path", false},
+		{"image name", "ps.exe", false},
+		{"file path and process id", "file.path, ps.pid", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rule := seqRule(t, `
+				sequence
+				  maxspan 1m
+				  |evt.name = 'CreateFile'| by `+tt.by+`
+				  |evt.name = 'WriteFile'| by `+tt.by+`
+			`)
+			ps := testutil.WithPS(testutil.MakePS(10, "cmd.exe"))
+			_, _ = evalSeq(rule, makeEvent(event.CreateFile, 10, testutil.WithParams(file), ps))
+			require.Equal(t, 1, pendingSeq(rule))
+
+			rule.Expire(testutil.MakeEvent(event.TerminateProcess, testutil.WithParams(event.NewParam(params.ProcessID, params.PID, params.U32(10)))))
+
+			_, ok := evalSeq(rule, makeEvent(event.WriteFile, 10, testutil.WithParams(file), ps))
+			assert.Equal(t, !tt.expired, ok)
+		})
+	}
+}
+
 func TestSequenceExitIndexIsBounded(t *testing.T) {
 	rule := seqRule(t, `
 		sequence
