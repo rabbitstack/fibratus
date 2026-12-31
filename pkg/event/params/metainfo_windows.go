@@ -923,7 +923,18 @@ var CreateIoDeviceDescriptor = []ParamInfo{
 var DeviceIoControlDescriptor = []ParamInfo{
 	{WireFormat: WireSkip, Size: 8},
 	{Name: DeviceObject, Type: Address, WireFormat: WireU64},
-	{Name: IoControlCode, Type: Uint32, WireFormat: WireU32},
+	{Name: IoControlCode, Type: Uint32, WireFormat: WireU32Bits, Derives: []*BitField{
+		{},                                       // name
+		{Shift: 16, Dir: ShiftRight},             // device type
+		{Mask: 0x3, Shift: 14, Dir: ShiftRight},  // access
+		{Mask: 0xFFF, Shift: 2, Dir: ShiftRight}, // function
+		{Mask: 0x3},                              // method
+	}},
+	{Name: IoControlName, Type: Enum, Enum: IoControlCodes},
+	{Name: DeviceType, Type: Enum, Enum: DeviceTypes},
+	{Name: IoControlAccess, Type: Enum, Enum: IoControlAccessRights},
+	{Name: IoControlFunction, Type: Uint32},
+	{Name: IoControlMethod, Type: Enum, Enum: IoControlMethods},
 	{WireFormat: WireSkip, Size: 8},
 	{WireFormat: WireSkip, Size: 4},
 	{Name: DeviceName, Type: String},

@@ -375,16 +375,14 @@ func (d *ParamDecoder) Decode(r *etw.EventRecord, e *Event) error {
 		case params.WireU32Bits:
 			v := d.cur.U32()
 			e.Params.Set(i, params.U32(v))
-			l := e.Params.Len()
 			for j, derive := range p.Derives {
-				e.Params.Set(l+j, params.U32(derive.ExtractU32(v)))
+				e.Params.Set(i+1+j, params.U32(derive.ExtractU32(v)))
 			}
 		case params.WireU64Bits:
 			v := d.cur.U64()
 			e.Params.Set(i, params.U64(v))
-			l := e.Params.Len()
 			for j, derive := range p.Derives {
-				e.Params.Set(l+j, params.U32(derive.ExtractU64(v)))
+				e.Params.Set(i+1+j, params.U32(derive.ExtractU64(v)))
 			}
 		}
 		if d.cur.Err() != nil {

@@ -251,6 +251,15 @@ func init() {
 	fields[FileFsctlAccess] = FieldInfo{FileFsctlAccess, "access rights required by the file system control code", params.Enum, []string{"file.fsctl.access = 'WRITE'"}, nil, nil}
 	fields[FileFsctlFunction] = FieldInfo{FileFsctlFunction, "function number of the file system control code", params.Uint32, []string{"file.fsctl.function = 41"}, nil, nil}
 	fields[FileFsctlMethod] = FieldInfo{FileFsctlMethod, "buffering method of the file system control code", params.Enum, []string{"file.fsctl.method = 'BUFFERED'"}, nil, nil}
+	fields[DeviceObject] = FieldInfo{DeviceObject, "address of the device object", params.Address, []string{"device.object = 'ffff9d8c2a1b4060'"}, nil, nil}
+	fields[DeviceName] = FieldInfo{DeviceName, "fully qualified name of the device object", params.String, []string{"device.name = '\\Device\\KsecDD'"}, nil, nil}
+	fields[DeviceType] = FieldInfo{DeviceType, "type of the created device, or the device type encoded in the I/O control code", params.Enum, []string{"device.type = 'DISK'"}, nil, nil}
+	fields[DeviceCharacteristics] = FieldInfo{DeviceCharacteristics, "characteristics of the created device object", params.Slice, []string{"device.characteristics in ('DEVICE_SECURE_OPEN')"}, nil, nil}
+	fields[DeviceIoctlCode] = FieldInfo{DeviceIoctlCode, "raw I/O control code", params.Uint32, []string{"device.ioctl.code = 2954240"}, nil, nil}
+	fields[DeviceIoctlName] = FieldInfo{DeviceIoctlName, "I/O control code name", params.Enum, []string{"device.ioctl.name = 'STORAGE_QUERY_PROPERTY'"}, nil, nil}
+	fields[DeviceIoctlAccess] = FieldInfo{DeviceIoctlAccess, "access rights required by the I/O control code", params.Enum, []string{"device.ioctl.access = 'ANY'"}, nil, nil}
+	fields[DeviceIoctlFunction] = FieldInfo{DeviceIoctlFunction, "function number of the I/O control code", params.Uint32, []string{"device.ioctl.function = 1280"}, nil, nil}
+	fields[DeviceIoctlMethod] = FieldInfo{DeviceIoctlMethod, "buffering method of the I/O control code", params.Enum, []string{"device.ioctl.method = 'BUFFERED'"}, nil, nil}
 	fields[RegistryPath] = FieldInfo{RegistryPath, "fully qualified registry path", params.String, []string{"registry.path = 'HKEY_LOCAL_MACHINE\\SYSTEM'"}, nil, nil}
 	fields[RegistryKeyName] = FieldInfo{RegistryKeyName, "registry key name", params.String, []string{"registry.key.name = 'CurrentControlSet'"}, nil, nil}
 	fields[RegistryKCB] = FieldInfo{RegistryKCB, "registry KCB address", params.Address, []string{"registry.kcb = 'FFFFB905D60C2268'"}, nil, nil}

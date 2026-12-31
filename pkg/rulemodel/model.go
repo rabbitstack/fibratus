@@ -116,6 +116,8 @@ func accessibleFor(f fields.Field) func(*event.Event) bool {
 		return func(e *event.Event) bool { return e.Category() == event.Network }
 	case f.IsMemField():
 		return func(e *event.Event) bool { return e.Category() == event.Memory }
+	case f.IsDeviceField():
+		return func(e *event.Event) bool { return e.Category() == event.Device }
 	case f.IsDNSField():
 		return func(e *event.Event) bool { return e.Subcategory() == event.DNS }
 	}
