@@ -138,6 +138,21 @@ func (s *Step) LinksParent() bool {
 	return false
 }
 
+// LinksProcess indicates that the step joins the events on a field that
+// identifies a process or a thread, e.g. ps.uuid or thread.pid.
+func (s *Step) LinksProcess() bool {
+	if s.link == nil {
+		return false
+	}
+	for _, f := range s.link.Fields {
+		switch f.Value[strings.LastIndexByte(f.Value, '.')+1:] {
+		case "pid", "ppid", "tid", "uuid":
+			return true
+		}
+	}
+	return false
+}
+
 // Eval reports whether the event satisfies the step. The bound fields of the
 // step, if any, are read from the context as they were left by EvalBound.
 func (s *Step) Eval(evt *event.Event, ctx *Context) bool {

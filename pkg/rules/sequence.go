@@ -604,6 +604,11 @@ func (s *SequenceEvaluator) Expire(evt *event.Event) {
 
 // endsWithExit tells if the exit of the process ends the chain.
 func (s *SequenceEvaluator) endsWithExit(c *SequenceChain, pid uint32) bool {
+	// Files and other artifacts stay after their process is gone, so the chain
+	// joined on them can still complete. Chains without a link end with the exit.
+	if next := s.steps[len(s.steps)-1-c.stage].step; next.HasLink() && !next.LinksProcess() {
+		return false
+	}
 	for _, e := range c.events {
 		if exitPID(e) == pid && !s.outlivesExit(c, e) {
 			return true
