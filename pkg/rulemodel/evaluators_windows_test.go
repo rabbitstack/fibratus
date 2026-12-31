@@ -654,6 +654,59 @@ func TestFsctlFieldEvaluators(t *testing.T) {
 	})
 }
 
+func TestDeviceFieldEvaluators(t *testing.T) {
+	t.Run("CreateIoDevice", func(t *testing.T) {
+		evt := &event.Event{Type: event.CreateIoDevice, Params: event.NewParams(event.CreateIoDevice)}
+		evt.SetParam(params.DeviceObject, params.U64(0xffff9d8c2a1b4060))
+		evt.SetParam(params.DeviceType, params.U32(0x22))
+		evt.SetParam(params.DeviceName, params.Str("\\Device\\Foo"))
+		evt.SetParam(params.DeviceCharacteristics, params.U32(0x100))
+
+		runFieldTests(t, evt, []fieldTest{
+			{`device.object = 'ffff9d8c2a1b4060'`, true},
+			{`device.type = 'UNKNOWN'`, true},
+			{`device.name = '\\Device\\Foo'`, true},
+			{`device.characteristics in ('DEVICE_SECURE_OPEN')`, true},
+			{`device.characteristics in ('REMOTE_DEVICE')`, false},
+			{`device.ioctl.code = 0`, true},
+		})
+	})
+
+	t.Run("DeviceIoControl", func(t *testing.T) {
+		evt := &event.Event{Type: event.DeviceIoControl, Params: event.NewParams(event.DeviceIoControl)}
+		evt.SetParam(params.DeviceObject, params.U64(0xffff9d8c2a1b4060))
+		evt.SetParam(params.DeviceName, params.Str("\\Device\\HarddiskVolume3"))
+		evt.SetParam(params.IoControlCode, params.U32(0x53c038))
+		evt.SetParam(params.IoControlName, params.U32(0x53c038))
+		evt.SetParam(params.DeviceType, params.U32(0x53))
+		evt.SetParam(params.IoControlAccess, params.U32(3))
+		evt.SetParam(params.IoControlFunction, params.U32(14))
+		evt.SetParam(params.IoControlMethod, params.U32(0))
+
+		runFieldTests(t, evt, []fieldTest{
+			{`device.object = 'ffff9d8c2a1b4060'`, true},
+			{`device.name imatches '\\Device\\HarddiskVolume*'`, true},
+			{`device.ioctl.code = 5488696`, true},
+			{`device.ioctl.name = 'VOLSNAP_DELETE_SNAPSHOT'`, true},
+			{`device.ioctl.access = 'READ|WRITE'`, true},
+			{`device.ioctl.function = 14`, true},
+			{`device.ioctl.method = 'BUFFERED'`, true},
+		})
+	})
+
+	// the file system control events share the parameter names
+	t.Run("FsControlFile", func(t *testing.T) {
+		evt := &event.Event{Type: event.FsControlFile, Params: event.NewParams(event.FsControlFile)}
+		evt.SetParam(params.IoControlCode, params.U32(0x900a4))
+		evt.SetParam(params.DeviceType, params.U32(0x9))
+
+		runFieldTests(t, evt, []fieldTest{
+			{`device.ioctl.code = 0`, true},
+			{`device.type = 'FILE_SYSTEM'`, false},
+		})
+	})
+}
+
 func TestEventFieldEvaluatorsWindows(t *testing.T) {
 	evt := &event.Event{
 		Type:   event.CreateFile,

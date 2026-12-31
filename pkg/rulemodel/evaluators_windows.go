@@ -1341,6 +1341,69 @@ func init() {
 		Field: fields.FileFsctlMethod,
 	})
 
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.DeviceObject)
+		},
+		Field: fields.DeviceObject,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.DeviceName)
+		},
+		Field: fields.DeviceName,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.DeviceType)
+		},
+		Field: fields.DeviceType,
+	})
+
+	RegisterEvaluator(&eval.StringSliceEvaluator{
+		Get: func(ctx *eval.Context) []string {
+			return ctx.Evt.GetFlagsAsSlice(params.DeviceCharacteristics)
+		},
+		Field: fields.DeviceCharacteristics,
+	})
+
+	RegisterEvaluator(&eval.Uint32Evaluator{
+		Get: func(ctx *eval.Context) uint32 {
+			return ctx.Evt.Params.GetUint32ByName(params.IoControlCode)
+		},
+		Field: fields.DeviceIoctlCode,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.IoControlName)
+		},
+		Field: fields.DeviceIoctlName,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.IoControlAccess)
+		},
+		Field: fields.DeviceIoctlAccess,
+	})
+
+	RegisterEvaluator(&eval.Uint32Evaluator{
+		Get: func(ctx *eval.Context) uint32 {
+			return ctx.Evt.Params.GetUint32ByName(params.IoControlFunction)
+		},
+		Field: fields.DeviceIoctlFunction,
+	})
+
+	RegisterEvaluator(&eval.StringEvaluator{
+		Get: func(ctx *eval.Context) string {
+			return ctx.Evt.GetParamAsString(params.IoControlMethod)
+		},
+		Field: fields.DeviceIoctlMethod,
+	})
+
 	RegisterEvaluator(&eval.BoolEvaluator{
 		Get: func(ctx *eval.Context) bool {
 			e := ctx.Evt

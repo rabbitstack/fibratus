@@ -1804,6 +1804,11 @@ func TestDecodeDeviceEvents(t *testing.T) {
 
 		assert.Equal(t, devObject, e.Params.GetUint64ByName(params.DeviceObject))
 		assert.Equal(t, uint32(0x2d1400), e.Params.GetUint32ByName(params.IoControlCode))
+		assert.Equal(t, "STORAGE_QUERY_PROPERTY", e.GetParamAsString(params.IoControlName))
+		assert.Equal(t, "MASS_STORAGE", e.GetParamAsString(params.DeviceType))
+		assert.Equal(t, "ANY", e.GetParamAsString(params.IoControlAccess))
+		assert.Equal(t, uint32(1280), e.Params.GetUint32ByName(params.IoControlFunction))
+		assert.Equal(t, "BUFFERED", e.GetParamAsString(params.IoControlMethod))
 		// resolved by the probe from the tail hash
 		assert.False(t, e.Params.Contains(params.DeviceName))
 	})

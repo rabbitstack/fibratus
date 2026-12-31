@@ -506,6 +506,25 @@ const (
 	// FileFsctlMethod represents the buffering method of the file system control code
 	FileFsctlMethod Field = "file.fsctl.method"
 
+	// DeviceObject represents the address of the device object
+	DeviceObject Field = "device.object"
+	// DeviceName represents the fully qualified name of the device object
+	DeviceName Field = "device.name"
+	// DeviceType represents the type of the device
+	DeviceType Field = "device.type"
+	// DeviceCharacteristics represents the characteristics of the device object
+	DeviceCharacteristics Field = "device.characteristics"
+	// DeviceIoctlCode represents the raw I/O control code
+	DeviceIoctlCode Field = "device.ioctl.code"
+	// DeviceIoctlName represents the name of the I/O control code
+	DeviceIoctlName Field = "device.ioctl.name"
+	// DeviceIoctlAccess represents the access rights required by the I/O control code
+	DeviceIoctlAccess Field = "device.ioctl.access"
+	// DeviceIoctlFunction represents the function number of the I/O control code
+	DeviceIoctlFunction Field = "device.ioctl.function"
+	// DeviceIoctlMethod represents the buffering method of the I/O control code
+	DeviceIoctlMethod Field = "device.ioctl.method"
+
 	// RegistryPath represents the full registry path
 	RegistryPath Field = "registry.path"
 	// RegistryKeyName represents the registry key name
@@ -690,8 +709,9 @@ func (f Field) IsPeField() bool {
 func (f Field) IsModuleField() bool {
 	return strings.HasPrefix(string(f), "module.") || strings.HasPrefix(string(f), "dll.")
 }
-func (f Field) IsMemField() bool { return strings.HasPrefix(string(f), "mem.") }
-func (f Field) IsDNSField() bool { return strings.HasPrefix(string(f), "dns.") }
+func (f Field) IsMemField() bool    { return strings.HasPrefix(string(f), "mem.") }
+func (f Field) IsDNSField() bool    { return strings.HasPrefix(string(f), "dns.") }
+func (f Field) IsDeviceField() bool { return strings.HasPrefix(string(f), "device.") }
 
 func (f Field) IsPeSection() bool { return f == PeNumSections || f == PsPeNumSections }
 func (f Field) IsPeSymbol() bool {
