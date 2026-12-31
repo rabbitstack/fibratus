@@ -131,11 +131,35 @@ func matchPrefix(path string, fold bool) (Key, string, bool) {
 
 var ErrInvalidRoot = errors.New("invalid root key")
 
-// ReadValue reads the registry value from the specified key path.
+// parseKey splits a native key name, or one that was returned by Format.
+func parseKey(path string) (Key, string) {
+	if root, subkey := splitKey(path); root != Invalid {
+		return root, subkey
+	}
+	name, subkey, _ := strings.Cut(path, `\`)
+	switch name {
+	case LocalMachine.String():
+		return LocalMachine, subkey
+	case ClassesRoot.String():
+		return ClassesRoot, subkey
+	case Users.String():
+		return Users, subkey
+	case CurrentUser.String():
+		// it is the user who is logged on, not the account of the sensor
+		if loggedSID == "" {
+			return CurrentUser, subkey
+		}
+		return Users, loggedSID + `\` + subkey
+	}
+	return Invalid, path
+}
+
+// ReadValue reads the registry value from the specified key path. The path is
+// either native or formatted, and ends with the name of the value.
 // Returns the registry value type identifier, the value data and
 // an error, if the value cannot be read.
 func ReadValue(path string, value string) (uint32, any, error) {
-	root, subkey := splitKey(strings.TrimSuffix(path, value))
+	root, subkey := parseKey(strings.TrimSuffix(path, value))
 	if root == Invalid {
 		return 0, nil, ErrInvalidRoot
 	}
