@@ -1,0 +1,49 @@
+name: COM TypeLib hijacking via moniker registration
+id: 49ac3dbb-668b-4bfe-ba55-10400108bb67
+version: 1.0.0
+description: |
+  Identifies registry writes that point a COM type library at a moniker or a scriptlet file instead
+  of a type library file. When a process loads the type library, Windows binds the moniker, so a value
+  such as script:<URL> runs a local or remote scriptlet inside that process. Adversaries register it
+  under the user hive to persist without administrative rights, for example in the type library that
+  explorer.exe loads at startup.
+labels:
+  tactic.id: TA0003
+  tactic.name: Persistence
+  tactic.ref: https://attack.mitre.org/tactics/TA0003/
+  technique.id: T1546
+  technique.name: Event Triggered Execution
+  technique.ref: https://attack.mitre.org/techniques/T1546/
+  subtechnique.id: T1546.015
+  subtechnique.name: Component Object Model Hijacking
+  subtechnique.ref: https://attack.mitre.org/techniques/T1546/015/
+references:
+  - https://reliaquest.com/threat-research/threat-report/hijacked-and-hidden-new-backdoor-and-persistence-technique/
+  - https://b3at1.github.io/blog/com-hijack-pt2
+  - https://intel.threadlinqs.com/threat/TL-2026-9159
+
+condition: >
+  set_value and
+  registry.path imatches
+    (
+      '*\\TypeLib\\{*}\\*\\*\\win32',
+      '*\\TypeLib\\{*}\\*\\*\\win64'
+    ) and
+  (
+    registry.data imatches ('*.sct', '*.wsc') or
+    (
+      registry.data imatches '??*:*' and
+      registry.data not imatches
+        (
+          '?:\\*',
+          '"?:\\*',
+          '\\\\*'
+        )
+    )
+  )
+
+output: >
+  COM type library %registry.path pointed at %registry.data by process %ps.exe
+severity: high
+
+min-engine-version: 3.0.0
