@@ -182,6 +182,9 @@ func TestScannerSignals(t *testing.T) {
 	unbacked.Callstack = callstack.Callstack{callstack.Frame{Addr: 0x1000, Module: "unbacked"}}
 	system := alloc(windows.PAGE_EXECUTE_READWRITE)
 	system.PID = systemPID
+	cut := regValue(registry.BINARY, padded("abc", maxCapturedValue))
+	cut.Params.Append(params.RegPath, params.Key, params.Str(`HKEY_LOCAL_MACHINE\SOFTWARE\a`))
+	cut.Params.Append(params.RegValue, params.String, params.Str("a"))
 	local := view(sys.SectionRWX, 8192, "")
 	local.PID = target.PID
 	toSystem := newEvent(event.MapViewOfSection, actor, pid(systemPID), u32(params.MemProtect, sys.SectionRX),
@@ -240,6 +243,7 @@ func TestScannerSignals(t *testing.T) {
 
 		{"binary registry value", config.Config{}, regValue(registry.BINARY, padded("abc", minRegValueSize)), client.Target{Data: padded("abc", minRegValueSize)}},
 		{"empty registry value", config.Config{}, regValue(registry.BINARY, nil), client.Target{}},
+		{"registry value that was cut off", config.Config{}, cut, client.Target{Data: padded("abc", maxCapturedValue), Key: `HKEY_LOCAL_MACHINE\SOFTWARE\a`, Value: "a"}},
 		{"small registry value", config.Config{}, regValue(registry.BINARY, padded("abc", minRegValueSize-1)), client.Target{}},
 		{"other registry value", config.Config{}, regValue(registry.SZ, padded("abc", minRegValueSize)), client.Target{}},
 		{"registry is skipped", config.Config{SkipRegistry: true}, regValue(registry.BINARY, padded("abc", minRegValueSize)), client.Target{}},

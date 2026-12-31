@@ -20,6 +20,7 @@ package client
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,7 @@ import (
 
 	scannerv1 "github.com/rabbitstack/fibratus/api/scanner/v1"
 	"github.com/rabbitstack/fibratus/pkg/sys"
+	"github.com/rabbitstack/fibratus/pkg/util/key"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/windows"
 )
@@ -37,6 +39,8 @@ const (
 	// maxLogLines and maxLogLine limit what the scanner can write to the log.
 	maxLogLines = 100
 	maxLogLine  = 1024
+	// maxValueSize is the size of the largest registry value that is read.
+	maxValueSize = 16 << 20
 )
 
 // sandboxedWorker is the scanner in the Windows sandbox. It inherits its ends
@@ -160,9 +164,26 @@ func (w *sandboxedWorker) Attach(target Target, req *scannerv1.ScanRequest) erro
 		}
 		req.Target = &scannerv1.ScanRequest_File{File: &scannerv1.FileTarget{Handle: uint64(shared)}}
 	default:
-		req.Target = &scannerv1.ScanRequest_Data{Data: target.Data}
+		req.Target = &scannerv1.ScanRequest_Data{Data: registryData(target)}
 	}
 	return nil
+}
+
+// registryData returns the content to scan. A value that was removed or changed
+// since the event is no reason to ignore the part that the event had.
+func registryData(target Target) []byte {
+	if target.Key == "" {
+		return target.Data
+	}
+	data, err := key.ReadBinary(target.Key, target.Value, maxValueSize)
+	if err != nil {
+		log.Debugf("only the start of %s is scanned: %v", target, err)
+		return target.Data
+	}
+	if !bytes.HasPrefix(data, target.Data) {
+		return target.Data
+	}
+	return data
 }
 
 // logOutput writes the error output of the scanner to the log. The rest is read

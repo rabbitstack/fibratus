@@ -62,6 +62,9 @@ const minViewSize = 4096
 // and settings, while the usual shellcode doesn't fit.
 const minRegValueSize = 256
 
+// maxCapturedValue is how much of a registry value Windows puts into the event.
+const maxCapturedValue = 2048
+
 // EventTypes returns the events that can call for a scan. The end of a process
 // is needed to forget about it.
 func (*Scanner) EventTypes() []event.Type {
@@ -233,7 +236,12 @@ func (s *Scanner) registrySignal(e *event.Event) (signal, bool) {
 	if p.IsNull() || p.Value.Kind() != params.KindBytes || len(p.Value.Bytes()) < minRegValueSize {
 		return signal{}, false
 	}
-	return signal{target: client.Target{Data: p.Value.Bytes()}, scans: registryScans}, true
+	target := client.Target{Data: p.Value.Bytes()}
+	if len(target.Data) >= maxCapturedValue {
+		target.Key = e.Params.GetStringByName(params.RegPath)
+		target.Value = e.Params.GetStringByName(params.RegValue)
+	}
+	return signal{target: target, scans: registryScans}, true
 }
 
 // resolveProcess adds the start time to the target. It returns false if the

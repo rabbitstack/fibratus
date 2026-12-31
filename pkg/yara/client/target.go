@@ -35,6 +35,9 @@ type Target struct {
 	Path string
 	// Data is the content that is scanned.
 	Data []byte
+	// Key and Value are set if Data is only the start of a registry value. The
+	// rest is read when the scan starts.
+	Key, Value string
 }
 
 func (t Target) String() string {
@@ -43,6 +46,8 @@ func (t Target) String() string {
 		return fmt.Sprintf("process %d", t.PID)
 	case t.Path != "":
 		return "file " + t.Path
+	case t.Key != "":
+		return "registry value " + t.Key
 	}
 	return fmt.Sprintf("buffer with %d bytes", len(t.Data))
 }

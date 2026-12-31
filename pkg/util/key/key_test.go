@@ -289,6 +289,34 @@ func TestReadValue(t *testing.T) {
 	}
 }
 
+func TestReadBinary(t *testing.T) {
+	key, err := registry.OpenKey(registry.CURRENT_USER, "Volatile Environment", registry.SET_VALUE)
+	require.NoError(t, err)
+	defer key.Close()
+	const binary, text = "FibratusTestBinary", "FibratusTestNoBinary"
+	defer func() {
+		_ = key.DeleteValue(binary)
+		_ = key.DeleteValue(text)
+	}()
+	data := []byte("some bytes")
+	require.NoError(t, key.SetBinaryValue(binary, data))
+	require.NoError(t, key.SetStringValue(text, "text"))
+	path := fmt.Sprintf(`\REGISTRY\USER\%s\Volatile Environment\`, getLoggedSID())
+
+	b, err := ReadBinary(path+binary, binary, len(data))
+	require.NoError(t, err)
+	assert.Equal(t, data, b)
+
+	_, err = ReadBinary(path+binary, binary, len(data)-1)
+	require.ErrorContains(t, err, "the limit is 9")
+	_, err = ReadBinary(path+text, text, 100)
+	require.ErrorIs(t, err, registry.ErrUnexpectedType)
+	_, err = ReadBinary(path+"FibratusTestMissing", "FibratusTestMissing", 100)
+	require.ErrorIs(t, err, registry.ErrNotExist)
+	_, err = ReadBinary(`\REGISTRY\WC\a`, "a", 100)
+	require.ErrorIs(t, err, ErrInvalidRoot)
+}
+
 func TestParseKey(t *testing.T) {
 	const sid = "S-1-5-21-1-2-3-1001"
 	logged := loggedSID

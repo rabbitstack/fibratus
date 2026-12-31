@@ -19,6 +19,7 @@
 package client
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 // scannerPath returns the program that was built in the scanner directory. CI
@@ -117,6 +119,28 @@ func TestScanner(t *testing.T) {
 		require.Len(t, match.Strings, 1)
 		assert.EqualValues(t, 2, match.Strings[0].Offset)
 		assert.Equal(t, "fibratus-evil-content", string(match.Strings[0].Data))
+	})
+
+	t.Run("registry value", func(t *testing.T) {
+		const name = "FibratusTestScan"
+		k, _, err := registry.CreateKey(registry.CURRENT_USER, "Volatile Environment", registry.SET_VALUE)
+		require.NoError(t, err)
+		defer k.Close()
+		defer func() { _ = k.DeleteValue(name) }()
+		start := bytes.Repeat([]byte("x"), 2048)
+		require.NoError(t, k.SetBinaryValue(name, append(start[:2048:2048], "fibratus-evil-content"...)))
+
+		target := Target{Data: start, Key: `HKEY_CURRENT_USER\Volatile Environment\` + name, Value: name}
+		o := scanTarget(t, c, target)
+		require.NoError(t, o.err)
+		assert.Equal(t, []string{"evil"}, ruleNames(o.result), "the rest is read")
+
+		// the start is what the program wrote first
+		target.Data = []byte("another fibratus-evil-content")
+		require.NoError(t, k.SetBinaryValue(name, []byte("harmless")))
+		assert.Equal(t, []string{"evil"}, ruleNames(scanTarget(t, c, target).result), "the value was replaced")
+		require.NoError(t, k.DeleteValue(name))
+		assert.Equal(t, []string{"evil"}, ruleNames(scanTarget(t, c, target).result), "the value was removed")
 	})
 
 	t.Run("file", func(t *testing.T) {

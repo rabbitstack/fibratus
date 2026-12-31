@@ -23,6 +23,7 @@ package key
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/rabbitstack/fibratus/pkg/sys"
@@ -189,6 +190,38 @@ func ReadValue(path string, value string) (uint32, any, error) {
 		return 0, nil, err
 	}
 	return typ, val, nil
+}
+
+// ReadBinary reads the binary registry value from the specified key path. Values
+// larger than the limit aren't read, since any program can write such values.
+func ReadBinary(path string, value string, limit int) ([]byte, error) {
+	root, subkey := parseKey(strings.TrimSuffix(path, value))
+	if root == Invalid {
+		return nil, ErrInvalidRoot
+	}
+	regKey, err := registry.OpenKey(registry.Key(root), subkey, registry.QUERY_VALUE)
+	if err != nil {
+		return nil, err
+	}
+	defer regKey.Close()
+
+	size, typ, err := regKey.GetValue(value, nil)
+	if err != nil {
+		return nil, err
+	}
+	if typ != registry.BINARY {
+		return nil, registry.ErrUnexpectedType
+	}
+	if size > limit {
+		return nil, fmt.Errorf("registry value has %d bytes, but the limit is %d", size, limit)
+	}
+	b := make([]byte, size)
+	// fails if the value grew in the meantime
+	size, _, err = regKey.GetValue(value, b)
+	if err != nil {
+		return nil, err
+	}
+	return b[:size], nil
 }
 
 // Format produces the full registry path (e.g. HKEY_LOCAL_MACHINE\SOFTWARE)
