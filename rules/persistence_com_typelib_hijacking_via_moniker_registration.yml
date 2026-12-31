@@ -26,8 +26,8 @@ condition: >
   set_value and
   registry.path imatches
     (
-      '*\\TypeLib\\{*}\\*\\*\\win32',
-      '*\\TypeLib\\{*}\\*\\*\\win64'
+      '*\\TypeLib\\{*}\\*\\*\\win32*',
+      '*\\TypeLib\\{*}\\*\\*\\win64*'
     ) and
   (
     registry.data imatches ('*.sct', '*.wsc') or
