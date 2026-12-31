@@ -175,6 +175,8 @@ func TestScannerSignals(t *testing.T) {
 	unbacked.Callstack = callstack.Callstack{callstack.Frame{Addr: 0x1000, Module: "unbacked"}}
 	system := alloc(windows.PAGE_EXECUTE_READWRITE)
 	system.PID = systemPID
+	local := view(sys.SectionRWX, 8192, "")
+	local.PID = target.PID
 	toSystem := newEvent(event.MapViewOfSection, actor, pid(systemPID), u32(params.MemProtect, sys.SectionRX),
 		event.NewParam(params.FileViewSize, params.Uint64, params.U64(8192)))
 
@@ -216,8 +218,12 @@ func TestScannerSignals(t *testing.T) {
 		{"RWX allocation of the kernel", config.Config{}, system, client.Target{}},
 		{"allocations are skipped", config.Config{SkipAllocs: true}, alloc(windows.PAGE_EXECUTE_READWRITE), client.Target{}},
 
-		{"RX view of the page file", config.Config{}, view(sys.SectionRX, 8192, ""), process},
-		{"read-only view", config.Config{}, view(0x10000, 8192, ""), client.Target{}},
+		{"RX view in another process", config.Config{}, view(sys.SectionRX, 8192, ""), process},
+		{"RWX copy-on-write view in another process", config.Config{}, view(sys.SectionWXC, 8192, ""), process},
+		{"view in the same process", config.Config{}, local, client.Target{}},
+		{"read-only view", config.Config{}, view(sys.SectionR, 8192, ""), client.Target{}},
+		{"writable view", config.Config{}, view(sys.SectionRW, 8192, ""), client.Target{}},
+		{"copy-on-write view", config.Config{}, view(sys.SectionWC, 8192, ""), client.Target{}},
 		{"small view", config.Config{}, view(sys.SectionRX, 4095, ""), client.Target{}},
 		{"RWX view of a file", config.Config{}, view(sys.SectionRWX, 8192, dll), client.Target{Path: dll}},
 		{"view of an excluded file", config.Config{ExcludedFiles: []string{dll}}, view(sys.SectionRWX, 8192, dll), client.Target{}},
@@ -245,6 +251,57 @@ func TestScannerSignals(t *testing.T) {
 			assert.Equal(t, tt.want, rec.scans[0].Target)
 		})
 	}
+}
+
+// Windows updates write thousands of files that are of no interest.
+func TestScannerSkipsWindowsUpdates(t *testing.T) {
+	windir, err := windows.GetSystemWindowsDirectory()
+	require.NoError(t, err)
+	const system, user = "S-1-5-18", "S-1-5-21-1-2-3-1001"
+	stack := windir + `\WinSxS\amd64_microsoft-windows-servicingstack_31bf3856ad364e35_10.0.26100.1_none_065309a92fd714e9\TiWorker.exe`
+	installer := windir + `\servicing\TrustedInstaller.exe`
+	svchost := windir + `\System32\svchost.exe`
+	dll := windir + `\WinSxS\Temp\InFlight\a.dll`
+	download := windir + `\SoftwareDistribution\Download\1\a.dll`
+
+	var tests = []struct {
+		name    string
+		exe     string
+		sid     string
+		path    string
+		scanned bool
+	}{
+		{"component installer", stack, system, dll, false},
+		{"component installer in upper case", strings.ToUpper(stack), system, dll, false},
+		{"module installer", installer, system, dll, false},
+		{"update service", svchost, system, download, false},
+		{"update service in other directories", svchost, system, `C:\Temp\a.dll`, true},
+		{"update service leaves the directory", svchost, system, windir + `\SoftwareDistribution\Download\..\..\a.dll`, true},
+		{"another program in the download directory", `C:\Temp\a.exe`, system, download, true},
+		{"component installer of a user", stack, user, dll, true},
+		{"program with the same name", `C:\Temp\TiWorker.exe`, system, dll, true},
+		{"program in another component", windir + `\WinSxS\amd64_evil_1\TiWorker.exe`, system, dll, true},
+		{"program below the component", windir + `\WinSxS\amd64_microsoft-windows-servicingstack_1\a\TiWorker.exe`, system, dll, true},
+		{"directory on another drive", `Q:\Windows\servicing\TrustedInstaller.exe`, system, dll, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, rec := newTestScanner(t, config.Config{})
+			proc := &pstypes.PS{PID: actor.PID, Exe: tt.exe, SID: tt.sid}
+			require.NoError(t, s.HandleEvent(newEvent(event.CreateFile, proc, str(params.FilePath, tt.path))))
+			assert.Equal(t, tt.scanned, len(rec.scans) == 1)
+		})
+	}
+
+	t.Run("registry", func(t *testing.T) {
+		s, rec := newTestScanner(t, config.Config{})
+		for _, exe := range []string{stack, svchost} {
+			evt := regValue(registry.BINARY, []byte("abc"))
+			evt.PS = &pstypes.PS{PID: actor.PID, Exe: exe, SID: system}
+			require.NoError(t, s.HandleEvent(evt))
+		}
+		assert.Len(t, rec.scans, 1, "only the installers are trusted")
+	})
 }
 
 func match(metas ...ytypes.Meta) client.Result {

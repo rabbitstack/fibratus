@@ -21,18 +21,35 @@ package yara
 import (
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/rabbitstack/fibratus/pkg/event"
 	"github.com/rabbitstack/fibratus/pkg/event/params"
+	pstypes "github.com/rabbitstack/fibratus/pkg/ps/types"
 	"github.com/rabbitstack/fibratus/pkg/sys"
 	"github.com/rabbitstack/fibratus/pkg/util/ntstatus"
 	"github.com/rabbitstack/fibratus/pkg/util/signature"
 	"github.com/rabbitstack/fibratus/pkg/yara/client"
+	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
 const programName = "fibratus-scanner.exe"
+
+// localSystemSID is the account of the Windows services.
+const localSystemSID = "S-1-5-18"
+
+// windowsDir is the directory of Windows with a trailing separator. It is empty
+// if it can't be determined, and then nothing counts as a Windows update.
+var windowsDir = sync.OnceValue(func() string {
+	dir, err := windows.GetSystemWindowsDirectory()
+	if err != nil {
+		log.Warnf("files of Windows updates are scanned: %v", err)
+		return ""
+	}
+	return strings.TrimSuffix(dir, `\`) + `\`
+})
 
 // systemPID is the process identifier of the kernel.
 const systemPID = 4
@@ -98,7 +115,7 @@ func (s *Scanner) fileSignal(e *event.Event) (signal, bool) {
 		return signal{}, false
 	}
 	path := e.GetParamAsString(params.FilePath)
-	if s.config.ShouldSkipFile(path) || (e.PS != nil && s.config.ShouldSkipProcess(e.PS.ExePath())) {
+	if isWindowsUpdate(e.PS, path) || s.config.ShouldSkipFile(path) || (e.PS != nil && s.config.ShouldSkipProcess(e.PS.ExePath())) {
 		return signal{}, false
 	}
 	target := client.Target{Path: path}
@@ -109,6 +126,53 @@ func (s *Scanner) fileSignal(e *event.Event) (signal, bool) {
 		return signal{target: target, scans: streamScans}, true
 	}
 	return signal{}, false
+}
+
+// isWindowsUpdate returns true if a Windows update wrote the file. Updates write
+// thousands of them. Only administrators can write to these directories.
+func isWindowsUpdate(proc *pstypes.PS, path string) bool {
+	if isWindowsInstaller(proc) {
+		return true
+	}
+	// this program hosts other services too
+	if exe, ok := windowsProgram(proc); !ok || !strings.EqualFold(exe, `System32\svchost.exe`) {
+		return false
+	}
+	name, ok := cutPrefixFold(path, windowsDir()+`SoftwareDistribution\Download\`)
+	return ok && filepath.IsLocal(name)
+}
+
+// isWindowsInstaller returns true for the programs that install the updates.
+func isWindowsInstaller(proc *pstypes.PS) bool {
+	exe, ok := windowsProgram(proc)
+	if !ok {
+		return false
+	}
+	if strings.EqualFold(exe, `servicing\TrustedInstaller.exe`) {
+		return true
+	}
+	// each version of the component installer has its own directory
+	dir, name := filepath.Split(exe)
+	component, ok := cutPrefixFold(strings.TrimSuffix(dir, `\`), `WinSxS\`)
+	return ok && strings.EqualFold(name, "TiWorker.exe") && !strings.Contains(component, `\`) &&
+		strings.Contains(strings.ToLower(component), "_microsoft-windows-servicingstack_")
+}
+
+// windowsProgram returns the path of the program relative to the Windows
+// directory if it is there and runs as LocalSystem.
+func windowsProgram(proc *pstypes.PS) (string, bool) {
+	dir := windowsDir()
+	if proc == nil || proc.SID != localSystemSID || dir == "" {
+		return "", false
+	}
+	return cutPrefixFold(proc.ExePath(), dir)
+}
+
+func cutPrefixFold(s, prefix string) (string, bool) {
+	if len(s) < len(prefix) || !strings.EqualFold(s[:len(prefix)], prefix) {
+		return s, false
+	}
+	return s[len(prefix):], true
 }
 
 func isPE(e *event.Event, path string) bool {
@@ -131,13 +195,15 @@ func (s *Scanner) allocSignal(e *event.Event) (signal, bool) {
 	return signal{target: client.Target{PID: pid}, pid: pid, scans: allocScans, once: s.rwxs}, !s.isMatched(s.rwxs, pid)
 }
 
-// mapSignal selects the file or the process with a suspicious section view.
+// mapSignal selects the executable views that a process maps into another one.
+// Views in the own process are what every library causes.
 func (s *Scanner) mapSignal(e *event.Event) (signal, bool) {
 	pid := e.Params.GetPid()
 	prot := e.Params.GetUint32ByName(params.MemProtect)
-	if s.config.SkipMmaps || pid == systemPID ||
+	// the target is unknown while the kernel creates a process
+	if s.config.SkipMmaps || pid == 0 || pid == e.PID || pid == systemPID ||
 		e.Params.GetUint64ByName(params.FileViewSize) < minViewSize ||
-		prot&sys.SectionRX == 0 || prot&sys.SectionRWX == 0 ||
+		prot&sys.SectionX == 0 ||
 		s.isMatched(s.mmaps, pid) {
 		return signal{}, false
 	}
@@ -145,7 +211,7 @@ func (s *Scanner) mapSignal(e *event.Event) (signal, bool) {
 	path := e.GetParamAsString(params.FilePath)
 	if path == "" {
 		sig.target.PID = pid
-		return sig, pid != 0
+		return sig, true
 	}
 	sig.target.Path = path
 	return sig, !s.config.ShouldSkipFile(path)
@@ -154,6 +220,7 @@ func (s *Scanner) mapSignal(e *event.Event) (signal, bool) {
 // registrySignal selects binary registry values.
 func (s *Scanner) registrySignal(e *event.Event) (signal, bool) {
 	if s.config.SkipRegistry || e.Params.GetUint32ByName(params.RegValueType) != registry.BINARY ||
+		isWindowsInstaller(e.PS) ||
 		(e.PS != nil && s.config.ShouldSkipProcess(e.PS.ExePath())) {
 		return signal{}, false
 	}
