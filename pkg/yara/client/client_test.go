@@ -294,21 +294,88 @@ func TestClientSubmit(t *testing.T) {
 		assert.False(t, scan(Target{PID: 7, StartTime: start}), "one scan covers both signals")
 		assert.True(t, scan(Target{PID: 7, StartTime: start.Add(time.Hour)}), "another process")
 		assert.True(t, scan(Target{Path: "a"}))
-		assert.True(t, scan(Target{Path: "a"}))
+		assert.False(t, scan(Target{Path: "a"}), "one scan covers both writes")
 
 		dropped := droppedSignals.Value()
-		for range queueSize - 4 {
-			require.True(t, scan(Target{Data: []byte("x")}))
+		for range queueSize - 1 {
+			require.True(t, scan(Target{Data: []byte("x")}), "contents are never the same")
 		}
 		assert.False(t, scan(Target{Data: []byte("x")}), "the queue is full")
-		assert.False(t, scan(Target{PID: 8}))
+		assert.False(t, scan(Target{Path: "b"}))
+		assert.True(t, scan(Target{PID: 8}), "many files don't keep processes from being scanned")
 		assert.Equal(t, dropped+2, droppedSignals.Value())
 
 		h.Load(signatures("rules.yar"))
 		h.Start()
 		synctest.Wait()
 		assert.True(t, scan(Target{PID: 7, StartTime: start}), "the process was scanned")
-		assert.True(t, scan(Target{PID: 8}), "a dropped signal doesn't count as waiting")
+		assert.True(t, scan(Target{Path: "a"}), "the file was scanned")
+		assert.True(t, scan(Target{Path: "b"}), "a dropped signal doesn't count as waiting")
+	})
+}
+
+func TestClientPacesProcessScans(t *testing.T) {
+	var tests = []struct {
+		name     string
+		target   Target
+		duration time.Duration
+		fails    bool
+		rest     time.Duration
+	}{
+		{"short scan", Target{PID: 7}, time.Millisecond, false, minRest},
+		{"longer scan", Target{PID: 7}, 500 * time.Millisecond, false, 5 * time.Second},
+		{"very long scan", Target{PID: 7}, 9 * time.Second, false, maxRest},
+		{"failed scan", Target{PID: 7}, 0, true, 0},
+		{"file", Target{Path: "a"}, 500 * time.Millisecond, false, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t, &scanner{scan: func(string) *scannerv1.Response {
+					resp := scanResponse()
+					resp.GetScan().DurationMs = uint32(tt.duration.Milliseconds())
+					return resp
+				}})
+				h.Load(signatures("rules.yar"))
+				h.Start()
+				synctest.Wait()
+				if tt.fails {
+					h.worker(0).attach = func(Target) error { return errors.New("access denied") }
+				}
+
+				<-h.submit(t, tt.target)
+				synctest.Wait()
+				start := time.Now()
+				second := h.submit(t, tt.target)
+				synctest.Wait()
+				if tt.rest > 0 {
+					require.Empty(t, second, "the process was just scanned")
+					assert.False(t, h.Submit(&Scan{Target: tt.target}), "the scan that waits covers this signal")
+					other := h.submit(t, Target{PID: 8})
+					synctest.Wait()
+					assert.Len(t, other, 1, "other processes don't wait")
+				}
+				<-second
+				assert.Equal(t, tt.rest, time.Since(start))
+			})
+		})
+	}
+}
+
+func TestClientForgetsRestingProcesses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t, &scanner{})
+		h.Load(signatures("rules.yar"))
+		h.Start()
+		for pid := range uint32(10) {
+			<-h.submit(t, Target{PID: 100 + pid})
+		}
+		time.Sleep(maxRest)
+		<-h.submit(t, Target{PID: 200})
+		synctest.Wait()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		assert.Len(t, h.resting, 1)
 	})
 }
 

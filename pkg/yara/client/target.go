@@ -47,19 +47,17 @@ func (t Target) String() string {
 	return fmt.Sprintf("buffer with %d bytes", len(t.Data))
 }
 
-type processKey struct {
+type targetKey struct {
 	pid   uint32
 	start int64
+	path  string
 }
 
-// key identifies the process. Other targets don't have one.
-func (t Target) key() (processKey, bool) {
-	if t.PID == 0 {
-		return processKey{}, false
-	}
-	key := processKey{pid: t.PID}
-	if !t.StartTime.IsZero() {
+// key identifies the process or the file. Contents don't have a key.
+func (t Target) key() (targetKey, bool) {
+	key := targetKey{pid: t.PID, path: t.Path}
+	if t.PID != 0 && !t.StartTime.IsZero() {
 		key.start = t.StartTime.UnixNano()
 	}
-	return key, true
+	return key, t.PID != 0 || t.Path != ""
 }

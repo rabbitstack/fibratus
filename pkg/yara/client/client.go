@@ -26,6 +26,7 @@ import (
 	"errors"
 	"expvar"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -36,8 +37,14 @@ import (
 )
 
 const (
-	// queueSize is the number of scans that can wait for the scanner.
+	// queueSize is the number of scans that can wait in each of the queues.
 	queueSize = 250
+	// A process isn't scanned again for restFactor times the duration of the
+	// last scan, within these limits. Programs that generate code would
+	// otherwise be scanned all the time.
+	restFactor = 10
+	minRest    = 2 * time.Second
+	maxRest    = 10 * time.Second
 	// maxFileSize is the size of the largest file that is scanned.
 	maxFileSize = 100 << 20
 	// maxRestarts is how often the scanner is started again at once within
@@ -129,14 +136,21 @@ type Client struct {
 	timing timing
 	start  func(Config) (worker, error)
 
-	queue  chan *Scan
+	// processes and contents are the queues. A flood of new files can't push
+	// the processes out, since they have their own.
+	processes chan *Scan
+	contents  chan *Scan
+
 	reload chan struct{}
 	cancel context.CancelFunc
 	done   chan struct{}
 
 	mu sync.Mutex
-	// pending are the processes with a scan in the queue
-	pending map[processKey]struct{}
+	// pending are the processes and files with a scan that waits
+	pending map[targetKey]struct{}
+	// resting are the processes that were just scanned, with the time from
+	// which on they can be scanned again
+	resting map[targetKey]time.Time
 	// wanted is the latest rule set, and accepted the last one that worked
 	wanted, accepted *ruleSet
 	generation       uint64
@@ -148,14 +162,16 @@ type Client struct {
 // New creates the client. Call Load to give it the rules and Start to run the scanner.
 func New(config Config) *Client {
 	c := &Client{
-		config:  config,
-		timing:  defaultTiming,
-		start:   startWorker,
-		queue:   make(chan *Scan, queueSize),
-		reload:  make(chan struct{}, 1),
-		done:    make(chan struct{}),
-		pending: make(map[processKey]struct{}),
-		failure: errors.New("starting"),
+		config:    config,
+		timing:    defaultTiming,
+		start:     startWorker,
+		processes: make(chan *Scan, queueSize),
+		contents:  make(chan *Scan, queueSize),
+		reload:    make(chan struct{}, 1),
+		done:      make(chan struct{}),
+		pending:   make(map[targetKey]struct{}),
+		resting:   make(map[targetKey]time.Time),
+		failure:   errors.New("starting"),
 	}
 	c.InitHeartbeat(health.YARAScanner)
 	return c
@@ -200,32 +216,42 @@ func (c *Client) requestReload() {
 	}
 }
 
-// Submit queues the scan and reports whether it was accepted. A process that
-// already waits isn't queued again, since one scan covers both signals.
+// Submit queues the scan and reports whether it was accepted. A process or file
+// that already waits isn't queued again, since one scan covers both signals.
 func (c *Client) Submit(scan *Scan) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	key, ok := scan.Target.key()
+	if _, waits := c.pending[key]; waits {
+		return false
+	}
+	if !c.enqueue(scan) {
+		return false
+	}
+	if ok {
+		c.pending[key] = struct{}{}
+	}
+	return true
+}
+
+// enqueue adds the scan to its queue unless that is full. The caller holds the lock.
+func (c *Client) enqueue(scan *Scan) bool {
 	if errors.Is(c.failure, ErrUnavailable) || c.IsTerminated() {
 		return false
 	}
-	key, isProcess := scan.Target.key()
-	if isProcess {
-		if _, ok := c.pending[key]; ok {
-			return false
-		}
+	queue := c.contents
+	if scan.Target.PID != 0 {
+		queue = c.processes
 	}
 	select {
-	case c.queue <- scan:
+	case queue <- scan:
+		queuedSignals.Add(1)
+		return true
 	default:
 		droppedSignals.Add(1)
 		return false
 	}
-	if isProcess {
-		c.pending[key] = struct{}{}
-	}
-	queuedSignals.Add(1)
-	return true
 }
 
 // PID returns the process identifier of the scanner, or zero if it doesn't run.
@@ -249,15 +275,46 @@ func (c *Client) IsHealthy(int64) (health.HealthReason, bool) {
 // end the whole sensor once too many restarts didn't help.
 func (c *Client) IsTimeoutEnabled() bool { return false }
 
-// dequeue makes room for another scan of the same process. It has to precede
-// the scan, which can miss what the process does in the meantime.
-func (c *Client) dequeue(scan *Scan) {
+// dequeue makes room for another scan of the same target. It has to precede
+// the scan, which can miss what happens in the meantime. It returns false if
+// the process was just scanned. The scan is then queued again later instead of
+// dropped, or a process could hide by causing a scan first.
+func (c *Client) dequeue(scan *Scan) bool {
 	queuedSignals.Add(-1)
-	if key, ok := scan.Target.key(); ok {
-		c.mu.Lock()
-		delete(c.pending, key)
-		c.mu.Unlock()
+	key, ok := scan.Target.key()
+	if !ok {
+		return true
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if rest := time.Until(c.resting[key]); rest > 0 {
+		time.AfterFunc(rest, func() { c.requeue(key, scan) })
+		return false
+	}
+	delete(c.pending, key)
+	return true
+}
+
+func (c *Client) requeue(key targetKey, scan *Scan) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.enqueue(scan) {
+		delete(c.pending, key)
+	}
+}
+
+// rest delays the next scan of the process. The processes whose time is over
+// are removed, so only those of the last seconds are kept.
+func (c *Client) rest(target Target, duration time.Duration) {
+	if target.PID == 0 {
+		return
+	}
+	key, _ := target.key()
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	maps.DeleteFunc(c.resting, func(_ targetKey, until time.Time) bool { return !until.After(now) })
+	c.resting[key] = now.Add(min(max(restFactor*duration, minRest), maxRest))
 }
 
 func (c *Client) setState(pid uint32, failure error) {
@@ -302,12 +359,15 @@ func (c *Client) run(ctx context.Context) {
 // discard answers the queued scans. Submit doesn't accept any new ones.
 func (c *Client) discard(err error) {
 	for {
+		var scan *Scan
 		select {
-		case scan := <-c.queue:
-			c.dequeue(scan)
-			scan.Done(Result{}, err)
+		case scan = <-c.processes:
+		case scan = <-c.contents:
 		default:
 			return
+		}
+		if c.dequeue(scan) {
+			scan.Done(Result{}, err)
 		}
 	}
 }
@@ -339,10 +399,11 @@ func (c *Client) runWorker(ctx context.Context) error {
 	for {
 		c.Heartbeat()
 		// the scans wait for the first rules
-		queue := c.queue
+		processes, contents := c.processes, c.contents
 		if !s.loaded {
-			queue = nil
+			processes, contents = nil, nil
 		}
+		var scan *Scan
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -350,11 +411,13 @@ func (c *Client) runWorker(ctx context.Context) error {
 			return s.failure(errors.New("the output was closed"))
 		case <-c.reload:
 			err = c.loadRules(s)
-		case scan := <-queue:
-			c.dequeue(scan)
-			err = c.scan(ctx, s, scan)
+		case scan = <-processes:
+		case scan = <-contents:
 		case <-ping.C:
 			err = s.ping(c.timing.ping)
+		}
+		if scan != nil && c.dequeue(scan) {
+			err = c.scan(ctx, s, scan)
 		}
 		if err != nil {
 			return err
@@ -378,6 +441,8 @@ func (c *Client) scan(ctx context.Context, s *session, scan *Scan) error {
 	}
 	if err != nil {
 		failedScans.Add(1)
+	} else {
+		c.rest(scan.Target, result.Duration)
 	}
 	scanDuration.Add(result.Duration.Milliseconds())
 	if result.TimedOut {
