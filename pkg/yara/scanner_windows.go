@@ -57,6 +57,11 @@ const systemPID = 4
 // minViewSize is the size of the smallest section view that gets scanned.
 const minViewSize = 4096
 
+// minRegValueSize is the size of the smallest registry value that gets scanned.
+// Nine out of ten binary values are smaller. They are timestamps, identifiers
+// and settings, while the usual shellcode doesn't fit.
+const minRegValueSize = 256
+
 // EventTypes returns the events that can call for a scan. The end of a process
 // is needed to forget about it.
 func (*Scanner) EventTypes() []event.Type {
@@ -217,7 +222,7 @@ func (s *Scanner) mapSignal(e *event.Event) (signal, bool) {
 	return sig, !s.config.ShouldSkipFile(path)
 }
 
-// registrySignal selects binary registry values.
+// registrySignal selects binary registry values that are large enough for a payload.
 func (s *Scanner) registrySignal(e *event.Event) (signal, bool) {
 	if s.config.SkipRegistry || e.Params.GetUint32ByName(params.RegValueType) != registry.BINARY ||
 		isWindowsInstaller(e.PS) ||
@@ -225,7 +230,7 @@ func (s *Scanner) registrySignal(e *event.Event) (signal, bool) {
 		return signal{}, false
 	}
 	p := e.Params.GetByName(params.RegData)
-	if p.IsNull() || p.Value.Kind() != params.KindBytes || len(p.Value.Bytes()) == 0 {
+	if p.IsNull() || p.Value.Kind() != params.KindBytes || len(p.Value.Bytes()) < minRegValueSize {
 		return signal{}, false
 	}
 	return signal{target: client.Target{Data: p.Value.Bytes()}, scans: registryScans}, true

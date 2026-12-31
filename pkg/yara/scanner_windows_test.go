@@ -158,6 +158,13 @@ func regValue(typ uint32, data []byte) *event.Event {
 	return newEvent(event.RegSetValue, actor, u32(params.RegValueType, typ), event.NewParam(params.RegData, params.Binary, params.Bin(data)))
 }
 
+// padded returns the text followed by zeros.
+func padded(text string, size int) []byte {
+	b := make([]byte, size)
+	copy(b, text)
+	return b
+}
+
 func module(path string, checksum uint32) *event.Event {
 	return newEvent(event.LoadModule, actor, str(params.ModulePath, path), u32(params.ModuleCheckSum, checksum))
 }
@@ -231,11 +238,12 @@ func TestScannerSignals(t *testing.T) {
 		{"view in no known process", config.Config{}, toUnknown, client.Target{}},
 		{"views are skipped", config.Config{SkipMmaps: true}, view(sys.SectionRX, 8192, ""), client.Target{}},
 
-		{"binary registry value", config.Config{}, regValue(registry.BINARY, []byte("abc")), client.Target{Data: []byte("abc")}},
+		{"binary registry value", config.Config{}, regValue(registry.BINARY, padded("abc", minRegValueSize)), client.Target{Data: padded("abc", minRegValueSize)}},
 		{"empty registry value", config.Config{}, regValue(registry.BINARY, nil), client.Target{}},
-		{"other registry value", config.Config{}, regValue(registry.SZ, []byte("abc")), client.Target{}},
-		{"registry is skipped", config.Config{SkipRegistry: true}, regValue(registry.BINARY, []byte("abc")), client.Target{}},
-		{"registry value of an excluded process", config.Config{ExcludedProcesses: []string{actor.Exe}}, regValue(registry.BINARY, []byte("abc")), client.Target{}},
+		{"small registry value", config.Config{}, regValue(registry.BINARY, padded("abc", minRegValueSize-1)), client.Target{}},
+		{"other registry value", config.Config{}, regValue(registry.SZ, padded("abc", minRegValueSize)), client.Target{}},
+		{"registry is skipped", config.Config{SkipRegistry: true}, regValue(registry.BINARY, padded("abc", minRegValueSize)), client.Target{}},
+		{"registry value of an excluded process", config.Config{ExcludedProcesses: []string{actor.Exe}}, regValue(registry.BINARY, padded("abc", minRegValueSize)), client.Target{}},
 
 		{"event of another type", config.Config{}, newEvent(event.DeleteFile, actor, str(params.FilePath, dll)), client.Target{}},
 	}
@@ -296,7 +304,7 @@ func TestScannerSkipsWindowsUpdates(t *testing.T) {
 	t.Run("registry", func(t *testing.T) {
 		s, rec := newTestScanner(t, config.Config{})
 		for _, exe := range []string{stack, svchost} {
-			evt := regValue(registry.BINARY, []byte("abc"))
+			evt := regValue(registry.BINARY, padded("abc", minRegValueSize))
 			evt.PS = &pstypes.PS{PID: actor.PID, Exe: exe, SID: system}
 			require.NoError(t, s.HandleEvent(evt))
 		}
@@ -411,7 +419,7 @@ func TestScannerRemediation(t *testing.T) {
 			[]kill{{"evil", target.PID, 0}}, []string{"Threat detected harmless", "Threat detected evil. Process target.exe (700) was ended"}},
 		{"file", enabled, file(`C:\Temp\a.exe`), critical, nil, nil, []string{"Threat detected evil"}},
 		{"file of a view", enabled, view(sys.SectionRWX, 8192, `C:\Temp\a.dll`), critical, nil, nil, []string{"Threat detected evil"}},
-		{"registry value", enabled, regValue(registry.BINARY, []byte("x")), critical, nil, nil, []string{"Threat detected evil"}},
+		{"registry value", enabled, regValue(registry.BINARY, padded("x", minRegValueSize)), critical, nil, nil, []string{"Threat detected evil"}},
 		{"process that can't be told apart", enabled, unknown, critical, nil,
 			nil, []string{"Threat detected evil. Process 900 was not ended: its start time is unknown"}},
 		{"protected process", enabled, alloc(windows.PAGE_EXECUTE_READWRITE), critical, errors.New("the process is protected"),
@@ -535,7 +543,7 @@ func TestScannerEndToEnd(t *testing.T) {
 		{"process", newEvent(event.CreateProcess, actor, pid(proc.PID)), "Threat detected Ping"},
 		{"file", file(`C:\Windows\notepad.exe`), "Threat detected Notepad.Shell"},
 		{"alternate data stream", file(stream), "Threat detected marker"},
-		{"registry", regValue(registry.BINARY, []byte("fibratus-marker")), "Threat detected marker"},
+		{"registry", regValue(registry.BINARY, padded("fibratus-marker", minRegValueSize)), "Threat detected marker"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -555,7 +563,7 @@ func TestScannerEndToEnd(t *testing.T) {
 		rule := `rule changed { strings: $a = "fibratus-changed" condition: $a }`
 		require.NoError(t, os.WriteFile(filepath.Join(rules, "new.yar"), []byte(rule), 0o600))
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			require.NoError(t, s.HandleEvent(regValue(registry.BINARY, []byte("fibratus-changed"))))
+			require.NoError(t, s.HandleEvent(regValue(registry.BINARY, padded("fibratus-changed", minRegValueSize))))
 			assert.NotEmpty(c, rec.takeAlerts())
 		}, 15*time.Second, 100*time.Millisecond)
 	})
