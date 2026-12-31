@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1230,10 +1231,13 @@ func (p *Probe) handleRegSetValue(evt *event.Event) error {
 		return nil
 	}
 
-	// Join registry path with the registry value
-	path := evt.GetParamAsString(params.RegPath)
-	value := evt.GetParamAsString(params.RegValue)
-	evt.SetParam(params.RegPath, params.Str(filepath.Join(path, value)))
+	// The path already ends with the name of the value. The name of a default
+	// value is empty, and its path is the one of the key without a separator.
+	path := evt.Params.GetStringByName(params.RegPath)
+	if evt.Params.GetStringByName(params.RegValue) == "" {
+		path = strings.TrimSuffix(path, `\`)
+		evt.SetParam(params.RegPath, params.Str(path))
+	}
 
 	// Returns and removes the matching parked internal event
 	// or fallbacks to registry API if there is nothing to grab.
@@ -1252,7 +1256,6 @@ func (p *Probe) handleRegSetValue(evt *event.Event) error {
 	}
 
 	// Try to read captured data from userspace
-	path = evt.Params.GetStringByName(params.RegPath)
 	p.stats.RegistryDataReads.Add(1)
 	typ, val, err := key.ReadValue(path, evt.GetParamAsString(params.RegValue))
 	if err != nil {

@@ -288,3 +288,33 @@ func TestReadValue(t *testing.T) {
 		})
 	}
 }
+
+func TestParseKey(t *testing.T) {
+	const sid = "S-1-5-21-1-2-3-1001"
+	logged := loggedSID
+	defer func() { loggedSID = logged }()
+
+	var tests = []struct {
+		path   string
+		logged string
+		root   Key
+		subkey string
+	}{
+		{`\REGISTRY\MACHINE\SYSTEM\a`, sid, LocalMachine, `SYSTEM\a`},
+		{`HKEY_LOCAL_MACHINE\SYSTEM\a`, sid, LocalMachine, `SYSTEM\a`},
+		{`HKEY_CLASSES_ROOT\.txt`, sid, ClassesRoot, `.txt`},
+		{`HKEY_USERS\.DEFAULT\a`, sid, Users, `.DEFAULT\a`},
+		{`HKEY_CURRENT_USER\Software\a`, sid, Users, sid + `\Software\a`},
+		{`HKEY_CURRENT_USER\Software\a`, "", CurrentUser, `Software\a`},
+		{`\REGISTRY\WC\a`, sid, Invalid, `\REGISTRY\WC\a`},
+		{`dbg`, sid, Invalid, `dbg`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			loggedSID = tt.logged
+			root, subkey := parseKey(tt.path)
+			assert.Equal(t, tt.root, root)
+			assert.Equal(t, tt.subkey, subkey)
+		})
+	}
+}
