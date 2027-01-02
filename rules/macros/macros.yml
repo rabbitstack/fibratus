@@ -135,6 +135,16 @@
 - macro: unload_driver
   expr: unload_module and (module.name iendswith '.sys' or module.is_driver)
 
+- macro: create_io_device
+  expr: evt.name = 'CreateIoDevice'
+  description: |
+    Detects the creation of the device object by a kernel driver.
+
+- macro: device_io_control
+  expr: evt.name = 'DeviceIoControl'
+  description: |
+    Detects the I/O control request sent to the device driver.
+
 - macro: load_unsigned_module
   expr: >
     load_module and module.signature.exists = false
