@@ -1,0 +1,41 @@
+name: Driver device accessed by an untrusted process
+id: 854da07e-3d2c-4b7c-ab62-187b89275337
+version: 1.0.0
+description: |
+  Identifies a freshly loaded kernel driver creating a device object that is then sent an
+  I/O control request by an untrusted or unsigned process, or by a thread whose call stack
+  originates from unbacked memory. Adversaries who bring their own driver, vulnerable or
+  malicious, drive it through its device to tamper with security products, access kernel
+  memory or elevate privileges.
+labels:
+  tactic.id: TA0004
+  tactic.name: Privilege Escalation
+  tactic.ref: https://attack.mitre.org/tactics/TA0004/
+  technique.id: T1068
+  technique.name: Exploitation for Privilege Escalation
+  technique.ref: https://attack.mitre.org/techniques/T1068/
+references:
+  - https://cymulate.com/blog/defending-against-bring-your-own-vulnerable-driver-byovd-attacks/
+  - https://www.elastic.co/security-labs/forget-vulnerable-drivers-admin-is-all-you-need
+
+condition: >
+  sequence
+  maxspan 5m
+    |load_driver and evt.pid = 4| as e1
+    |create_io_device and evt.pid = 4 and
+     thread.callstack.kernel_summary imatches concat('*|', base($e1.module.path), '|*')
+    | as e2
+    |device_io_control and evt.pid != 4 and
+     device.object = $e2.device.object and
+     (
+       ps.name iin ('powershell.exe', 'pwsh.exe', 'wscript.exe', 'cscript.exe', 'msbuild.exe', 'rundll32.exe', 'regsvr32.exe') or
+       (ps.signature.exists = false or ps.signature.trusted = false or foreach(thread._callstack, $frame, $frame.module.signature.exists = false)) or
+       thread.callstack.summary imatches concat('*|', ps.name, '*unbacked')
+     )
+    |
+
+output: >
+  Device %2.device.name of the newly loaded driver %1.module.path was accessed by %3.ps.exe
+severity: high
+
+min-engine-version: 3.2.0
